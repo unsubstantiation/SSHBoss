@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sshboss_crypto::encoding::percent_decode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[derive(Debug, Clone)]
@@ -413,13 +414,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-pub fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
 pub fn now_unix_f64() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -427,41 +421,9 @@ pub fn now_unix_f64() -> f64 {
         .as_secs_f64()
 }
 
-/// Days since 1970-01-01 to `(year, month, day)`, from the platform calendar helper.
-pub use sshboss_platform::terminal::civil_from_days;
-
-pub fn format_http_date(epoch_secs: i64) -> String {
-    const WDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = epoch_secs.div_euclid(86_400);
-    let rem = epoch_secs.rem_euclid(86_400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-    let wday = (days + 4).rem_euclid(7) as usize;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-        WDAYS[wday],
-        day,
-        MONTHS[(month - 1) as usize],
-        year,
-        hour,
-        min,
-        sec
-    )
-}
-
 pub fn format_iso8601_millis(epoch_secs: f64) -> String {
-    let whole = epoch_secs.floor() as i64;
-    let days = whole.div_euclid(86_400);
-    let rem = whole.rem_euclid(86_400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day, hour, min, sec) =
+        sshboss_types::date::utc_ymdhms(epoch_secs.floor() as i64);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.000Z")
 }
 
@@ -504,43 +466,11 @@ pub fn write_ca_cert_pem(dir: &Path, file_name: &str, pem: &[u8]) -> PathBuf {
     path
 }
 
-pub fn format_ftp_compact_utc(epoch_secs: i64) -> String {
-    let days = epoch_secs.div_euclid(86_400);
-    let rem = epoch_secs.rem_euclid(86_400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}{month:02}{day:02}{hour:02}{min:02}{sec:02}")
-}
-
 pub use sshboss_proto::xml::escape_text as xml_escape;
 
-pub fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Form/query percent-decoder that leaves `+` literal (matching `urllib.parse.unquote`,
-/// NOT `unquote_plus`, unless `plus_as_space` is true — wait: Python's `parse_qs` uses
-/// `unquote_plus`! Let's expose both `percent_decode` for `unquote` and `query_decode`
-/// for `parse_qs`).
-pub fn query_decode(raw: &str) -> String {
-    let replaced = raw.replace('+', " ");
-    percent_decode(&replaced)
+/// Decodes a query component, where `+` is a space.
+fn query_decode(raw: &str) -> String {
+    percent_decode(&raw.replace('+', " "))
 }
 
 pub fn parse_query_map(raw_query: &str) -> std::collections::HashMap<String, Vec<String>> {
@@ -561,33 +491,12 @@ pub fn parse_query_map(raw_query: &str) -> std::collections::HashMap<String, Vec
     out
 }
 
-pub fn uri_encode(value: &str, keep_slash: bool) -> String {
-    sshboss_crypto::encoding::rfc3986_encode(value, keep_slash)
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn http_and_iso_dates_match_utc_reference_stamps() {
-        assert_eq!(format_http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(
-            format_http_date(1_700_000_000),
-            "Tue, 14 Nov 2023 22:13:20 GMT"
-        );
-        assert_eq!(
-            format_iso8601_millis(1_700_000_000.0),
-            "2023-11-14T22:13:20.000Z"
-        );
+    fn iso_dates_match_a_utc_reference_stamp() {
+        assert_eq!(format_iso8601_millis(1_700_000_000.0), "2023-11-14T22:13:20.000Z");
     }
 }

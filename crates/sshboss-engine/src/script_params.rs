@@ -60,18 +60,6 @@ pub fn resolve_prefixed_name<'a>(names: &[&'a str], text: &str) -> PrefixMatch<'
     }
 }
 
-fn days_in_month(year: i32, month: i32) -> i32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-            if leap { 29 } else { 28 }
-        }
-        _ => 31,
-    }
-}
-
 /// Formats `epoch_secs` (local time) according to Delphi `FormatDateTime` tokens
 /// (`yyyy`, `yy`, `mmmm`, `mmm`, `mm`, `m`, `dddd`, `ddd`, `dd`, `d`, `hh`, `h`,
 /// `nn`, `n`, `ss`, `s`, `am/pm`, `a/p`, `c`, and single/double-quoted literals).
@@ -262,8 +250,8 @@ pub fn try_relative_time(spec: &str, base_epoch: i64, add: bool) -> Result<i64, 
                 day = 1;
             }
             year = year.checked_add(amount).ok_or_else(out_of_range)?;
-            let max_d = days_in_month(year, month);
-            day = day.clamp(1, max_d);
+            let max_d = sshboss_types::date::days_in_month(year, month as u32).unwrap_or(31);
+            day = day.clamp(1, max_d as i32);
         }
         _ => {
             return Err(format!(
@@ -305,10 +293,7 @@ pub fn expand_script_parameters(line: &str, parameters: &[String]) -> Result<Str
         expanded = expanded.replace(&token, param);
     }
 
-    let now_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_epoch = sshboss_types::date::unix_now() as i64;
 
     if std::env::var_os("TIMESTAMP").is_none_or(|v| v.is_empty()) {
         let stamp = format_timestamp(now_epoch, "yyyymmddhhnnss");
@@ -383,7 +368,7 @@ pub fn expand_script_parameters(line: &str, parameters: &[String]) -> Result<Str
 }
 
 /// Returns `true` when `token` begins with a Windows drive prefix (`C:\...`, `D:/...`)
-/// or a CLI/script switch whose value starts with a Windows drive prefix (`-keyfile=D:\...`).
+/// or a CLI/script switch whose value starts with a Windows drive prefix (`-privatekey=D:\...`).
 fn looks_like_windows_drive_token(token: &str) -> bool {
     let val = match token.split_once('=') {
         Some((lhs, rhs)) if lhs.starts_with('-') || lhs.starts_with('/') => rhs,

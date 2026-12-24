@@ -102,35 +102,12 @@ pub fn defined_names(text: &str) -> BTreeSet<String> {
 }
 
 pub fn collect_ui_ts_sources(root: &Path) -> Result<Vec<(String, String)>, String> {
-    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out)?;
-            } else if path.extension().and_then(|s| s.to_str()) == Some("ts") {
-                out.push(path);
-            }
-        }
-        Ok(())
-    }
     let mut paths = Vec::new();
-    walk(&root.join("ui/src"), &mut paths)?;
+    collect_sources(&root.join("ui/src"), "ts", &mut paths)?;
     paths.sort();
     let mut sources = Vec::with_capacity(paths.len());
     for path in paths {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = crate::repo_hygiene::rel_posix(&path, root);
         let text = crate::read_text_lf(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         sources.push((rel, text));
     }
@@ -142,7 +119,7 @@ pub fn collect_ui_ts_sources(root: &Path) -> Result<Vec<(String, String)>, Strin
 pub fn collect_service_sources(root: &Path) -> Result<String, String> {
     let dir = root.join("crates/sshboss-service/src");
     let mut paths = Vec::new();
-    collect_rs_files(&dir, &mut paths)?;
+    collect_sources(&dir, "rs", &mut paths)?;
     paths.sort();
     let mut combined = String::new();
     for path in paths {
@@ -158,8 +135,13 @@ pub fn collect_service_sources(root: &Path) -> Result<String, String> {
     Ok(combined)
 }
 
-/// Recursively collects every `.rs` file below `dir` (missing directories are empty).
-pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+/// Recursively collects every file with `extension` below `dir` (missing
+/// directories are empty).
+pub(crate) fn collect_sources(
+    dir: &Path,
+    extension: &str,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if !dir.is_dir() {
         return Ok(());
     }
@@ -169,8 +151,8 @@ pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
         let entry = entry.map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
         let path = entry.path();
         if path.is_dir() {
-            collect_rs_files(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            collect_sources(&path, extension, out)?;
+        } else if path.extension().is_some_and(|found| found == extension) {
             out.push(path);
         }
     }
@@ -335,10 +317,9 @@ mod tests {
         assert!(lib_rs.contains("(\"POST\", \"/api/remote/save\") => self.remote_save_async(req.body).await"));
         assert!(lib_rs.contains("fn scan_remote_dir_size("));
         assert!(lib_rs.contains("fn scan_local_dir_size("));
-        assert!(lib_rs.contains("fn apply_local_chmod_in_dir("));
+        assert!(lib_rs.contains("fn chmod_in_local_dir("));
         assert!(queue_rs.contains("pub fn filter_excluded_sync_items("));
         assert!(lib_rs.contains("fn parse_sync_transfer_options("));
-        assert!(tabs_rs.contains("fn parse_s3_byte_size_field("));
         assert!(engine_byte_size.contains("pub fn parse_byte_size("));
         assert!(tabs_rs.contains("pub fn format_session_url("));
         assert!(tabs_rs.contains("pub fn parsed_spec_to_gui_json("));
@@ -445,7 +426,6 @@ mod tests {
         assert!(term_input.contains("element.className = 'terminal-input';"));
         assert!(term_canvas.contains("this.canvas.tabIndex = -1;"));
         assert!(term_session.contains("export function isAltGraphKey("));
-        assert!(term_session.contains("export function normalizeKeyName("));
         assert!(app_ts.contains("function isTerminalCapturingKeys()"));
         assert!(app_ts.contains("function focusCliInput()"));
     }

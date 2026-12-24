@@ -9,7 +9,7 @@ use sshboss_platform::SecretVault;
 use sshboss_types::{ProtocolScheme, SessionConfig, StoredSessionSummary, TunnelConfig};
 use zeroize::Zeroizing;
 
-/// Escapes `\\`, `\n`, `\r`, and `\t` identically to `EscapeValue` in `SessionStore.cpp`.
+/// Escapes `\\`, `\n`, `\r`, and `\t`, so a value stays on its own line.
 pub fn escape_ini_value(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -24,28 +24,37 @@ pub fn escape_ini_value(raw: &str) -> String {
     out
 }
 
-/// Unescapes `\\`, `\n`, `\r`, and `\t` identically to `UnescapeValue` in `SessionStore.cpp`.
-pub fn unescape_ini_value(escaped: &str) -> String {
-    let mut out = String::with_capacity(escaped.len());
-    let mut chars = escaped.chars();
+/// Replaces each backslash pair `decode` knows; any other backslash stays.
+pub(crate) fn unescape_backslashes(text: &str, decode: impl Fn(char) -> Option<char>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('\\') => out.push('\\'),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            }
-        } else {
+        if ch != '\\' {
             out.push(ch);
+            continue;
+        }
+        let Some(escaped) = chars.next() else {
+            out.push('\\');
+            break;
+        };
+        if let Some(plain) = decode(escaped) {
+            out.push(plain);
+        } else {
+            out.extend(['\\', escaped]);
         }
     }
     out
+}
+
+/// Undoes [`escape_ini_value`].
+pub fn unescape_ini_value(escaped: &str) -> String {
+    unescape_backslashes(escaped, |ch| match ch {
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        '\\' => Some('\\'),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,7 +520,7 @@ impl SessionStore {
                 if clean_key == "port" && !value_check.parse::<u16>().is_ok_and(|port| port > 0) {
                     return Err(format!("Invalid stored port '{value_check}'"));
                 }
-                // Value strips leading spaces before unescaping, matching SessionStore.cpp
+                // Leading blanks go before unescaping, so an escaped one is kept.
                 let raw_val = value.trim_start_matches([' ', '\t']);
                 current_fields.push((clean_key, unescape_ini_value(raw_val)));
             }
@@ -713,10 +722,7 @@ impl SessionStore {
     }
 
     pub fn find(&self, name: &str) -> Option<&StoredSite> {
-        self.sites
-            .iter()
-            .find(|s| s.name == name)
-            .or_else(|| self.sites.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
+        crate::find_by_name(&self.sites, name, |site| &site.name)
     }
 
     pub fn upsert(&mut self, mut site: StoredSite) {

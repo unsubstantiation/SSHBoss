@@ -178,8 +178,6 @@ export default async function runSuite(ctx: ClientHarness) {
       new terminalWindow.KeyboardEvent('keydown', Object.assign({ key, bubbles: true, cancelable: true }, extra)));
     pressPlain('-');
     pressPlain('+');
-    pressPlain('Subtract');
-    pressPlain('Add');
     pressPlain('@', { ctrlKey: true, altKey: true });
     pressPlain('|', { ctrlKey: true, altKey: true });
     pressPlain('€', { ctrlKey: true, altKey: true });
@@ -197,10 +195,10 @@ export default async function runSuite(ctx: ClientHarness) {
     const typedPayloads = terminalCalls
       .filter(call => call && call.path === '/api/terminal/input' && call.body && call.body.data)
       .map(call => Buffer.from(call.body.data, 'base64').toString('utf8'));
-    check('typing -, +, Numpad Subtract/Add, AltGr symbols, Space, Enter, Backspace, F1, F10, and Ctrl+N/L/R/A/H in desktop terminal sends bytes to PTY without triggering Commander popups',
+    check('typing -, +, AltGr symbols, Space, Enter, Backspace, F1, F10, and Ctrl+N/L/R/A/H in desktop terminal sends bytes to PTY without triggering Commander popups',
       unexpectedPrompts.length === 0 &&
-      typedPayloads.filter(x => x === '-').length >= 2 &&
-      typedPayloads.filter(x => x === '+').length >= 2 &&
+      typedPayloads.includes('-') &&
+      typedPayloads.includes('+') &&
       typedPayloads.includes('@') &&
       typedPayloads.includes('|') &&
       typedPayloads.includes('€') &&
@@ -1006,10 +1004,10 @@ export default async function runSuite(ctx: ClientHarness) {
   await new Promise(resolve => setTimeout(resolve, 120));
   const remoteDelete = calls.filter(c => c.path === '/api/remote/delete').pop();
   const remoteDeleteBody = remoteDelete ? JSON.parse(remoteDelete.options.body) : {};
-  check('F8 deletes a remote directory by its listed kind',
+  check('F8 deletes a remote directory as a tree',
     !!remoteDelete && remoteDeleteBody.tab === 1 &&
       (remoteDeleteBody.names || []).length === 1 &&
-      remoteDeleteBody.names[0].name === 'testdir' && remoteDeleteBody.names[0].is_dir === true,
+      remoteDeleteBody.names[0] === 'testdir' && remoteDeleteBody.recursive === true,
     remoteDelete ? remoteDelete.options.body : 'no delete request');
   // A successful batch response may still report a failed, partially removed
   // tree. Its diagnostic must reach the persistent error log.
@@ -1268,7 +1266,7 @@ export default async function runSuite(ctx: ClientHarness) {
       return Promise.resolve(
         { status: 200, payload: propertiesBody(options) });
     }
-    if (path === '/api/remote/rights') {
+    if (path === '/api/remote/chmod') {
       return Promise.resolve(
         { status: 200, payload: { success: true, changed: 1, results: [], error: '' } });
     }

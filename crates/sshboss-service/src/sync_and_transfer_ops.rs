@@ -43,51 +43,21 @@ impl CommanderService {
         is_local_tab: bool,
     ) -> Result<(std::path::PathBuf, String, sshboss_engine::sync_planner::SyncOptions), String> {
         use sshboss_engine::sync_planner::{SyncConflictPolicy, SyncCriteria, SyncMode, SyncOptions};
-        let mode = match body.get("mode").and_then(Value::as_str).unwrap_or("local") {
-            "local" => SyncMode::Local,
-            "remote" => SyncMode::Remote,
-            "both" => SyncMode::Both,
-            other => return Err(format!("Unknown synchronization direction '{other}'.")),
-        };
-        let raw_criteria = body.get("criteria").and_then(Value::as_str).unwrap_or("time").trim().to_ascii_lowercase();
-        let mut criteria = SyncCriteria { time: false, size: false, checksum: false };
-        let mut recognised = false;
-        for part in raw_criteria.split([';', ',', ' ']).filter(|p| !p.is_empty()) {
-            recognised = true;
-            match part {
-                "time" => criteria.time = true,
-                "size" => criteria.size = true,
-                "checksum" => criteria.checksum = true,
-                "either" | "both" => { criteria.time = true; criteria.size = true; }
-                // 'none' compares existence only, not file contents.
-                "none" => {}
-                other => return Err(format!("Unknown synchronization criteria '{other}'.")),
-            }
-        }
-        if !recognised { criteria.time = true; }
-        let conflict_policy = match body.get("conflict").and_then(Value::as_str).unwrap_or("skip") {
-            "skip" => SyncConflictPolicy::Skip,
-            "local" => SyncConflictPolicy::Local,
-            "remote" => SyncConflictPolicy::Remote,
-            "newer" => SyncConflictPolicy::Newer,
-            other => return Err(format!("Unknown conflict policy '{other}'.")),
-        };
-        // An empty mask is the dialogue's "every file", the same default the
-        // engine carries; only a mask the user typed is parsed.
-        let mask_text = body.get("filemask").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let file_mask = if mask_text.is_empty() {
-            sshboss_engine::filemask::FileMask::default()
-        } else {
-            sshboss_engine::filemask::FileMask::parse(&mask_text).map_err(|error| error.to_string())?
-        };
+        let raw_mode = body.get("mode").and_then(Value::as_str).unwrap_or("local");
+        let mode = SyncMode::parse(raw_mode)
+            .ok_or_else(|| format!("Unknown synchronization direction '{raw_mode}'."))?;
+        let criteria = SyncCriteria::parse(body.get("criteria").and_then(Value::as_str).unwrap_or("time"))?;
+        let conflict_policy =
+            SyncConflictPolicy::parse(body.get("conflict").and_then(Value::as_str).unwrap_or("skip"))?;
+        let file_mask = sshboss_engine::filemask::FileMask::parse(text_field(body, "filemask").trim())?;
         // The dialogue offers a mirror of the source tree, which is a one-way
         // copy that deletes what the source no longer has.
-        let mirror = body.get("mirror").and_then(Value::as_bool).unwrap_or(false);
-        let delete_obsolete = body.get("delete").and_then(Value::as_bool).unwrap_or(false) || mirror;
-        let local_root = check_sync_local_dir(body.get("local_dir").and_then(Value::as_str).unwrap_or(""))?;
+        let mirror = flag_field(body, "mirror");
+        let delete_obsolete = flag_field(body, "delete") || mirror;
+        let local_root = check_sync_local_dir(text_field(body, "local_dir"))?;
         let remote_root = if is_local_tab {
             let right_root = check_sync_local_dir(
-                body.get("remote_dir").and_then(Value::as_str).unwrap_or(""),
+                text_field(body, "remote_dir"),
             )?;
             if local_root == right_root {
                 return Err(
@@ -109,7 +79,7 @@ impl CommanderService {
             }
             right_root
         } else {
-            validate_remote_absolute_path(body.get("remote_dir").and_then(Value::as_str).unwrap_or(""))?
+            validate_remote_absolute_path(text_field(body, "remote_dir"))?
         };
         let recursive = body.get("recursive").and_then(Value::as_bool).unwrap_or(true);
         let (transfer_mode, preserve_time, speed_kbytes_per_sec) =
@@ -145,7 +115,7 @@ impl CommanderService {
         let Some(publish) = sshboss_engine::transfer::staged_publish_for(scheme) else {
             return Ok((false, false));
         };
-        if !body.get("accept_staged_publish_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if !flag_field(body, "accept_staged_publish_risk") {
             let protocol = match publish {
                 sshboss_engine::transfer::StagedPublish::Sftp => "SFTP",
                 sshboss_engine::transfer::StagedPublish::Ftp => "FTP",
@@ -205,10 +175,7 @@ impl CommanderService {
     pub(crate) fn parse_sync_transfer_options(
         body: &Value,
     ) -> Result<(sshboss_types::TransferMode, bool, Option<u64>), String> {
-        let transfer_raw = body
-            .get("transfer")
-            .and_then(Value::as_str)
-            .unwrap_or("")
+        let transfer_raw = text_field(body, "transfer")
             .trim();
         let transfer_mode = match transfer_raw.to_ascii_lowercase().as_str() {
             "" | "binary" => sshboss_types::TransferMode::Binary,
@@ -364,7 +331,7 @@ impl CommanderService {
         }
         let saf_local_target = is_saf_path(&local_root.to_string_lossy()) && opts.mode != sshboss_engine::sync_planner::SyncMode::Remote;
         let saf_other_target = is_local_tab && is_saf_path(&remote_root_raw) && opts.mode != sshboss_engine::sync_planner::SyncMode::Local;
-        if (saf_local_target || saf_other_target) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+        if (saf_local_target || saf_other_target) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
         // An upload through the guard needs the acknowledgement a put needs
@@ -422,7 +389,7 @@ impl CommanderService {
         };
         let task_id = self.queue.enqueue(Some(id), "sync", format!("Synchronize {remote_root_raw}"),
             local_root.to_string_lossy().into_owned(), remote_root_raw, 0,
-            body.get("priority").and_then(Value::as_bool).unwrap_or(false), job);
+            flag_field(&body, "priority"), job);
         ApiReply { status: 200, payload: json!({"success": true, "task_id": task_id}) }
     }
 
@@ -430,11 +397,8 @@ impl CommanderService {
     pub(crate) async fn queue_transfer_async(&self, body: Value, upload: bool, move_item: bool) -> ApiReply {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let id = tab.id;
-        let names = match body.get("names").and_then(Value::as_array) {
-            Some(names) if !names.is_empty() && names.len() <= 1000 => names,
-            _ => return api_error(400, "Select at least one file"),
-        };
-        let requested_preset_raw = body.get("preset").and_then(Value::as_str).unwrap_or("").trim();
+        let names = match selected_names(&body) { Ok(names) => names, Err(refusal) => return refusal };
+        let requested_preset_raw = text_field(&body, "preset").trim();
         let presets_disabled = requested_preset_raw.eq_ignore_ascii_case("off") || requested_preset_raw.eq_ignore_ascii_case("none");
         // A damaged preset store can contain safety-critical filters or transfer
         // modes. Never silently substitute defaults. An explicit per-request
@@ -451,7 +415,7 @@ impl CommanderService {
             Some(path) => match check_local_pane_directory(path, "local_dir") { Ok(path) => path, Err(error) => return api_error(400, error) },
             None => return api_error(400, "Missing local directory"),
         };
-        let other_dir = body.get("remote_dir").and_then(Value::as_str).unwrap_or("");
+        let other_dir = text_field(&body, "remote_dir");
         if other_dir.is_empty() || other_dir.chars().any(char::is_control) { return api_error(400, "Missing remote directory"); }
         let session = tab.remote.clone();
         if !tab.is_local && session.is_none() { return api_error(400, "Not connected"); }
@@ -463,7 +427,7 @@ impl CommanderService {
             // would linger and offer a decision for work already queued. The
             // superseded operation's staged copies are released like any other
             // abandoned decision.
-            let mut wanted: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+            let mut wanted: Vec<&str> = names.iter().map(String::as_str).collect();
             wanted.sort_unstable();
             let direction = if upload { "upload" } else { "download" };
             let stale: Vec<String> = match self.pending_conflicts.lock() {
@@ -491,10 +455,7 @@ impl CommanderService {
             _ => return api_error(400, "Invalid directory merge approval"),
         };
         let mut conflict_versions = serde_json::Map::new();
-        let mut seen = std::collections::HashSet::new();
-        for value in names {
-            let name = match value.as_str() { Some(name) => name, None => return api_error(400, "Invalid file name") };
-            if !seen.insert(name) { return api_error(400, "Duplicate file name") };
+        for name in names.iter().map(String::as_str) {
             let matched_preset: Option<sshboss_engine::presets::TransferPreset> = if presets_disabled {
                 None
             } else if !requested_preset_raw.is_empty() && !requested_preset_raw.eq_ignore_ascii_case("auto") {
@@ -519,7 +480,7 @@ impl CommanderService {
                     preset_store.match_transfer(host, user, rdir, ldir, name).cloned()
                 }
             };
-            let append = body.get("append").and_then(Value::as_bool).unwrap_or(false);
+            let append = flag_field(&body, "append");
             let newer_only = body
                 .get("newer_only")
                 .and_then(Value::as_bool)
@@ -531,7 +492,7 @@ impl CommanderService {
                     }
                 })
                 .unwrap_or(false);
-            let no_permissions = body.get("no_permissions").and_then(Value::as_bool).unwrap_or(false);
+            let no_permissions = flag_field(&body, "no_permissions");
             let has_explicit_no_permissions = body.get("no_permissions").is_some();
             let explicit_permissions = match body
                 .get("permissions")
@@ -555,7 +516,7 @@ impl CommanderService {
                     _ => return api_error(400, format!("Speed limit must be an integer between 0 and {MAX_TRANSFER_SPEED_KIB_PER_SEC} KiB/s.")),
                 },
             };
-            let transfer_raw = body.get("transfer").and_then(Value::as_str).unwrap_or("").trim();
+            let transfer_raw = text_field(&body, "transfer").trim();
             let transfer_mode = match transfer_raw.to_ascii_lowercase().as_str() {
                 "" => matched_preset.as_ref().and_then(|p| p.transfer_mode).unwrap_or(sshboss_types::TransferMode::Binary),
                 "binary" => sshboss_types::TransferMode::Binary,
@@ -563,7 +524,7 @@ impl CommanderService {
                 "automatic" | "auto" => sshboss_types::TransferMode::Automatic,
                 _ => return api_error(400, UNSUPPORTED_TRANSFER_MODE),
             };
-            let mask_raw = body.get("filemask").and_then(Value::as_str).unwrap_or("").trim();
+            let mask_raw = text_field(&body, "filemask").trim();
             if !mask_raw.is_empty() && move_item {
                 return api_error(400, FILE_MASKS_UNSUPPORTED_FOR_MOVES);
             }
@@ -585,7 +546,7 @@ impl CommanderService {
                     Err(error) => return api_error(400, error),
                 }
             };
-            let resume_support_raw = body.get("resumesupport").and_then(Value::as_str).unwrap_or("").trim();
+            let resume_support_raw = text_field(&body, "resumesupport").trim();
             let (parsed_resume_support, explicit_resume_support) = match parse_resume_support_setting(resume_support_raw) {
                 Ok(Some(parsed)) => (parsed, true),
                 Ok(None) => match matched_preset.as_ref().and_then(|p| p.resume_support) {
@@ -607,11 +568,11 @@ impl CommanderService {
                 }
             }
             let is_ftp_upload = upload && !tab.is_local && session.as_ref().is_some_and(|s| s.scheme().is_ftp());
-            let ftp_risk_accepted = body.get("accept_ftp_rename_risk").and_then(Value::as_bool).unwrap_or(false);
+            let ftp_risk_accepted = flag_field(&body, "accept_ftp_rename_risk");
             if is_ftp_upload && !append && !ftp_risk_accepted {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "FTP upload requires confirmation of rename risks", "ftp_rename_risk": true}) };
             }
-            let resume = body.get("resume").and_then(Value::as_bool).unwrap_or(false);
+            let resume = flag_field(&body, "resume");
             if resume && append {
                 return api_error(400, "Cannot combine resume and append.");
             }
@@ -635,7 +596,7 @@ impl CommanderService {
             if resume && (upload || tab.is_local || session.as_ref().is_none_or(|s| !(keeps_etags(s.scheme()) || s.scheme().is_ftp() || s.scheme() == sshboss_types::ProtocolScheme::Sftp))) {
                 return api_error(400, "Verified resume is supported only for SFTP, FTP/FTPS, WebDAV, and S3 file downloads and remote-to-local moves.");
             }
-            let best_effort_resume = body.get("accept_best_effort_resume_risk").and_then(Value::as_bool).unwrap_or(false);
+            let best_effort_resume = flag_field(&body, "accept_best_effort_resume_risk");
             if resume && !upload && !tab.is_local && session.as_ref().is_some_and(|s| matches!(s.scheme(), sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes)) && !best_effort_resume {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "FTP/SFTP resume requires confirmation of source-change risk", "best_effort_resume_risk": true}) };
             }
@@ -648,7 +609,7 @@ impl CommanderService {
             }
 
             if !upload && !tab.is_local && is_saf_path(&local.to_string_lossy()) && !resume
-                && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false)
+                && !flag_field(&body, "accept_saf_publication_risk")
             {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
             }
@@ -664,7 +625,7 @@ impl CommanderService {
                 return api_error(400, GRANTED_FOLDER_MOVE_UNSUPPORTED);
             }
 
-            if tab.is_local && is_saf_path(&destination) && !body.get("accept_saf_publication_risk").and_then(Value::as_bool).unwrap_or(false) {
+            if tab.is_local && is_saf_path(&destination) && !flag_field(&body, "accept_saf_publication_risk") {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
             }
             let size;
@@ -730,14 +691,11 @@ impl CommanderService {
             }
             if (resume || append) && is_dir { return api_error(400, RESUME_OR_APPEND_FILES_ONLY); }
             if resume && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
-            if append && !upload && is_saf_path(&local.to_string_lossy()) && !self.local_fs.supports_saf_append() {
-                return api_error(400, GRANTED_FOLDER_APPEND_UNSUPPORTED);
-            }
             if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());
                 let dav = scheme.is_some_and(sshboss_types::ProtocolScheme::is_webdav);
-                if !tab.is_local && dav && !body.get("accept_directory_copy_risk").and_then(Value::as_bool).unwrap_or(false) {
+                if !tab.is_local && dav && !flag_field(&body, "accept_directory_copy_risk") {
                     return ApiReply { status: 409, payload: json!({"success": false, "error": "WebDAV directory copy requires confirmation", "directory_copy_risk": true}) };
                 }
                 if exists && !merge_names.contains(name) { directory_conflicts.push(name.to_string()); }
@@ -898,10 +856,7 @@ impl CommanderService {
                     flags,
                 }
             } else if upload {
-                let cleanup_staging = body
-                    .get("__cleanup_staging")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let cleanup_staging = flag_field(&body, "__cleanup_staging");
                 queue::QueueJob::RemoteUpload {
                     session: session.as_ref().unwrap().clone(),
                     local_src: local.clone(),
@@ -935,7 +890,7 @@ impl CommanderService {
                 id: op_id.clone(),
                 tab_id: id,
                 direction: if upload { "upload".to_string() } else { "download".to_string() },
-                priority: body.get("priority").and_then(Value::as_bool).unwrap_or(false),
+                priority: flag_field(&body, "priority"),
                 created: std::time::Instant::now(),
                 jobs: pending_jobs,
             });
@@ -948,9 +903,9 @@ impl CommanderService {
             return api_error(400, "The transfer settings exclude some dropped items; change the file mask and try again.");
         }
         for (name, source, destination, size, job, _, _) in jobs {
-            self.queue.enqueue(Some(id), if upload { "upload" } else { "download" }, name, source, destination, size, body.get("priority").and_then(Value::as_bool).unwrap_or(false), job);
+            self.queue.enqueue(Some(id), if upload { "upload" } else { "download" }, name, source, destination, size, flag_field(&body, "priority"), job);
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
 

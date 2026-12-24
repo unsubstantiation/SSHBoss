@@ -135,17 +135,17 @@ fn run_action(action: Action) -> ActionOutcome {
             // process's working directory is not necessarily where the user was.
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             sshboss_service::cli_actions::shell_upload_from(
-                &sshboss_platform::config_dir(),
+                &sshboss_platform::default_config_dir(),
                 &files,
                 &cwd,
             )
         }
         Action::AutomationRequest(args) => sshboss_service::cli_actions::automation_request(
-            &sshboss_platform::config_dir(),
+            &sshboss_platform::default_config_dir(),
             &args,
         ),
         Action::AutomationRun(args) => sshboss_service::cli_actions::automation_run(
-            &sshboss_platform::config_dir(),
+            &sshboss_platform::default_config_dir(),
             &args,
         ),
         // Already handled above; kept so this function cannot silently do nothing

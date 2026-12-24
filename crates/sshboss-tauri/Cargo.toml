@@ -23,6 +23,7 @@ tauri-build = { version = "2", optional = true , features = [] }
 
 [dependencies]
 base64.workspace = true
+sshboss-crypto.workspace = true
 sshboss-platform.workspace = true
 sshboss-service.workspace = true
 sshboss-types.workspace = true

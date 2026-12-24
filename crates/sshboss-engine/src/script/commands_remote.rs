@@ -1,13 +1,13 @@
 //! Remote directory, file management, permission, checksum, and SSH key script commands.
 
 use std::io::Write;
-use std::path::Path;
 use sshboss_platform::terminal::expand_tilde;
 use sshboss_proto::TransferRequest;
 use sshboss_proto::ssh::extract_openssh_public_key_line;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use crate::filemask::{format_ls_time, format_permissions_10, has_wildcard, join_remote_path, matches_wildcard, mode_from_permissions_str, parse_permissions_expr, remote_parent_and_name, resolve_remote_path};
 use crate::url_and_raw::{ParsedSiteSpec, is_ssh_scheme, is_webdav_scheme};
+use crate::vault_keys::{MAX_PRIVATE_KEY_BYTES, read_material, read_public_sidecar};
 use super::ScriptInterpreter;
 use super::switches_and_format::{is_slash_switch, normalize_switch_prefix, format_listing_line, ssh_key_identity};
 
@@ -107,8 +107,7 @@ impl ScriptInterpreter {
                     }
                 }
                 s if s.starts_with('-') => {
-                    let h = self.trp("Unknown switch '{switch}'.", &[("switch", s)]);
-                    return Err(self.wrong_args("ls", &h));
+                    return Err(self.unknown_switch("ls", s));
                 }
                 other => {
                     if target_arg.is_some() {
@@ -1029,6 +1028,19 @@ impl ScriptInterpreter {
         }
     }
 
+    /// The first line of public key file `source` that is not a comment, once it
+    /// is known to be a public key.
+    fn public_key_line(&self, text: &str, source: &str) -> Result<String, String> {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .ok_or_else(|| self.wrong_args("copyid", &format!("'{source}' is empty.")))?;
+        extract_openssh_public_key_line(line, None)
+            .map_err(|e| self.wrong_args("copyid", &e.to_string()))?;
+        Ok(line.to_string())
+    }
+
     pub(super) async fn cmd_copyid(&mut self, args: &[String]) -> Result<(), String> {
         let mut explicit_passphrase: Option<String> = None;
         let mut positional = Vec::new();
@@ -1038,8 +1050,7 @@ impl ScriptInterpreter {
             if low.starts_with("-passphrase=") {
                 explicit_passphrase = Some(norm["-passphrase=".len()..].to_string());
             } else if a.starts_with('-') || is_slash_switch(a) {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("copyid", &h));
+                return Err(self.unknown_switch("copyid", a));
             } else {
                 positional.push(a.clone());
             }
@@ -1078,42 +1089,31 @@ impl ScriptInterpreter {
         let vault = self.vault.as_ref();
         let _temporary_keys = crate::vault_material::materialize_vault_key_paths(&mut materialized, &self.cfg.config_dir, vault)?;
         let key_path = materialized.session.keyfile.as_deref().ok_or("No SSH key is configured")?;
-        let raw_key = zeroize::Zeroizing::new(std::fs::read_to_string(key_path)
-            .map_err(|e| self.wrong_args("copyid", &format!("Cannot read key: {e}")))?);
+        let material = read_material(key_path, "SSH key file", MAX_PRIVATE_KEY_BYTES)
+            .map_err(|e| self.wrong_args("copyid", &e))?;
+        let raw_key = std::str::from_utf8(&material)
+            .map_err(|_| self.wrong_args("copyid", &format!("'{key_path}' is not UTF-8 text.")))?;
         let trimmed_key = raw_key.trim_start_matches('\u{feff}').trim_start();
-        let pub_line = if !trimmed_key.starts_with("-----BEGIN ")
-            && !trimmed_key.starts_with("PuTTY-User-Key-File-")
-        {
-            let first_line = trimmed_key
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with('#'))
-                .ok_or_else(|| self.wrong_args("copyid", &format!("'{key_path}' is empty.")))?;
-            let _ = extract_openssh_public_key_line(first_line, None)
-                .map_err(|e| self.wrong_args("copyid", &e.to_string()))?;
-            first_line.to_string()
+        let is_private =
+            trimmed_key.starts_with("-----BEGIN ") || trimmed_key.starts_with("PuTTY-User-Key-File-");
+        let pub_line = if !is_private {
+            self.public_key_line(trimmed_key, key_path)?
         } else {
-            match extract_openssh_public_key_line(&raw_key, eff_passphrase) {
+            match extract_openssh_public_key_line(raw_key, eff_passphrase) {
                 Ok(derived) => derived,
                 Err(decode_err) => {
-                    let pub_sibling = format!("{key_path}.pub");
-                    if eff_passphrase.is_none() && Path::new(&pub_sibling).is_file() {
-                        let sib = std::fs::read_to_string(&pub_sibling)
-                            .map_err(|e| format!("Cannot read '{pub_sibling}': {e}"))?;
-                        let first = sib
-                            .lines()
-                            .map(str::trim)
-                            .find(|l| !l.is_empty() && !l.starts_with('#'))
-                            .ok_or_else(|| format!("'{pub_sibling}' is empty."))?;
-                        let _ = extract_openssh_public_key_line(first, None)
-                            .map_err(|e| self.wrong_args("copyid", &e.to_string()))?;
-                        first.to_string()
-                    } else {
+                    // The `.pub` file beside an encrypted key needs no passphrase.
+                    let sidecar = match eff_passphrase {
+                        None => read_public_sidecar(key_path)?,
+                        Some(_) => String::new(),
+                    };
+                    if sidecar.is_empty() {
                         return Err(self.wrong_args(
                             "copyid",
                             &format!("Cannot decode private key '{key_path}': {decode_err}"),
                         ));
                     }
+                    self.public_key_line(&sidecar, &format!("{key_path}.pub"))?
                 }
             }
         };

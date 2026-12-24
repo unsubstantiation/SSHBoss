@@ -1,4 +1,4 @@
-import { createPortableBackupImport } from './portable-backup-import.js';
+import { lazyPortableBackupImport } from './portable-backup-import.js';
 import { base64ToBytes, bytesToBase64, downloadBlobBytes, readFileAsArrayBuffer } from '../platform/files.js';
 import { hostConfirm, hostDocument, type ConfirmDialog } from '../platform/host-deps.js';
 import { thrownMessage } from '../platform/errors.js';
@@ -180,15 +180,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     }
   }
 
-  let fullReview: ReturnType<typeof createPortableBackupImport> | null = null;
-  function backupReview(): ReturnType<typeof createPortableBackupImport> {
-    if (!fullReview) {
-      const container = getDoc().getElementById('fullBackupReview');
-      if (!container) throw new Error(t('Backup review is unavailable.'));
-      fullReview = createPortableBackupImport({ container, t, apiPost });
-    }
-    return fullReview;
-  }
+  const fullReview = lazyPortableBackupImport(getDoc, 'fullBackupReview', { t, apiPost });
 
   let selectionGeneration = 0;
   let selectionReady = false;
@@ -246,7 +238,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   function closeFullBackup(): void {
     selectionGeneration++;
     selectionReady = false;
-    fullReview?.clear();
+    fullReview.clear();
     const pw = $('fullBackupPassword');
     const cf = $('fullBackupConfirm');
     const fl = $('fullBackupFile');
@@ -259,7 +251,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   }
 
   function openFullBackup(): void {
-    fullReview?.clear();
+    fullReview.clear();
     const pw = $('fullBackupPassword');
     const cf = $('fullBackupConfirm');
     const fl = $('fullBackupFile');
@@ -284,19 +276,19 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
   }
 
   function fullBackupFileChanged(): void {
-    fullReview?.clear();
+    fullReview.clear();
     const status = $('fullBackupStatus');
     if (status) status.textContent = '';
   }
 
   async function reviewFullBackup(): Promise<void> {
     const status = $('fullBackupStatus');
-    fullReview?.clear();
+    fullReview.clear();
     try {
       const password = $('fullBackupPassword')?.value ?? '';
       const { file, base64 } = await backupFile();
       if ($('fullBackupFile')?.files?.[0] !== file) throw new Error(t('The selected backup file changed. Read the backup again.'));
-      await backupReview().review(base64, password);
+      await fullReview.get().review(base64, password);
       if (status) status.textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (error) {
       if (status) status.textContent = thrownMessage(error);
@@ -312,7 +304,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
     try {
       const { file, base64 } = await backupFile();
       if ($('fullBackupFile')?.files?.[0] !== file) throw new Error(t('The selected backup file changed. Read the backup again.'));
-      const affectedSessions = await backupReview().commit(base64, $('fullBackupPassword')?.value ?? '');
+      const affectedSessions = await fullReview.get().commit(base64, $('fullBackupPassword')?.value ?? '');
       const fileEl = $('fullBackupFile');
       if (fileEl) fileEl.value = '';
       const pw = $('fullBackupPassword');

@@ -9,13 +9,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use regex::Regex;
 use serde_json::{json, Value};
-use sha1::{Digest as _, Sha1};
+use sshboss_crypto::digests::{DigestAlgorithm, StreamingHasher};
+use sshboss_crypto::encoding::{percent_decode, rfc3986_encode};
+use sshboss_types::date::{format_http_date, unix_now};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 use crate::http1::{
-    format_http_date, now_unix_secs, parse_query_map, percent_decode, read_http1_request,
-    uri_encode, write_http1_response, xml_escape, Http1Request, Http1Response,
+    parse_query_map, read_http1_request, write_http1_response, xml_escape, Http1Request, Http1Response,
 };
 
 const USER: &str = "testuser";
@@ -111,7 +112,7 @@ struct DavStore {
 impl DavStore {
     fn new(cfg: &DavServerConfig) -> Self {
         let mut items = BTreeMap::new();
-        items.insert("/".to_string(), DavItem::Dir { mtime: now_unix_secs() });
+        items.insert("/".to_string(), DavItem::Dir { mtime: unix_now() as i64 });
         Self {
             items,
             write_seq: 0,
@@ -174,7 +175,7 @@ impl DavStore {
     fn etag_of(&self, path: &str) -> Option<String> {
         let norm = Self::normalize(path);
         let item = self.items.get(&norm)?;
-        let mut digest = Sha1::new();
+        let mut digest = StreamingHasher::new(DigestAlgorithm::Sha1);
         match item {
             DavItem::Dir { mtime } => {
                 digest.update(b"dir\0");
@@ -190,8 +191,7 @@ impl DavStore {
                 digest.update(data);
             }
         }
-        let hex: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        Some(format!("\"{hex}\""))
+        Some(format!("\"{}\"", digest.finalize_hex()))
     }
 
     fn add_dir(&mut self, path: &str) -> &'static str {
@@ -204,7 +204,7 @@ impl DavStore {
         };
         match self.items.get(&parent) {
             Some(DavItem::Dir { .. }) => {
-                self.items.insert(norm, DavItem::Dir { mtime: now_unix_secs() });
+                self.items.insert(norm, DavItem::Dir { mtime: unix_now() as i64 });
                 "created"
             }
             _ => "no-parent",
@@ -225,7 +225,7 @@ impl DavStore {
         self.items.insert(
             norm,
             DavItem::File {
-                mtime: now_unix_secs(),
+                mtime: unix_now() as i64,
                 data,
                 seq,
             },
@@ -758,7 +758,7 @@ fn handle_propfind(req: &Http1Request, local_path: &str, shared: &DavShared) -> 
         let Some(entry) = store.items.get(&target) else {
             continue;
         };
-        let mut href = format!("http://{host}{}", uri_encode(&target, true));
+        let mut href = format!("http://{host}{}", rfc3986_encode(&target, true));
         if entry.is_dir() && !href.ends_with('/') {
             href.push('/');
         }
@@ -973,7 +973,7 @@ fn handle_proppatch(req: &Http1Request, local_path: &str, shared: &DavShared) ->
     if stored.is_empty() {
         return text_error(400, "PROPPATCH needs one property to set.");
     }
-    let href = uri_encode(&DavStore::normalize(local_path), true);
+    let href = rfc3986_encode(&DavStore::normalize(local_path), true);
     let mut propstats = String::new();
     for name in stored {
         propstats.push_str(&format!(

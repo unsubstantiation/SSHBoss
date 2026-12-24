@@ -255,6 +255,23 @@ fn skip_unknown_field(wire_type: u8, buf: &mut &[u8]) -> Result<(), ProtoError> 
     }
 }
 
+/// Reads every field of a message. `on_field` gets the field number, the wire
+/// type and the rest of the message; it consumes a value it wants and answers
+/// `false` for one that is to be skipped.
+fn decode_fields<'a>(
+    mut buf: &'a [u8],
+    mut on_field: impl FnMut(u64, u8, &mut &'a [u8]) -> Result<bool, ProtoError>,
+) -> Result<(), ProtoError> {
+    while !buf.is_empty() {
+        let tag = decode_varint(&mut buf)?;
+        let wire_type = (tag & 0x07) as u8;
+        if !on_field(tag >> 3, wire_type, &mut buf)? {
+            skip_unknown_field(wire_type, &mut buf)?;
+        }
+    }
+    Ok(())
+}
+
 /// Decoded `TransportBuffers.Instruction`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportInstruction {
@@ -298,30 +315,28 @@ impl TransportInstruction {
         out
     }
 
-    pub fn decode(mut buf: &[u8]) -> Result<Self, ProtoError> {
+    pub fn decode(buf: &[u8]) -> Result<Self, ProtoError> {
         let mut inst = Self {
             protocol_version: 0,
             ..Self::default()
         };
-        while !buf.is_empty() {
-            let tag = decode_varint(&mut buf)?;
-            let field = (tag >> 3) as u32;
-            let wire_type = (tag & 0x07) as u8;
+        decode_fields(buf, |field, wire_type, buf| {
             match (field, wire_type) {
                 (1, 0) => {
-                    inst.protocol_version = u32::try_from(decode_varint(&mut buf)?).map_err(|_| {
+                    inst.protocol_version = u32::try_from(decode_varint(buf)?).map_err(|_| {
                         ProtoError::Transport("Mosh protocol_version overflow.".to_string())
                     })?;
                 }
-                (2, 0) => inst.old_num = decode_varint(&mut buf)?,
-                (3, 0) => inst.new_num = decode_varint(&mut buf)?,
-                (4, 0) => inst.ack_num = decode_varint(&mut buf)?,
-                (5, 0) => inst.throwaway_num = decode_varint(&mut buf)?,
-                (6, 2) => inst.diff = decode_length_delimited(&mut buf)?.to_vec(),
-                (7, 2) => inst.chaff = decode_length_delimited(&mut buf)?.to_vec(),
-                _ => skip_unknown_field(wire_type, &mut buf)?,
+                (2, 0) => inst.old_num = decode_varint(buf)?,
+                (3, 0) => inst.new_num = decode_varint(buf)?,
+                (4, 0) => inst.ack_num = decode_varint(buf)?,
+                (5, 0) => inst.throwaway_num = decode_varint(buf)?,
+                (6, 2) => inst.diff = decode_length_delimited(buf)?.to_vec(),
+                (7, 2) => inst.chaff = decode_length_delimited(buf)?.to_vec(),
+                _ => return Ok(false),
             }
-        }
+            Ok(true)
+        })?;
         if inst.protocol_version != MOSH_PROTOCOL_VERSION {
             return Err(ProtoError::Transport(format!(
                 "Unsupported Mosh protocol version {} (expected {}).",
@@ -330,6 +345,76 @@ impl TransportInstruction {
         }
         Ok(inst)
     }
+}
+
+// `UserMessage` and `HostMessage` share their shape: a repeated field 1 of
+// actions, where action 2 is text in field 4 and action 3 is a terminal size
+// in fields 5 and 6.
+
+fn encode_action(kind: u32, contents: &[u8], msg: &mut Vec<u8>) {
+    let mut action = Vec::with_capacity(contents.len() + 8);
+    encode_bytes_field(kind, contents, &mut action);
+    encode_bytes_field(1, &action, msg);
+}
+
+fn encode_text_action(text: &[u8], msg: &mut Vec<u8>) {
+    let mut contents = Vec::with_capacity(text.len() + 8);
+    encode_bytes_field(4, text, &mut contents);
+    encode_action(2, &contents, msg);
+}
+
+fn encode_resize_action(width: u16, height: u16, msg: &mut Vec<u8>) {
+    let mut contents = Vec::new();
+    encode_varint_field(5, u64::from(width), &mut contents);
+    encode_varint_field(6, u64::from(height), &mut contents);
+    encode_action(3, &contents, msg);
+}
+
+/// Calls `on_action` with the kind and contents of every action in a message.
+fn decode_actions(
+    msg: &[u8],
+    mut on_action: impl FnMut(u64, &[u8]) -> Result<(), ProtoError>,
+) -> Result<(), ProtoError> {
+    decode_fields(msg, |field, wire_type, buf| {
+        if (field, wire_type) != (1, 2) {
+            return Ok(false);
+        }
+        decode_fields(decode_length_delimited(buf)?, |kind, wire_type, buf| {
+            if wire_type != 2 {
+                return Ok(false);
+            }
+            on_action(kind, decode_length_delimited(buf)?)?;
+            Ok(true)
+        })?;
+        Ok(true)
+    })
+}
+
+fn decode_text(action: &[u8]) -> Result<Vec<u8>, ProtoError> {
+    let mut text = Vec::new();
+    decode_fields(action, |field, wire_type, buf| {
+        if (field, wire_type) != (4, 2) {
+            return Ok(false);
+        }
+        text = decode_length_delimited(buf)?.to_vec();
+        Ok(true)
+    })?;
+    Ok(text)
+}
+
+/// The width and height of a resize; one the peer left out is 80 or 24.
+fn decode_size(action: &[u8]) -> Result<(u16, u16), ProtoError> {
+    let mut size = (80u16, 24u16);
+    decode_fields(action, |field, wire_type, buf| {
+        let side = match (field, wire_type) {
+            (5, 0) => &mut size.0,
+            (6, 0) => &mut size.1,
+            _ => return Ok(false),
+        };
+        *side = decode_varint(buf)?.clamp(1, u64::from(u16::MAX)) as u16;
+        Ok(true)
+    })?;
+    Ok(size)
 }
 
 /// Client-to-server `ClientBuffers.UserMessage` action.
@@ -341,74 +426,28 @@ pub enum UserOp {
 
 pub fn encode_user_diff(ops: &[UserOp]) -> Vec<u8> {
     let mut msg = Vec::new();
-    let mut inner = Vec::new();
-    let mut sub = Vec::new();
     for op in ops {
-        inner.clear();
-        sub.clear();
         match op {
-            UserOp::Keystroke(keys) => {
-                encode_bytes_field(4, keys, &mut sub);
-                encode_bytes_field(2, &sub, &mut inner);
-            }
-            UserOp::Resize { width, height } => {
-                encode_varint_field(5, u64::from(*width), &mut sub);
-                encode_varint_field(6, u64::from(*height), &mut sub);
-                encode_bytes_field(3, &sub, &mut inner);
-            }
+            UserOp::Keystroke(keys) => encode_text_action(keys, &mut msg),
+            UserOp::Resize { width, height } => encode_resize_action(*width, *height, &mut msg),
         }
-        encode_bytes_field(1, &inner, &mut msg);
     }
     msg
 }
 
-pub fn decode_user_diff(mut buf: &[u8]) -> Result<Vec<UserOp>, ProtoError> {
+pub fn decode_user_diff(buf: &[u8]) -> Result<Vec<UserOp>, ProtoError> {
     let mut ops = Vec::new();
-    while !buf.is_empty() {
-        let tag = decode_varint(&mut buf)?;
-        let field = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if field == 1 && wire_type == 2 {
-            let mut inst_buf = decode_length_delimited(&mut buf)?;
-            while !inst_buf.is_empty() {
-                let itag = decode_varint(&mut inst_buf)?;
-                let ifield = (itag >> 3) as u32;
-                let iwire = (itag & 0x07) as u8;
-                match (ifield, iwire) {
-                    (2, 2) => {
-                        let mut ks_buf = decode_length_delimited(&mut inst_buf)?;
-                        let mut keys = Vec::new();
-                        while !ks_buf.is_empty() {
-                            let ktag = decode_varint(&mut ks_buf)?;
-                            if (ktag >> 3) == 4 && (ktag & 0x07) == 2 {
-                                keys = decode_length_delimited(&mut ks_buf)?.to_vec();
-                            } else {
-                                skip_unknown_field((ktag & 0x07) as u8, &mut ks_buf)?;
-                            }
-                        }
-                        ops.push(UserOp::Keystroke(keys));
-                    }
-                    (3, 2) => {
-                        let mut rs_buf = decode_length_delimited(&mut inst_buf)?;
-                        let mut width = 80u16;
-                        let mut height = 24u16;
-                        while !rs_buf.is_empty() {
-                            let rtag = decode_varint(&mut rs_buf)?;
-                            match (rtag >> 3, rtag & 0x07) {
-                                (5, 0) => width = decode_varint(&mut rs_buf)?.clamp(1, u64::from(u16::MAX)) as u16,
-                                (6, 0) => height = decode_varint(&mut rs_buf)?.clamp(1, u64::from(u16::MAX)) as u16,
-                                (_, wt) => skip_unknown_field(wt as u8, &mut rs_buf)?,
-                            }
-                        }
-                        ops.push(UserOp::Resize { width, height });
-                    }
-                    _ => skip_unknown_field(iwire, &mut inst_buf)?,
-                }
+    decode_actions(buf, |kind, action| {
+        match kind {
+            2 => ops.push(UserOp::Keystroke(decode_text(action)?)),
+            3 => {
+                let (width, height) = decode_size(action)?;
+                ops.push(UserOp::Resize { width, height });
             }
-        } else {
-            skip_unknown_field(wire_type, &mut buf)?;
+            _ => {}
         }
-    }
+        Ok(())
+    })?;
     Ok(ops)
 }
 
@@ -422,93 +461,49 @@ pub enum HostOp {
 
 pub fn encode_host_diff(ops: &[HostOp]) -> Vec<u8> {
     let mut msg = Vec::new();
-    let mut inner = Vec::new();
-    let mut sub = Vec::new();
     for op in ops {
-        inner.clear();
-        sub.clear();
         match op {
-            HostOp::HostBytes(bytes) => {
-                encode_bytes_field(4, bytes, &mut sub);
-                encode_bytes_field(2, &sub, &mut inner);
-            }
-            HostOp::Resize { width, height } => {
-                encode_varint_field(5, u64::from(*width), &mut sub);
-                encode_varint_field(6, u64::from(*height), &mut sub);
-                encode_bytes_field(3, &sub, &mut inner);
-            }
+            HostOp::HostBytes(bytes) => encode_text_action(bytes, &mut msg),
+            HostOp::Resize { width, height } => encode_resize_action(*width, *height, &mut msg),
             HostOp::EchoAck(num) => {
-                encode_varint_field(8, *num, &mut sub);
-                encode_bytes_field(7, &sub, &mut inner);
+                let mut action = Vec::new();
+                encode_varint_field(8, *num, &mut action);
+                encode_action(7, &action, &mut msg);
             }
         }
-        encode_bytes_field(1, &inner, &mut msg);
     }
     msg
 }
 
-pub fn decode_host_diff(mut buf: &[u8]) -> Result<Vec<HostOp>, ProtoError> {
+pub fn decode_host_diff(buf: &[u8]) -> Result<Vec<HostOp>, ProtoError> {
     let mut ops = Vec::new();
-    while !buf.is_empty() {
-        let tag = decode_varint(&mut buf)?;
-        let field = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if field == 1 && wire_type == 2 {
-            let mut inst_buf = decode_length_delimited(&mut buf)?;
-            while !inst_buf.is_empty() {
-                let itag = decode_varint(&mut inst_buf)?;
-                let ifield = (itag >> 3) as u32;
-                let iwire = (itag & 0x07) as u8;
-                match (ifield, iwire) {
-                    (2, 2) => {
-                        let mut hb_buf = decode_length_delimited(&mut inst_buf)?;
-                        let mut bytes = Vec::new();
-                        while !hb_buf.is_empty() {
-                            let htag = decode_varint(&mut hb_buf)?;
-                            if (htag >> 3) == 4 && (htag & 0x07) == 2 {
-                                bytes = decode_length_delimited(&mut hb_buf)?.to_vec();
-                            } else {
-                                skip_unknown_field((htag & 0x07) as u8, &mut hb_buf)?;
-                            }
-                        }
-                        if !bytes.is_empty() {
-                            ops.push(HostOp::HostBytes(bytes));
-                        }
-                    }
-                    (3, 2) => {
-                        let mut rs_buf = decode_length_delimited(&mut inst_buf)?;
-                        let mut width = 80u16;
-                        let mut height = 24u16;
-                        while !rs_buf.is_empty() {
-                            let rtag = decode_varint(&mut rs_buf)?;
-                            match (rtag >> 3, rtag & 0x07) {
-                                (5, 0) => width = decode_varint(&mut rs_buf)?.clamp(1, u64::from(u16::MAX)) as u16,
-                                (6, 0) => height = decode_varint(&mut rs_buf)?.clamp(1, u64::from(u16::MAX)) as u16,
-                                (_, wt) => skip_unknown_field(wt as u8, &mut rs_buf)?,
-                            }
-                        }
-                        ops.push(HostOp::Resize { width, height });
-                    }
-                    (7, 2) => {
-                        let mut ea_buf = decode_length_delimited(&mut inst_buf)?;
-                        let mut ack = 0u64;
-                        while !ea_buf.is_empty() {
-                            let etag = decode_varint(&mut ea_buf)?;
-                            if (etag >> 3) == 8 && (etag & 0x07) == 0 {
-                                ack = decode_varint(&mut ea_buf)?;
-                            } else {
-                                skip_unknown_field((etag & 0x07) as u8, &mut ea_buf)?;
-                            }
-                        }
-                        ops.push(HostOp::EchoAck(ack));
-                    }
-                    _ => skip_unknown_field(iwire, &mut inst_buf)?,
+    decode_actions(buf, |kind, action| {
+        match kind {
+            2 => {
+                let bytes = decode_text(action)?;
+                if !bytes.is_empty() {
+                    ops.push(HostOp::HostBytes(bytes));
                 }
             }
-        } else {
-            skip_unknown_field(wire_type, &mut buf)?;
+            3 => {
+                let (width, height) = decode_size(action)?;
+                ops.push(HostOp::Resize { width, height });
+            }
+            7 => {
+                let mut ack = 0u64;
+                decode_fields(action, |field, wire_type, buf| {
+                    if (field, wire_type) != (8, 0) {
+                        return Ok(false);
+                    }
+                    ack = decode_varint(buf)?;
+                    Ok(true)
+                })?;
+                ops.push(HostOp::EchoAck(ack));
+            }
+            _ => {}
         }
-    }
+        Ok(())
+    })?;
     Ok(ops)
 }
 

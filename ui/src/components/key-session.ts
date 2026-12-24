@@ -1,4 +1,4 @@
-import { createPortableBackupImport } from './portable-backup-import.js';
+import { lazyPortableBackupImport } from './portable-backup-import.js';
 import {
   hostDocument,
   type ConfirmDialog,
@@ -15,8 +15,6 @@ import { checkedCheckboxData, setCheckboxesChecked } from '../platform/html.js';
 /**
  * Portable encrypted SSH key & session interchange dialog controller.
  *
- * Replaces the retired standalone `source/gui/web/key-session.js` script so the
- * Commander UI shares a single typed TypeScript bundle (`SSHBossCore`).
  * Import scan state remains private inside each controller closure while
  * exposing only the eight dialog actions bound by `index.html`.
  */
@@ -161,15 +159,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     setCheckboxesChecked(doc(), '#keyImportList input[type="checkbox"]', checked);
   }
 
-  let importReview: ReturnType<typeof createPortableBackupImport> | null = null;
-  function reviewController(): ReturnType<typeof createPortableBackupImport> {
-    if (!importReview) {
-      const container = doc().getElementById('keyImportList');
-      if (!container) throw new Error(t('Backup review is unavailable.'));
-      importReview = createPortableBackupImport({ container, t, apiPost });
-    }
-    return importReview;
-  }
+  const importReview = lazyPortableBackupImport(doc, 'keyImportList', { t, apiPost });
 
   async function openKeySessionExport(): Promise<void> {
     $('keyExportStatus').textContent = '';
@@ -232,7 +222,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
   }
 
   function keyImportFileChanged(): void {
-    importReview?.clear();
+    importReview.clear();
     $('keyImportStatus').textContent = '';
     $('keyImportList').innerHTML = '';
     $('keyImportVaultKeys').textContent = '';
@@ -258,12 +248,12 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
 
   async function scanKeySessionBackup(): Promise<void> {
     const password = $('keyImportPassword').value;
-    importReview?.clear();
+    importReview.clear();
     $('keyImportStatus').textContent = t('Reading...');
     try {
       const { bytes, base64 } = await readKeyImportBackup();
       bytes.fill(0);
-      await reviewController().review(base64, password);
+      await importReview.get().review(base64, password);
       $('keyImportStatus').textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (e) {
       $('keyImportStatus').textContent = thrownMessage(e);
@@ -271,7 +261,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
   }
 
   async function openKeySessionImport(): Promise<void> {
-    importReview?.clear();
+    importReview.clear();
     $('keyImportStatus').textContent = '';
     $('keyImportPassword').value = '';
     $('keyImportFile').value = '';
@@ -286,7 +276,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
     try {
       const { bytes, base64 } = await readKeyImportBackup();
       bytes.fill(0);
-      const affectedSessions = await reviewController().commit(base64, password);
+      const affectedSessions = await importReview.get().commit(base64, password);
       $('keyImportStatus').textContent = t('Backup restored.');
       $('keyImportPassword').value = '';
       $('keyImportFile').value = '';

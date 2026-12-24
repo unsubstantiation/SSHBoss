@@ -108,21 +108,26 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
     return customCommands;
   }
 
-  async function openCustomCommands(): Promise<void> {
-    await loadCustomCommands();
-    selectedCustomCommand = null;
+  /** Shows a stored command in the form, or an empty one to fill in. */
+  function fillCustomCommandForm(command?: (typeof customCommands)[number]): void {
     const nameEl = $('customCmdName');
     const cmdEl = $('customCmdCommand');
     const descEl = $('customCmdDescription');
     const scopeEl = $('customCmdScope');
     const dirsEl = $('customCmdDirs');
     const resultEl = $('customCommandsResult');
-    if (nameEl) nameEl.value = '';
-    if (cmdEl) cmdEl.value = '';
-    if (descEl) descEl.value = '';
-    if (scopeEl) scopeEl.value = 'remote';
-    if (dirsEl) dirsEl.checked = false;
+    if (nameEl) nameEl.value = command?.name ?? '';
+    if (cmdEl) cmdEl.value = command?.command ?? '';
+    if (descEl) descEl.value = command?.description ?? '';
+    if (scopeEl) scopeEl.value = command?.scope === 'local' ? 'local' : 'remote';
+    if (dirsEl) dirsEl.checked = !!command?.apply_to_directories;
     if (resultEl) resultEl.textContent = '';
+  }
+
+  async function openCustomCommands(): Promise<void> {
+    await loadCustomCommands();
+    selectedCustomCommand = null;
+    fillCustomCommandForm();
     renderCustomCommandsList();
     openModal('customCommandsModal');
   }
@@ -175,18 +180,7 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
     const command = customCommands[index];
     if (!command) return;
     selectedCustomCommand = command.name;
-    const nameEl = $('customCmdName');
-    const cmdEl = $('customCmdCommand');
-    const descEl = $('customCmdDescription');
-    const scopeEl = $('customCmdScope');
-    const dirsEl = $('customCmdDirs');
-    const resultEl = $('customCommandsResult');
-    if (nameEl) nameEl.value = command.name;
-    if (cmdEl) cmdEl.value = command.command;
-    if (descEl) descEl.value = command.description || '';
-    if (scopeEl) scopeEl.value = command.scope === 'local' ? 'local' : 'remote';
-    if (dirsEl) dirsEl.checked = !!command.apply_to_directories;
-    if (resultEl) resultEl.textContent = '';
+    fillCustomCommandForm(command);
     renderCustomCommandsList();
   }
 

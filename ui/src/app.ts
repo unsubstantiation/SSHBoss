@@ -846,22 +846,16 @@ function hostCaps() {
 
 /* The reason a control is missing, or null when this host has it. The page
  * shows the reason instead of a control that could only fail. */
-function hostGap(capability: string) {
-  const caps = hostCaps();
-  if (!caps || (caps as Record<string, any>)[capability]) return null;
+function hostGap(capability: string, caps: any = hostCaps()) {
+  if (!caps || caps[capability]) return null;
   const explain = window.SSHBossCore.hostDifferenceReason;
   return typeof explain === 'function' ? explain(capability as keyof CoreTypes.HostCapabilitiesResponse, caps) : null;
 }
 
-/* The reason agent login is not offered, or null when this host has an
- * agent. A unit can pass capabilities in; the live page reads the cached
- * host set. The wording lives in the shared bundle so the hint and the
- * backend's own refusal tell one story. */
+/* The reason agent login is not offered. A unit can pass capabilities in to
+ * these three; the live page reads the cached host set. */
 function sshAgentGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || c.sshAgent) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('sshAgent', c);
+  return hostGap('sshAgent', caps);
 }
 
 function updateAgentHint(reason?: any) {
@@ -871,23 +865,15 @@ function updateAgentHint(reason?: any) {
   hint.textContent = reason || '';
 }
 
-/* The reason the Kerberos settings cannot work here, or null when this
- * host can attempt them. A unit can pass capabilities in; the live page
- * reads the cached host set. */
+/* The reason the Kerberos settings cannot work here. */
 function gssapiGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || c.gssapi) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('gssapi', c);
+  return hostGap('gssapi', caps);
 }
 
 /* Key exchange is the one Kerberos setting no build honors, so its note
  * shows exactly where the Linux-only note does not: on Linux. */
-function gssapiKexGap(caps?: any) {
-  const c = caps || hostCaps();
-  if (!c || !c.gssapi) return null;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') return null;
-  return window.SSHBossCore.hostDifferenceReason('gssapiKex', c);
+function gssapiKexGap(caps: any = hostCaps()) {
+  return caps && caps.gssapi ? hostGap('gssapiKex', caps) : null;
 }
 
 function updateGssapiHint() {
@@ -2810,10 +2796,8 @@ async function permissionsPrompt(side: any) {
   const value = prompt(t("Permissions (octal), e.g. 644:"), '644');
   if (!value) return;
   const endpoint = target === 'remote' ? '/api/remote/chmod' : '/api/local/chmod';
-  for (const name of names) {
-    const result = await apiPost(endpoint, { tab: tabId(), name: name, permissions: value });
-    if (!result.success) toast(errorMessage(result.error, t("Cannot change the permissions.")), true);
-  }
+  const result = await apiPost(endpoint, { tab: tabId(), names: names, permissions: value });
+  if (!result.success) toast(errorMessage(result.error, t("Cannot change the permissions.")), true);
   await refreshPanes(target);
 }
 
@@ -2826,17 +2810,12 @@ async function deletePrompt(side: any) {
     return;
   }
   const endpoint = target === 'remote' ? '/api/remote/delete' : '/api/local/delete';
-  const items: any[] = target === 'remote'
-    ? names.map((name: any) => {
-        const entry = state.remote.entries.find((item: any) => item.name === name);
-        return { name: name, is_dir: Boolean(entry && entry.is_dir && !isSymlinkEntry(entry)) };
-      })
-    : names;
-  const payload: Record<string, any> = { tab: tabId(), names: items };
+  const payload: Record<string, any> = { tab: tabId(), names: names };
   // A directory is an unknown number of entries, so the walk belongs on the
   // queue where a dropped connection leaves a row that can be retried; a
   // plain file list still deletes inline and answers in one reply.
-  const hasDirectory = target === 'remote' && items.some((item: any) => item && item.is_dir);
+  const hasDirectory = target === 'remote' && state.remote.entries.some((entry: any) =>
+    names.includes(entry.name) && entry.is_dir && !isSymlinkEntry(entry));
   if (hasDirectory) payload.recursive = true;
   const result = await apiPost(endpoint, payload);
   if (result.success && Array.isArray(result.queued) && result.queued.length) {

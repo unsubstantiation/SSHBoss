@@ -1,8 +1,8 @@
-//! Pure-Rust Commander UI business logic moved out of browser JavaScript:
+//! Commander UI business logic the page asks the service for:
 //! - Checksum manifest formatting (GNU coreutils), filename derivation, and
 //!   BSD/GNU/bare-digest verification (`POST /api/checksum/manifest`, `POST /api/checksum/verify`).
 //! - Bidirectional directory comparison across `time_or_size`, `time`, `size`,
-//!   `missing`, and `newer_or_size` modes (`POST /api/compare-directories`).
+//!   `missing`, and `both` modes (`POST /api/compare-directories`).
 //! - Custom-command template analysis (`!?label?default!`, `!*`, `!.`, `{file}`,
 //!   `{files}`, `{stem}`), directory-exclusion filtering, and confirmation preview
 //!   rendering (`POST /api/custom-commands` `inspect` / `prepare`).
@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::{flag_field, text_field, text_list};
 
 // ---------------------------------------------------------------------------
 // 1. Checksum manifest formatting & verification
@@ -281,20 +283,18 @@ struct NormalizedCompareEntry {
     is_plain_dir: bool,
 }
 
+/// Whether a listing entry is a directory itself rather than a link to one.
+fn is_plain_dir(entry: &Value) -> bool {
+    flag_field(entry, "is_dir")
+        && !flag_field(entry, "is_symlink")
+        && !text_field(entry, "permissions").starts_with('l')
+}
+
 fn normalize_compare_entry(val: &Value) -> Option<NormalizedCompareEntry> {
     let name = val.get("name")?.as_str()?.to_string();
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }
-    let is_dir = val.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
-    let is_symlink = val
-        .get("is_symlink")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || val
-            .get("permissions")
-            .and_then(Value::as_str)
-            .is_some_and(|p| p.starts_with('l'));
     let size = val.get("size").and_then(Value::as_u64).unwrap_or(0);
     let mtime = val
         .get("mtime")
@@ -305,7 +305,7 @@ fn normalize_compare_entry(val: &Value) -> Option<NormalizedCompareEntry> {
         name,
         size,
         mtime,
-        is_plain_dir: is_dir && !is_symlink,
+        is_plain_dir: is_plain_dir(val),
     })
 }
 
@@ -330,7 +330,7 @@ fn entry_differs_for_compare(
         "missing" => false,
         "size" => entry.size != peer.size,
         "time" => em > 0 && om > 0 && em > om,
-        "both" | "newer_or_size" => (em > 0 && om > 0 && em > om) || entry.size != peer.size,
+        "both" => (em > 0 && om > 0 && em > om) || entry.size != peer.size,
         _ => {
             (em > 0 && om > 0 && em > om)
                 || ((em == 0 || om == 0 || em == om) && entry.size != peer.size)
@@ -345,7 +345,7 @@ pub fn compare_directory_entries(
     include_dirs: bool,
 ) -> Value {
     let mode = match criteria {
-        "missing" | "size" | "time" | "both" | "newer_or_size" | "time_or_size" => criteria,
+        "missing" | "size" | "time" | "both" | "time_or_size" => criteria,
         _ => "time_or_size",
     };
     let local: Vec<NormalizedCompareEntry> = local_raw
@@ -408,111 +408,83 @@ pub struct CustomCommandPrompt {
     pub default_value: String,
 }
 
+/// One piece of a custom command line: text, a placeholder as it is written, or
+/// an interactive `!?label?default!` prompt.
+pub(crate) enum TemplatePiece<'a> {
+    Text(&'a str),
+    Placeholder(&'a str),
+    Prompt { label: &'a str, default: &'a str },
+}
+
+/// The bare `!` stands last: it is a prefix of the ones before it.
+const TEMPLATE_PLACEHOLDERS: [&str; 12] = [
+    "{file}", "{files}", "{stem}", "!!", "!*", "!.", "!/", "!@", "!#", "!U", "!S", "!",
+];
+
+/// Splits a custom command line into its pieces, in order.
+pub(crate) fn template_pieces(cmd: &str) -> Vec<TemplatePiece<'_>> {
+    let mut pieces = Vec::new();
+    let mut rest = cmd;
+    while let Some(start) = rest.find(['!', '{']) {
+        if start > 0 {
+            pieces.push(TemplatePiece::Text(&rest[..start]));
+            rest = &rest[start..];
+        }
+        if let Some((inner, after)) =
+            rest.strip_prefix("!?").and_then(|prompt| prompt.split_once('!'))
+        {
+            let (label, default) = inner.split_once('?').unwrap_or((inner, ""));
+            pieces.push(TemplatePiece::Prompt { label, default });
+            rest = after;
+            continue;
+        }
+        let placeholder = TEMPLATE_PLACEHOLDERS.iter().find(|name| rest.starts_with(**name));
+        let (piece, after) = rest.split_at(placeholder.map_or(1, |name| name.len()));
+        pieces.push(if placeholder.is_some() {
+            TemplatePiece::Placeholder(piece)
+        } else {
+            TemplatePiece::Text(piece)
+        });
+        rest = after;
+    }
+    if !rest.is_empty() {
+        pieces.push(TemplatePiece::Text(rest));
+    }
+    pieces
+}
+
+fn template_has_placeholder(cmd: &str, wanted: &[&str]) -> bool {
+    template_pieces(cmd)
+        .iter()
+        .any(|piece| matches!(piece, TemplatePiece::Placeholder(name) if wanted.contains(name)))
+}
+
 /// Extracts interactive `!?label?default!` prompt definitions in left-to-right order.
 pub fn extract_custom_command_prompts(cmd: &str) -> Vec<CustomCommandPrompt> {
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut prompts = Vec::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            if let Some(&next) = chars.get(i + 1) {
-                if next == '?' {
-                    if let Some(rel_end) = chars[i + 2..].iter().position(|&c| c == '!') {
-                        let inner: String = chars[i + 2..i + 2 + rel_end].iter().collect();
-                        if let Some((label, def)) = inner.split_once('?') {
-                            prompts.push(CustomCommandPrompt {
-                                label: label.to_string(),
-                                default_value: def.to_string(),
-                            });
-                        } else {
-                            prompts.push(CustomCommandPrompt {
-                                label: inner,
-                                default_value: String::new(),
-                            });
-                        }
-                        i += 3 + rel_end;
-                        continue;
-                    }
-                } else if matches!(next, '!' | '/' | '@' | '#' | 'U' | 'S' | '*' | '.') {
-                    i += 2;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-    prompts
+    template_pieces(cmd)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            TemplatePiece::Prompt { label, default } => Some(CustomCommandPrompt {
+                label: label.to_string(),
+                default_value: default.to_string(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Returns `true` when `cmd` references selected pane entries as a single
 /// placeholder (`{file}`, `{stem}`, `!.`, or bare `!`), so a template runs once
-/// per selected item. `!?prompt?default!` and session/path tokens (`!!`, `!/`,
-/// `!@`, `!#`, `!U`, `!S`) are skipped; `!*` names the whole selection instead.
+/// per selected item. `{files}` and `!*` name the whole selection instead.
 pub fn custom_template_names_single_entry(cmd: &str) -> bool {
-    if cmd.contains("{file}") || cmd.contains("{stem}") {
-        return true;
-    }
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            match chars.get(i + 1).copied() {
-                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
-                | Some('*') => {
-                    i += 2;
-                    continue;
-                }
-                Some('?') => {
-                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                        i += 2 + rel + 1;
-                        continue;
-                    }
-                    return true;
-                }
-                Some('.') => return true,
-                _ => return true,
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Returns `true` when `cmd` references the whole selection (`{files}` or `!*`).
-pub fn custom_template_names_group_entry(cmd: &str) -> bool {
-    if cmd.contains("{files}") {
-        return true;
-    }
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '!' {
-            match chars.get(i + 1).copied() {
-                Some('*') => return true,
-                Some('?') => {
-                    if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '!') {
-                        i += 2 + rel + 1;
-                        continue;
-                    }
-                }
-                Some('!') | Some('/') | Some('@') | Some('#') | Some('U') | Some('S')
-                | Some('.') => {
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    false
+    template_has_placeholder(cmd, &["{file}", "{stem}", "!.", "!"])
 }
 
 /// Returns `true` when `cmd` references selected pane entries (`{file}`, `{files}`,
 /// `{stem}`, `!*`, `!.`, or bare `!`), distinguishing them from `!?prompt?default!`
 /// and session/path tokens (`!!`, `!/`, `!@`, `!#`, `!U`, `!S`).
 pub fn custom_template_names_file(cmd: &str) -> bool {
-    custom_template_names_single_entry(cmd) || custom_template_names_group_entry(cmd)
+    custom_template_names_single_entry(cmd) || template_has_placeholder(cmd, &["{files}", "!*"])
 }
 
 /// Renders the human-readable confirmation preview for a custom command before execution.
@@ -521,39 +493,20 @@ pub fn preview_custom_command_text(
     chosen_names: &[String],
     prompt_values: &[String],
 ) -> String {
-    let chars: Vec<char> = cmd.chars().collect();
     let mut out = String::with_capacity(cmd.len() + 16);
-    let mut prompt_idx = 0usize;
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '!' && chars.get(i + 1) == Some(&'?') {
-            if let Some(rel_end) = chars[i + 2..].iter().position(|&c| c == '!') {
-                let val = prompt_values
-                    .get(prompt_idx)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                prompt_idx += 1;
-                let quoted = serde_json::to_string(val).unwrap_or_else(|_| format!("\"{val}\""));
-                out.push_str(&quoted);
-                i += 3 + rel_end;
-                continue;
+    let mut answers = prompt_values.iter();
+    for piece in template_pieces(cmd) {
+        match piece {
+            TemplatePiece::Prompt { default, .. } => {
+                out.push_str(&json!(answers.next().map_or(default, String::as_str)).to_string());
             }
+            TemplatePiece::Placeholder("{file}") => out.push_str(match chosen_names {
+                [] => "{file}",
+                [name] => name,
+                _ => "\u{2026}",
+            }),
+            TemplatePiece::Placeholder(text) | TemplatePiece::Text(text) => out.push_str(text),
         }
-        if chars[i] == '!' && chars.get(i + 1) == Some(&'!') {
-            out.push_str("!!");
-            i += 2;
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    if !chosen_names.is_empty() {
-        let replacement = if chosen_names.len() == 1 {
-            chosen_names[0].as_str()
-        } else {
-            "\u{2026}"
-        };
-        out = out.replace("{file}", replacement);
     }
     out
 }
@@ -582,24 +535,12 @@ pub fn enrich_custom_commands_list(cmds: Vec<Value>) -> Vec<Value> {
 }
 
 pub fn prepare_custom_command_execution(body: &Value) -> Value {
-    let command = body.get("command").and_then(Value::as_str).unwrap_or("");
-    let apply_to_directories = body
-        .get("apply_to_directories")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let command = text_field(body, "command");
+    let apply_to_directories = flag_field(body, "apply_to_directories");
     let needs_selection = custom_template_names_file(command);
     let prompts = extract_custom_command_prompts(command);
 
-    let selected: Vec<String> = body
-        .get("selected_names")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let selected: Vec<String> = text_list(body, "selected_names");
 
     let entries = body
         .get("entries")
@@ -617,18 +558,7 @@ pub fn prepare_custom_command_execution(body: &Value) -> Value {
                 let ent = entries
                     .iter()
                     .find(|e| e.get("name").and_then(Value::as_str) == Some(name.as_str()));
-                let is_plain_dir = ent.is_some_and(|e| {
-                    let is_dir = e.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
-                    let is_symlink = e
-                        .get("is_symlink")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        || e.get("permissions")
-                            .and_then(Value::as_str)
-                            .is_some_and(|p| p.starts_with('l'));
-                    is_dir && !is_symlink
-                });
-                !is_plain_dir
+                !ent.is_some_and(is_plain_dir)
             })
             .collect();
         if filtered.is_empty() {
@@ -639,16 +569,7 @@ pub fn prepare_custom_command_execution(body: &Value) -> Value {
         selected
     };
 
-    let prompt_values: Vec<String> = body
-        .get("prompt_values")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let prompt_values: Vec<String> = text_list(body, "prompt_values");
 
     let preview = preview_custom_command_text(command, &chosen_names, &prompt_values);
 

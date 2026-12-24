@@ -162,6 +162,19 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
   let importScanRequest = 0;
   let importPickedFile: { name: string; content: string } | null = null;
 
+  /** Opens the URL dialog with its fields cleared. */
+  function showSessionUrlModal(status: string): void {
+    const pwEl = $('urlIncludePassword');
+    const txtEl = $('sessionUrlText');
+    const statusEl = $('sessionUrlStatus');
+    const pasteEl = $('pasteSessionUrlInput');
+    if (pwEl) pwEl.checked = false;
+    if (txtEl) txtEl.value = '';
+    if (statusEl) statusEl.textContent = status;
+    if (pasteEl) pasteEl.value = '';
+    openModal('sessionUrlModal');
+  }
+
   async function openSessionUrl(): Promise<void> {
     const tab = activeTab();
     if (!tab || tab.is_local) {
@@ -171,32 +184,14 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     lastSessionUrlData = null;
     const fmtEl = $('sessionUrlFormat');
     if (fmtEl) fmtEl.value = 'url';
-    const pwEl = $('urlIncludePassword');
-    const txtEl = $('sessionUrlText');
-    const statusEl = $('sessionUrlStatus');
-    const pasteEl = $('pasteSessionUrlInput');
-    if (pwEl) pwEl.checked = false;
-    if (txtEl) txtEl.value = '';
-    if (statusEl) statusEl.textContent = '';
-    if (pasteEl) pasteEl.value = '';
-    openModal('sessionUrlModal');
+    showSessionUrlModal('');
     await loadSessionUrl();
   }
 
   function openPasteSessionUrl(): void {
-    const pwEl = $('urlIncludePassword');
-    const txtEl = $('sessionUrlText');
-    const statusEl = $('sessionUrlStatus');
-    const pasteEl = $('pasteSessionUrlInput');
-    if (pwEl) pwEl.checked = false;
-    if (txtEl) txtEl.value = '';
-    if (statusEl) {
-      statusEl.textContent = t(
-        'Paste a session URL below to inspect it in Site Manager or connect immediately.',
-      );
-    }
-    if (pasteEl) pasteEl.value = '';
-    openModal('sessionUrlModal');
+    showSessionUrlModal(t(
+      'Paste a session URL below to inspect it in Site Manager or connect immediately.',
+    ));
     const tab = activeTab();
     if (tab && !tab.is_local && tab.connected) {
       void loadSessionUrl();
@@ -699,7 +694,6 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
 
   function renderImportSource(record: ImportSourceRecord): void {
     const list = $('importList');
-    const statusEl = $('importStatus');
     if (!list) return;
     list.innerHTML = '';
     const status: string[] = [];
@@ -746,22 +740,22 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
       row.appendChild(label);
       list.appendChild(row);
     }
-    for (const skipped of record.skipped || []) {
-      status.push(
-        t('Skipped {name}: {reason}', {
-          name: skipped.name,
-          reason: skipped.reason,
-        }),
-      );
-    }
-    if (statusEl) statusEl.textContent = status.join('\n');
+    showImportStatus(status, record.skipped);
+  }
+
+  /** The dialog's result lines, ending with the entries that were left out and why. */
+  function showImportStatus(lines: string[], skipped: SessionImportApiResponse['skipped']): void {
+    const statusEl = $('importStatus');
+    if (!statusEl) return;
+    const left = (skipped || []).map((entry) =>
+      t('Skipped {name}: {reason}', { name: entry.name, reason: entry.reason }));
+    statusEl.textContent = [...lines, ...left].join('\n');
   }
 
   async function runSessionImport(): Promise<void> {
     const srcEl = $('importSource');
     const pathEl = $('importPath');
     const owEl = $('importOverwrite');
-    const statusEl = $('importStatus');
     const curSource = srcEl ? srcEl.value : '';
     const curPath = pathEl ? pathEl.value.trim() : '';
     if (!importScan || importScan.source !== curSource || importScan.path !== curPath) {
@@ -809,15 +803,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
         }),
       );
     }
-    for (const skipped of result.skipped || []) {
-      status.push(
-        t('Skipped {name}: {reason}', {
-          name: skipped.name,
-          reason: skipped.reason,
-        }),
-      );
-    }
-    if (statusEl) statusEl.textContent = status.join('\n');
+    showImportStatus(status, result.skipped);
   }
 
   return {

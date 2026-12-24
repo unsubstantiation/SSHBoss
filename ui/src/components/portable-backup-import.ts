@@ -58,3 +58,26 @@ export function createPortableBackupImport(deps: {
   }
   return { clear, review, commit };
 }
+
+/** The review of one dialog, built when first needed inside the element `containerId`. */
+export function lazyPortableBackupImport(
+  getDoc: () => Document,
+  containerId: string,
+  deps: Omit<Parameters<typeof createPortableBackupImport>[0], 'container'>,
+) {
+  let review: ReturnType<typeof createPortableBackupImport> | null = null;
+  return {
+    get(): ReturnType<typeof createPortableBackupImport> {
+      if (!review) {
+        const container = getDoc().getElementById(containerId);
+        if (!container) throw new Error(deps.t('Backup review is unavailable.'));
+        review = createPortableBackupImport({ container, ...deps });
+      }
+      return review;
+    },
+    /** Forgets what was reviewed, when anything was. */
+    clear(): void {
+      review?.clear();
+    },
+  };
+}

@@ -7,7 +7,6 @@ use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_NO_PAD;
 use base64::Engine as _;
-use rand::TryRng;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -83,9 +82,7 @@ impl MoshBase64Key {
 
     pub fn generate() -> Result<Self, Ocb3Error> {
         let mut raw = Zeroizing::new([0u8; OCB3_KEY_BYTES]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *raw)
-            .map_err(|_| Ocb3Error::RandomnessUnavailable)?;
+        crate::random::fill_secure(&mut *raw).map_err(|_| Ocb3Error::RandomnessUnavailable)?;
         Ok(Self(*raw))
     }
 

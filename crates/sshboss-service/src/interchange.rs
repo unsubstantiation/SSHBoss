@@ -2,10 +2,31 @@
 
 use super::*;
 
+const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+const IMPORT_TOO_LARGE: &str = "The import source exceeds the 2 MiB limit.";
+const UNKNOWN_IMPORT_SOURCE: &str = "Unknown session import source.";
+
+/// Parses the text of one import source. `home` resolves the paths a file read
+/// from this machine names; `file_name` is what PuTTY calls the session.
+fn parse_import_text(
+    source: &str,
+    text: &str,
+    home: Option<&Path>,
+    file_name: Option<&str>,
+) -> Result<sshboss_types::ImportReport, String> {
+    match source {
+        "openssh" => Ok(parse_openssh_config(text, home)),
+        "filezilla" => parse_filezilla_xml(text),
+        "ini" => parse_ini_sessions(text, home),
+        "putty" => parse_putty_sessions(text, file_name),
+        "rclone" => parse_rclone_config(text, home),
+        _ => Err(UNKNOWN_IMPORT_SOURCE.to_string()),
+    }
+}
+
 /// Read and parse a local import file with a strict cap. Fingerprint the bytes
 /// so a changed source cannot silently replace a different selection after scan.
 pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathBuf, sshboss_types::ImportReport, String), String> {
-    use std::io::Read as _;
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())).map(PathBuf::from);
     let config_base = || -> Result<PathBuf, String> {
@@ -21,12 +42,9 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
             "ini" => return Err("An INI session export has no default location. Choose a file.".to_string()),
             "putty" => home.as_ref().ok_or(HOME_DIRECTORY_UNDETERMINED)?.join(".putty").join("sessions"),
             "rclone" => config_base()?.join("rclone").join("rclone.conf"),
-            _ => return Err("Unknown session import source.".to_string()),
+            _ => return Err(UNKNOWN_IMPORT_SOURCE.to_string()),
         }
     } else {
-        if !matches!(source, "openssh" | "filezilla" | "ini" | "putty" | "rclone") {
-            return Err("Unknown session import source.".to_string());
-        }
         PathBuf::from(sshboss_platform::terminal::expand_tilde(raw_path.trim()))
     };
     if source == "putty" && path.is_dir() {
@@ -35,9 +53,9 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
     }
     let file = std::fs::File::open(&path).map_err(|error| format!("Cannot open import source: {error}"))?;
     if !file.metadata().map_err(|error| error.to_string())?.is_file() { return Err("The import source must be a regular file.".to_string()); }
-    let mut bytes = zeroize::Zeroizing::new(Vec::new());
-    file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| format!("Cannot read import source: {error}"))?;
-    if bytes.len() > 2 * 1024 * 1024 { return Err("The import source exceeds the 2 MiB limit.".to_string()); }
+    let bytes = sshboss_platform::read_capped(file, MAX_IMPORT_BYTES)
+        .map_err(|error| format!("Cannot read import source: {error}"))?
+        .ok_or(IMPORT_TOO_LARGE)?;
     let fingerprint = sshboss_crypto::digests::sha256_hex(&bytes);
     let text = if matches!(source, "putty" | "ini") {
         decode_import_text_bytes(&bytes)?
@@ -45,14 +63,8 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
         let s = std::str::from_utf8(&bytes).map_err(|_| "The import source is not UTF-8.".to_string())?;
         zeroize::Zeroizing::new(s.to_string())
     };
-    let report = match source {
-        "openssh" => parse_openssh_config(&text, home.as_deref()),
-        "filezilla" => parse_filezilla_xml(&text)?,
-        "ini" => parse_ini_sessions(&text, home.as_deref())?,
-        "putty" => parse_putty_sessions(&text, path.file_name().and_then(|n| n.to_str()))?,
-        "rclone" => parse_rclone_config(&text, home.as_deref())?,
-        _ => return Err("Unknown session import source.".to_string()),
-    };
+    let file_name = path.file_name().and_then(|name| name.to_str());
+    let report = parse_import_text(source, &text, home.as_deref(), file_name)?;
     Ok((path, report, fingerprint))
 }
 
@@ -61,21 +73,11 @@ pub(crate) fn parse_session_import_content(
     file_name: Option<&str>,
     text: &str,
 ) -> Result<(sshboss_types::ImportReport, String), String> {
-    if !matches!(source, "openssh" | "filezilla" | "ini" | "putty" | "rclone") {
-        return Err("Unknown session import source.".to_string());
-    }
-    if text.len() > 2 * 1024 * 1024 {
-        return Err("The import source exceeds the 2 MiB limit.".to_string());
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(IMPORT_TOO_LARGE.to_string());
     }
     let fingerprint = sshboss_crypto::digests::sha256_hex(text.as_bytes());
-    let report = match source {
-        "openssh" => parse_openssh_config(text, None),
-        "filezilla" => parse_filezilla_xml(text)?,
-        "ini" => parse_ini_sessions(text, None)?,
-        "putty" => parse_putty_sessions(text, file_name.filter(|s| !s.is_empty()))?,
-        "rclone" => parse_rclone_config(text, None)?,
-        _ => return Err("Unknown session import source.".to_string()),
-    };
+    let report = parse_import_text(source, text, None, file_name.filter(|name| !name.is_empty()))?;
     Ok((report, fingerprint))
 }
 
@@ -155,8 +157,6 @@ pub(crate) const RESUME_OR_APPEND_FILES_ONLY: &str =
     "Resume and append are supported only for individual files.";
 pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
     "Verified resume is not supported for granted folders.";
-pub(crate) const GRANTED_FOLDER_APPEND_UNSUPPORTED: &str =
-    "Granted-folder append requires chunked SAF write support.";
 pub(crate) const DROPPED_NAMES_WITH_WHITESPACE_UNSUPPORTED: &str =
     "Dropped names with leading or trailing whitespace are not supported.";
 
@@ -194,8 +194,6 @@ pub(crate) const UNSUPPORTED_TRANSFER_MODE: &str =
 
 /// Where the cleanup list says that vault records are.
 pub(crate) const VAULT_LOCATION: &str = "Encrypted application container";
-
-pub(crate) const LOCAL_VAULT_KEY_PREFIX: &str = "vaultkey://";
 
 pub(crate) use sshboss_engine::portable_session_validation::validate_imported_site;
 

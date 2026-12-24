@@ -616,10 +616,8 @@ export function createEditorModalController(deps: EditorModalDeps) {
 
   function editorFormatChanged(): boolean {
     if (!state.editor) return false;
-    const enc = $('editorEncoding')?.value || 'UTF-8';
-    const eol = $('editorEol')?.value || 'lf';
-    const bom = !!$('editorBom')?.checked;
-    return enc.toLowerCase() !== (state.editor.initialEncoding || 'UTF-8').toLowerCase()
+    const { encoding, eol, bom } = editorFormat();
+    return encoding.toLowerCase() !== (state.editor.initialEncoding || 'UTF-8').toLowerCase()
       || eol !== (state.editor.initialEol || 'lf')
       || bom !== !!state.editor.initialBom;
   }
@@ -660,6 +658,47 @@ export function createEditorModalController(deps: EditorModalDeps) {
     );
   }
 
+  /** The encoding, line ends and byte order mark chosen for the next save. */
+  function editorFormat(): { encoding: string; eol: string; bom: boolean } {
+    return {
+      encoding: $('editorEncoding')?.value || 'UTF-8',
+      eol: $('editorEol')?.value || 'lf',
+      bom: !!$('editorBom')?.checked,
+    };
+  }
+
+  /** Saves, asking before an existing item is replaced. Null when nothing was saved. */
+  async function postEditorSave(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    localFile: boolean,
+  ): Promise<EditorSaveResponse | null> {
+    let result = await apiPost<EditorSaveResponse>(endpoint, payload);
+    if (result && result.exists) {
+      if (!askConfirm(t("An item named {name} already exists here. Replace it?", { name: payload.path }))) return null;
+      delete payload.create_only;
+      if (!localFile) payload.base_etag = result.conflict_etag;
+      result = await apiPost<EditorSaveResponse>(endpoint, payload);
+    }
+    if (result.success) return result;
+    toast(errorMessage(result.error, t("Cannot save.")), true);
+    return null;
+  }
+
+  /** The saved text and format become what later edits are compared with. */
+  function noteEditorSaved(editor: NonNullable<typeof state.editor>, content: string): void {
+    const format = editorFormat();
+    editor.isNew = false;
+    editor.content = content;
+    editor.original = content;
+    editor.initialEncoding = format.encoding;
+    editor.initialEol = format.eol;
+    editor.initialBom = format.bom;
+    editor.dirty = false;
+    const reloadBtn = $('editorReloadBtn');
+    if (reloadBtn) reloadBtn.style.display = '';
+  }
+
   async function saveEditorFile(): Promise<void> {
     if (!state.editor || state.editor.readOnly) return;
     const content = getEditorValue();
@@ -675,9 +714,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       content,
     };
     if (state.editor.hasFormatMetadata || editorFormatChanged()) {
-      payload.encoding = $('editorEncoding')?.value || 'UTF-8';
-      payload.eol = $('editorEol')?.value || 'lf';
-      payload.bom = !!$('editorBom')?.checked;
+      Object.assign(payload, editorFormat());
     }
     if (state.editor.isNew) {
       payload.create_only = true;
@@ -687,26 +724,9 @@ export function createEditorModalController(deps: EditorModalDeps) {
       payload.base_etag = state.editor.baseEtag;
     }
     const saveEndpoint = local ? '/api/local/save' : '/api/remote/save';
-    let result = await apiPost<EditorSaveResponse>(saveEndpoint, payload);
-    if (result && result.exists && state.editor) {
-      if (!askConfirm(t("An item named {name} already exists here. Replace it?", { name: state.editor.path }))) return;
-      delete payload.create_only;
-      if (!localFile) payload.base_etag = result.conflict_etag;
-      result = await apiPost<EditorSaveResponse>(saveEndpoint, payload);
-    }
-    if (!result.success || !state.editor) {
-      toast(errorMessage(result.error, t("Cannot save.")), true);
-      return;
-    }
-    state.editor.isNew = false;
-    state.editor.content = content;
-    state.editor.original = content;
-    state.editor.initialEncoding = $('editorEncoding')?.value || 'UTF-8';
-    state.editor.initialEol = $('editorEol')?.value || 'lf';
-    state.editor.initialBom = !!$('editorBom')?.checked;
-    state.editor.dirty = false;
-    const reloadBtn = $('editorReloadBtn');
-    if (reloadBtn) reloadBtn.style.display = '';
+    const result = await postEditorSave(saveEndpoint, payload, localFile);
+    if (!result || !state.editor) return;
+    noteEditorSaved(state.editor, content);
     if (result.info) {
       state.editor.baseMtime = result.info.mtime ?? null;
       state.editor.baseMtimeNs = result.info.mtime_ns ?? null;
@@ -738,35 +758,16 @@ export function createEditorModalController(deps: EditorModalDeps) {
       create_only: true,
     };
     if (state.editor.hasFormatMetadata || editorFormatChanged()) {
-      saveAsPayload.encoding = $('editorEncoding')?.value || 'UTF-8';
-      saveAsPayload.eol = $('editorEol')?.value || 'lf';
-      saveAsPayload.bom = !!$('editorBom')?.checked;
+      Object.assign(saveAsPayload, editorFormat());
     }
     const saveEndpoint = side === 'local' ? '/api/local/save' : '/api/remote/save';
-    let result = await apiPost<EditorSaveResponse>(saveEndpoint, saveAsPayload);
-    if (result && result.exists) {
-      if (!askConfirm(t("An item named {name} already exists here. Replace it?", { name: resolvedTarget }))) return;
-      delete saveAsPayload.create_only;
-      if (!usesLocalPaths) saveAsPayload.base_etag = result.conflict_etag;
-      result = await apiPost<EditorSaveResponse>(saveEndpoint, saveAsPayload);
-    }
-    if (!result.success || !state.editor) {
-      toast(errorMessage(result.error, t("Cannot save.")), true);
-      return;
-    }
+    const result = await postEditorSave(saveEndpoint, saveAsPayload, usesLocalPaths);
+    if (!result || !state.editor) return;
     state.editor.path = resolvedTarget;
-    state.editor.isNew = false;
-    state.editor.content = content;
-    state.editor.original = content;
-    state.editor.initialEncoding = $('editorEncoding')?.value || 'UTF-8';
-    state.editor.initialEol = $('editorEol')?.value || 'lf';
-    state.editor.initialBom = !!$('editorBom')?.checked;
-    state.editor.dirty = false;
+    noteEditorSaved(state.editor, content);
     state.editor.baseMtime = result.info ? (result.info.mtime ?? null) : null;
     state.editor.baseMtimeNs = result.info ? (result.info.mtime_ns ?? null) : null;
     state.editor.baseEtag = null;
-    const reloadBtn = $('editorReloadBtn');
-    if (reloadBtn) reloadBtn.style.display = '';
     // Rebuild the view so the language and the read-only facet follow the new
     // name instead of the one the file had when it was opened.
     mountEditor(content, state.editor.readOnly, resolvedTarget);

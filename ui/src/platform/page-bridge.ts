@@ -1,9 +1,5 @@
 /**
  * Typed Commander page bridge for the bundled WebView (`SSHBossCore`).
- *
- * Replaces the retired untyped JavaScript `NATIVE_SHIM` string literal in
- * `crates/sshboss-xtask/src/ui_build.rs` so all frontend glue is compiled and
- * typechecked by TypeScript in `ui/src/`.
  */
 
 import { SSHBossKeySession } from '../components/key-session.js';

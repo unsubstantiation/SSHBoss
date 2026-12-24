@@ -511,8 +511,7 @@ const KOTLIN_PLUGIN_COORD: &str = "org.jetbrains.kotlin:kotlin-gradle-plugin:2.2
 const ANDROID_API_LEVEL: &str = "36";
 
 /// Verify the generated Tauri Android project matches the pinned Gradle,
-/// AGP, Kotlin plugin, and Android SDK versions. Replaces the retired
-/// `.github/scripts/check-android-toolchain.sh` script.
+/// AGP, Kotlin plugin, and Android SDK versions.
 pub fn check_android_toolchain(project: &Path) -> Result<(), String> {
     let wrapper = project.join("gradle/wrapper/gradle-wrapper.properties");
     let wrapper_text = crate::read_text_lf(&wrapper)

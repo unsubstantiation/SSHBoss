@@ -341,7 +341,7 @@ async fn saf_editor_reads_and_saves_through_the_bridge() {
 
 #[tokio::test]
 async fn saf_editor_refuses_outside_the_active_pane() {
-    let tmp = std::env::temp_dir().join(format!("sshboss-saf-boundary-{}-{}", std::process::id(), rand::random::<u64>()));
+    let tmp = std::env::temp_dir().join(format!("sshboss-saf-boundary-{}-{}", std::process::id(), sshboss_crypto::random::unique_hex(8)));
     std::fs::create_dir_all(tmp.join("plain")).unwrap();
     let bridge = Arc::new(MockBridge::with_file("secret.txt", b"outside"));
     let inside = format!("{SAF_GRANTED_DIR}/document/folder");
@@ -360,7 +360,7 @@ async fn saf_editor_refuses_outside_the_active_pane() {
     assert_eq!(right.status, 200, "{}", right.payload);
     let right_id = right.payload["tab"]["id"].as_u64().unwrap();
     for (id, side) in [(left_id, "local"), (right_id, "remote")] {
-        let get = |path: &str| ApiEnvelope { method: "GET".into(), path: format!("/api/{side}/edit?tab={id}&path={}", tabs::percent_encode_userinfo(path)), body: json!({}) };
+        let get = |path: &str| ApiEnvelope { method: "GET".into(), path: format!("/api/{side}/edit?tab={id}&path={}", sshboss_crypto::encoding::rfc3986_encode(path, false)), body: json!({}) };
         let save = |path: &str| ApiEnvelope { method: "POST".into(), path: format!("/api/{side}/save"), body: json!({"tab": id, "path": path, "content": "replacement"}) };
         let valid = svc.dispatch_async(get(&child)).await;
         assert_eq!(valid.status, 200, "{}", valid.payload);
@@ -420,13 +420,13 @@ async fn saf_chmod_still_refuses_granted_folders() {
     let open = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": SAF_GRANTED_DIR, "other_local_dir": tmp.join("right")}}) }).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
-    let chmod = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/local/chmod".into(), body: json!({"tab": id, "name": "note.txt", "permissions": "644"}) });
+    let chmod = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/local/chmod".into(), body: json!({"tab": id, "names": ["note.txt"], "permissions": "644"}) });
     assert_eq!(chmod.status, 400, "{}", chmod.payload);
     assert!(chmod.payload["error"].as_str().unwrap_or("").contains("POSIX permissions do not exist"), "{}", chmod.payload);
     let open_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/tabs/open".into(), body: json!({"session": {"protocol": "local", "local_dir": tmp.join("left"), "other_local_dir": SAF_GRANTED_DIR}}) }).await;
     assert_eq!(open_other.status, 200, "{}", open_other.payload);
     let other_id = open_other.payload["tab"]["id"].as_u64().unwrap();
-    let chmod_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/remote/chmod".into(), body: json!({"tab": other_id, "name": "note.txt", "permissions": "644"}) }).await;
+    let chmod_other = svc.dispatch_async(ApiEnvelope { method: "POST".into(), path: "/api/remote/chmod".into(), body: json!({"tab": other_id, "names": ["note.txt"], "permissions": "644"}) }).await;
     assert_eq!(chmod_other.status, 400, "{}", chmod_other.payload);
     assert!(chmod_other.payload["error"].as_str().unwrap_or("").contains("POSIX permissions do not exist"), "{}", chmod_other.payload);
     let _ = std::fs::remove_dir_all(tmp);
@@ -663,7 +663,7 @@ async fn saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_th
     // out, and a mirror run would empty the peer to match.
     bridge.revoke();
     assert!(fs.list_dir(SAF_GRANTED_DIR).is_err(), "a revoked grant must not list as an empty folder");
-    let revoked = svc.dispatch_async(preview(request("time;size", true))).await;
+    let revoked = svc.dispatch_async(preview(request("time,size", true))).await;
     assert_ne!(revoked.status, 200, "{}", revoked.payload);
     assert!(
         revoked.payload["error"].as_str().unwrap_or("").contains("taken away"),
@@ -732,7 +732,7 @@ async fn saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone() {
     // Adding the size criterion sees it, and with no previous
     // synchronization to attribute the change to either side, the pair is
     // reported as the conflict it is rather than resolved by an unknown.
-    let sized = svc.dispatch_async(preview(request("time;size"))).await;
+    let sized = svc.dispatch_async(preview(request("time,size"))).await;
     assert_eq!(sized.status, 200, "{}", sized.payload);
     assert_eq!(small_of(&sized.payload)["action"], "conflict", "{}", sized.payload);
     assert_eq!(session.bytes_of("/small.txt").as_deref(), Some(b"a different length".as_slice()));
@@ -1139,7 +1139,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     // 1. `/api/local/checksum` supports sha-256, sha-1, md5, and crc32, and reports per-item error on directories.
     for alg in ["sha-256", "sha-1", "md5", "crc32"] {
         let parsed = sshboss_crypto::digests::DigestAlgorithm::parse(alg).unwrap();
-        let expected = sshboss_crypto::digests::compute_digest_hex(parsed, b"sshboss-checksum-payload");
+        let expected = sshboss_crypto::digests::hex_encode(&sshboss_crypto::digests::compute_digest(parsed, b"sshboss-checksum-payload"));
         let reply = svc.dispatch(ApiEnvelope {
             method: "POST".into(),
             path: "/api/local/checksum".into(),
@@ -1163,7 +1163,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
         sshboss_crypto::digests::sha256_hex(b"echo 1\n")
     );
 
-    // 3. Multi-item chmod (`names` array) works on both `/api/local/chmod` and dual-local `/api/remote/rights`.
+    // 3. Multi-item chmod (`names` array) works on both `/api/local/chmod` and dual-local `/api/remote/chmod`.
     let l_chmod = svc.dispatch(ApiEnvelope {
         method: "POST".into(),
         path: "/api/local/chmod".into(),
@@ -1172,7 +1172,7 @@ async fn local_and_dual_local_checksum_multi_chmod_properties_and_copy() {
     assert_eq!(l_chmod.status, 200, "{}", l_chmod.payload);
     let r_chmod = svc.dispatch_async(ApiEnvelope {
         method: "POST".into(),
-        path: "/api/remote/rights".into(),
+        path: "/api/remote/chmod".into(),
         body: json!({"tab": tab_id, "names": ["r1.sh", "r2.sh"], "permissions": "750"}),
     }).await;
     assert_eq!(r_chmod.status, 200, "{}", r_chmod.payload);

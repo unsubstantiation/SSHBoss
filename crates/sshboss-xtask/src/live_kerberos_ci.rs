@@ -8,14 +8,14 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use sshboss_crypto::random::unique_hex;
 use sshboss_platform::harness_os::send_unix_signal;
 use sshboss_platform::terminal::set_local_permissions;
 
-use crate::smoke_support::{run_checked_captured, tail_lines};
+use crate::smoke_support::{create_unique_dir, run_checked_captured, tail_lines};
 
 pub const PRIMARY_REALM: &str = "SSHBOSS.TEST";
 pub const PARTNER_REALM: &str = "PARTNER.TEST";
@@ -32,51 +32,13 @@ fn pick_ephemeral_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// The KDC and sshd run as other users, so their files need a root those users
+/// can traverse. `RUNNER_TEMP` sits below a private home directory.
 fn create_traversable_temp_root() -> Result<PathBuf, String> {
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    for seq in 0..1000u32 {
-        let dir = PathBuf::from(format!("/tmp/sshboss-krb-{pid}-{nanos}-{seq}"));
-        match fs::create_dir(&dir) {
-            Ok(()) => {
-                set_local_permissions(&dir, 0o755)
-                    .map_err(|e| format!("chmod 0755 {}: {e}", dir.display()))?;
-                return Ok(dir);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("create {}: {e}", dir.display())),
-        }
-    }
-    Err("could not allocate /tmp/sshboss-krb directory".to_string())
-}
-
-fn pseudo_random_hex(seed_tag: &str, hex_chars: usize) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut hasher = Sha256::new();
-    hasher.update(seed_tag.as_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(nanos.to_le_bytes());
-    if let Ok(urandom) = fs::File::open("/dev/urandom") {
-        use std::io::Read as _;
-        let mut buf = [0u8; 32];
-        let mut handle = urandom;
-        let _ = handle.read(&mut buf);
-        hasher.update(buf);
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex.truncate(hex_chars);
-    hex
+    let dir = create_unique_dir(Path::new("/tmp"), "sshboss-krb")?;
+    set_local_permissions(&dir, 0o755)
+        .map_err(|e| format!("chmod 0755 {}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 struct KerberosGuard {
@@ -253,7 +215,7 @@ pub fn run_live_kerberos_ci(args: &[String]) -> Result<(), String> {
     }
 
     let root = create_traversable_temp_root()?;
-    let suffix = &pseudo_random_hex("user", 8)[..6];
+    let suffix = unique_hex(3);
     let fixture_user = format!("sshbosskrb{suffix}");
     let mut guard = KerberosGuard {
         root: root.clone(),
@@ -266,7 +228,7 @@ pub fn run_live_kerberos_ci(args: &[String]) -> Result<(), String> {
     let kdcport = pick_ephemeral_port()?;
     let sshport = pick_ephemeral_port()?;
 
-    let pw_hash = create_passwd_hash(&pseudo_random_hex("acct", 64))?;
+    let pw_hash = create_passwd_hash(&unique_hex(32))?;
     run_checked_with_env(
         "sudo",
         &[
@@ -304,7 +266,7 @@ pub fn run_live_kerberos_ci(args: &[String]) -> Result<(), String> {
     }
 
     let root_str = root.display().to_string();
-    let xrealm_pw = pseudo_random_hex("xrealm", 40);
+    let xrealm_pw = unique_hex(20);
 
     // Direct cross-realm trust from PARTNER.TEST to SSHBOSS.TEST: identical
     // principal name and password in both KDC databases. UNTRUSTED.TEST

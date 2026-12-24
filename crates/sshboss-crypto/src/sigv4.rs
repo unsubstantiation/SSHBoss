@@ -1,15 +1,6 @@
 //! Pure-Rust AWS Signature Version 4 request signer and S3 region resolver.
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-
-use crate::digests::{hex_encode, sha256_hex};
-
-type HmacSha256 = Hmac<Sha256>;
-
-/// SHA-256 hex digest of an empty request body.
-pub const EMPTY_PAYLOAD_SHA256: &str =
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+use crate::digests::{hmac_sha256, hmac_sha256_hex, sha256_hex};
 
 /// Maximum representable UTC timestamp (`9999-12-31T23:59:59Z`).
 const MAX_UTC_EPOCH_SECS: u64 = 253_402_300_799;
@@ -33,18 +24,6 @@ pub struct S3SignParams<'a> {
     pub region: &'a str,
     pub access_key: &'a str,
     pub secret_access_key: &'a str,
-}
-
-fn hmac_raw(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(data);
-    mac.finalize().into_bytes().into()
-}
-
-/// AWS SigV4 URI encoding (uppercase `%XX`, `~` unescaped, `/` preserved when
-/// `keep_slash` is true).
-pub fn uri_encode(value: &str, keep_slash: bool) -> String {
-    crate::encoding::rfc3986_encode(value, keep_slash)
 }
 
 /// Normalizes and sorts raw query-string parameters per AWS SigV4 rules.
@@ -105,10 +84,10 @@ pub fn signing_key(
     let mut initial = Vec::with_capacity(4 + secret_access_key.len());
     initial.extend_from_slice(b"AWS4");
     initial.extend_from_slice(secret_access_key.as_bytes());
-    let k_date = hmac_raw(&initial, date_stamp.as_bytes());
-    let k_region = hmac_raw(&k_date, region.as_bytes());
-    let k_service = hmac_raw(&k_region, service.as_bytes());
-    hmac_raw(&k_service, b"aws4_request")
+    let k_date = hmac_sha256(&initial, &[date_stamp.as_bytes()]);
+    let k_region = hmac_sha256(&k_date, &[region.as_bytes()]);
+    let k_service = hmac_sha256(&k_region, &[service.as_bytes()]);
+    hmac_sha256(&k_service, &[b"aws4_request"])
 }
 
 pub fn canonical_request(
@@ -161,7 +140,7 @@ pub fn string_to_sign(amz_date: &str, scope: &str, canonical_req: &str) -> Strin
 }
 
 pub fn signature_hex(string_to_sign_val: &str, key: &[u8; 32]) -> String {
-    hex_encode(&hmac_raw(key, string_to_sign_val.as_bytes()))
+    hmac_sha256_hex(key, string_to_sign_val.as_bytes())
 }
 
 pub fn authorization_header(
@@ -175,18 +154,11 @@ pub fn authorization_header(
     )
 }
 
-fn decompose_utc(epoch_seconds: u64) -> Option<(u32, u32, u32, u32, u32, u32)> {
+fn decompose_utc(epoch_seconds: u64) -> Option<(i32, u32, u32, u32, u32, u32)> {
     if epoch_seconds > MAX_UTC_EPOCH_SECS {
         return None;
     }
-    let days = (epoch_seconds / 86_400) as i64;
-    let rem = (epoch_seconds % 86_400) as u32;
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let second = rem % 60;
-
-    let (year, month, day) = sshboss_types::date::civil_from_days(days);
-    Some((year as u32, month, day, hour, minute, second))
+    Some(sshboss_types::date::utc_ymdhms(epoch_seconds as i64))
 }
 
 pub fn amz_date(epoch_seconds: u64) -> String {
@@ -272,13 +244,10 @@ mod tests {
     fn aws_and_botocore_sigv4_vectors_match_published_examples() {
         let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
         assert_eq!(
-            hex_encode(&signing_key(secret, "20150830", "us-east-1", "iam")),
+            crate::digests::hex_encode(&signing_key(secret, "20150830", "us-east-1", "iam")),
             "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9"
         );
 
-        assert_eq!(uri_encode("a b/c+d~e", true), "a%20b/c%2Bd~e");
-        assert_eq!(uri_encode("a b/c+d~e", false), "a%20b%2Fc%2Bd~e");
-        assert_eq!(uri_encode("/a b/\u{00e9}", true), "/a%20b/%C3%A9");
         assert_eq!(canonical_query("b=2&a=1&a=0&a=10"), "a=0&a=1&a=10&b=2");
         assert_eq!(amz_date(1_768_473_000), "20260115T103000Z");
         assert_eq!(date_stamp(1_768_473_000), "20260115");
@@ -291,7 +260,7 @@ mod tests {
             query: "delimiter=%2F&list-type=2&max-keys=100&prefix=docs%2Fa",
             host: "s3.example.com",
             extra_headers: &[],
-            payload_hash: EMPTY_PAYLOAD_SHA256,
+            payload_hash: &sha256_hex(b""),
             epoch_seconds: 1_768_473_000,
             region: "us-east-1",
             access_key: "AKIDEXAMPLE",

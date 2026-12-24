@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use sshboss_engine::byte_size::parse_byte_size;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
     apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
@@ -16,6 +17,8 @@ use sshboss_platform::SecretVault;
 use sshboss_proto::RemoteSession;
 use sshboss_types::{ProtocolScheme, SessionConfig, TabSummary, TunnelConfig};
 use serde_json::{json, Value};
+
+use crate::text_field;
 
 #[derive(Clone)]
 pub struct TabRuntime {
@@ -146,12 +149,7 @@ pub fn parse_tab_id_value(val: Option<&Value>) -> Option<u64> {
 }
 
 pub fn parse_tab_id_str(raw: Option<&str>) -> Option<u64> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let digits = trimmed.strip_prefix("tab-").unwrap_or(trimmed);
-    digits.parse::<u64>().ok()
+    raw?.trim().parse().ok()
 }
 
 pub fn session_is_local(session: &Value) -> bool {
@@ -255,10 +253,6 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
 }
 
-fn str_field(obj: &Value, key: &str) -> String {
-    obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
 fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
     let number = match obj.get(key) {
         None | Some(Value::Null) => return Ok(default),
@@ -276,44 +270,6 @@ fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
         Some(_) => return Err(format!("Field '{key}' must be a port number.")),
     };
     u16::try_from(number).map_err(|_| format!("Port {number} is out of range (1..65535)."))
-}
-
-fn parse_s3_byte_size_field(raw: &str, label: &str) -> Result<u64, String> {
-    const SUFFIXES: &[(&str, u32)] = &[
-        ("", 0),
-        ("B", 0),
-        ("K", 10),
-        ("KB", 10),
-        ("KIB", 10),
-        ("M", 20),
-        ("MB", 20),
-        ("MIB", 20),
-        ("G", 30),
-        ("GB", 30),
-        ("GIB", 30),
-    ];
-    let parsed = sshboss_engine::byte_size::parse_byte_size(
-        raw,
-        sshboss_engine::byte_size::ByteSizeSyntax {
-            suffixes: SUFFIXES,
-            trim_suffix_whitespace: true,
-        },
-    );
-    match parsed {
-        Ok(bytes) => Ok(bytes),
-        Err(sshboss_engine::byte_size::ByteSizeParseError::MissingDigits) => {
-            Err(format!("Invalid {label} '{raw}'."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::NumberOutOfRange) => {
-            Err(format!("{label} '{raw}' is out of range."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::InvalidSuffix) => {
-            Err(format!("Invalid unit suffix in {label} '{raw}'."))
-        }
-        Err(sshboss_engine::byte_size::ByteSizeParseError::Overflow) => {
-            Err(format!("{label} '{raw}' overflows byte size."))
-        }
-    }
 }
 
 /// Parses a GUI session JSON object (optionally inheriting stored credentials
@@ -336,7 +292,7 @@ pub fn parse_gui_session_spec(
     };
 
     let proto_str = {
-        let s = str_field(session, "protocol");
+        let s = text_field(session, "protocol").to_string();
         if !s.trim().is_empty() {
             s.trim().to_ascii_lowercase()
         } else if let Some(ref b) = stored_base {
@@ -350,7 +306,7 @@ pub fn parse_gui_session_spec(
         .ok_or_else(|| format!("Unsupported protocol '{proto_str}'."))?;
 
     let host = {
-        let h = str_field(session, "host");
+        let h = text_field(session, "host").to_string();
         if !h.trim().is_empty() {
             h.trim().to_string()
         } else if let Some(ref b) = stored_base {
@@ -393,7 +349,7 @@ pub fn parse_gui_session_spec(
     };
 
     let username = {
-        let u = str_field(session, "username");
+        let u = text_field(session, "username").to_string();
         if !u.is_empty() {
             u
         } else if let Some(ref b) = stored_base {
@@ -425,7 +381,7 @@ pub fn parse_gui_session_spec(
     };
 
     let keyfile = {
-        let k = str_field(session, "keyfile");
+        let k = text_field(session, "keyfile").to_string();
         if !k.trim().is_empty() {
             Some(k.trim().to_string())
         } else if session.get("keyfile").is_some() {
@@ -436,7 +392,7 @@ pub fn parse_gui_session_spec(
     };
 
     let hostkey = {
-        let hk = str_field(session, "hostkey");
+        let hk = text_field(session, "hostkey").to_string();
         if !hk.trim().is_empty() {
             Some(hk.trim().to_string())
         } else if session.get("hostkey").is_some() {
@@ -447,7 +403,7 @@ pub fn parse_gui_session_spec(
     };
 
     let initial_dir = {
-        let r = str_field(session, "initial_dir");
+        let r = text_field(session, "initial_dir").to_string();
         if !r.is_empty() {
             r
         } else if let Some(ref b) = stored_base {
@@ -458,7 +414,7 @@ pub fn parse_gui_session_spec(
     };
 
     let local_dir = if protocol == ProtocolScheme::Local {
-        let l = str_field(session, "local_dir");
+        let l = text_field(session, "local_dir").to_string();
         if !l.is_empty() { l } else { stored_base.as_ref().map(|b| b.local_directory.clone()).unwrap_or_default() }
     } else {
         // Remote connections always use the device's local default. Neither
@@ -474,14 +430,14 @@ pub fn parse_gui_session_spec(
     let stored_tunnel = stored_base.as_ref().map(|b| &b.tunnel);
     let inherited_tunnel = stored_tunnel.filter(|_| tunnel_switch.is_none());
     let tunnel_text = |key: &str, stored: Option<&str>| {
-        let typed = str_field(session, key);
+        let typed = text_field(session, key).to_string();
         if typed.is_empty() { stored.unwrap_or_default().to_string() } else { typed }
     };
     let tunnel_host = tunnel_text("tunnel_host", inherited_tunnel.map(|t| t.host.as_str()));
     let tunnel_keyfile = tunnel_text("tunnel_private_key", inherited_tunnel.and_then(|t| t.keyfile.as_deref()));
     let tunnel_password = tunnel_text("tunnel_password", stored_tunnel.and_then(|t| t.password.as_deref()));
     let tunnel_enabled = tunnel_switch.unwrap_or_else(|| {
-        !str_field(session, "tunnel_host").trim().is_empty() || inherited_tunnel.is_some_and(|t| t.enabled)
+        !text_field(session, "tunnel_host").trim().is_empty() || inherited_tunnel.is_some_and(|t| t.enabled)
     });
     let tunnel = TunnelConfig {
         enabled: tunnel_enabled,
@@ -514,7 +470,7 @@ pub fn parse_gui_session_spec(
     }
 
     spec.session = SessionConfig {
-        name: str_field(session, "name"),
+        name: text_field(session, "name").to_string(),
         protocol,
         host: host.clone(),
         port,
@@ -770,7 +726,7 @@ pub fn parse_gui_session_spec(
         if trimmed.is_empty() || trimmed == "0" {
             spec.raw_fields.remove("s3_multipart_threshold");
         } else {
-            let bytes = parse_s3_byte_size_field(trimmed, "S3 multipart threshold")?;
+            let bytes = parse_byte_size(trimmed, "S3 multipart threshold")?;
             if bytes == 0 {
                 spec.raw_fields.remove("s3_multipart_threshold");
             } else {
@@ -784,7 +740,7 @@ pub fn parse_gui_session_spec(
         if trimmed.is_empty() || trimmed == "0" {
             spec.raw_fields.remove("s3_min_part_size");
         } else {
-            let bytes = parse_s3_byte_size_field(trimmed, "S3 minimum part size")?;
+            let bytes = parse_byte_size(trimmed, "S3 minimum part size")?;
             if bytes < 5 * 1024 * 1024 {
                 return Err(
                     "S3 minimum part size must be at least 5 MiB (5242880 bytes or 5M)."
@@ -1131,11 +1087,11 @@ pub fn format_session_url(
     let user_part = match (!spec.session.username.is_empty(), pw_opt) {
         (true, Some(pw)) => format!(
             "{}:{}@",
-            percent_encode_userinfo(&spec.session.username),
-            percent_encode_userinfo(pw)
+            sshboss_crypto::encoding::rfc3986_encode(&spec.session.username, false),
+            sshboss_crypto::encoding::rfc3986_encode(pw, false)
         ),
-        (true, None) => format!("{}@", percent_encode_userinfo(&spec.session.username)),
-        (false, Some(pw)) => format!(":{}@", percent_encode_userinfo(pw)),
+        (true, None) => format!("{}@", sshboss_crypto::encoding::rfc3986_encode(&spec.session.username, false)),
+        (false, Some(pw)) => format!(":{}@", sshboss_crypto::encoding::rfc3986_encode(pw, false)),
         (false, None) => String::new(),
     };
     let raw_dir = remote_dir_override
@@ -1175,10 +1131,6 @@ pub fn parsed_spec_to_gui_json(spec: &ParsedSiteSpec) -> Value {
         "ftps": ftps,
         "s3_protocol": spec.raw_fields.get("s3_protocol").cloned().unwrap_or_default(),
     })
-}
-
-pub(crate) fn percent_encode_userinfo(raw: &str) -> String {
-    sshboss_crypto::encoding::rfc3986_encode(raw, false)
 }
 
 pub async fn dial_gui_tab_session(

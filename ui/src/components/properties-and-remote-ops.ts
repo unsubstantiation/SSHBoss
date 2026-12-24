@@ -198,6 +198,22 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     return wrap;
   }
 
+  /** The checkbox that extends a change to everything below the directory. */
+  function recursiveRow(id: string, text: string): HTMLElement {
+    const d = getDoc();
+    const row = d.createElement('div');
+    row.className = 'form-row';
+    const label = d.createElement('label');
+    label.className = 'checkbox-row';
+    label.style.flex = '1';
+    const box = d.createElement('input');
+    box.type = 'checkbox';
+    box.id = id;
+    label.append(box, ' ' + text);
+    row.appendChild(label);
+    return row;
+  }
+
   function appendRightsEditor(
     body: PropertiesDomElement,
     side: string,
@@ -272,20 +288,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     input.addEventListener('input', syncInputToBoxes);
     body.appendChild(matrix);
 
-    if (hasDirectory) {
-      const recRow = d.createElement('div');
-      recRow.className = 'form-row';
-      const recLabel = d.createElement('label');
-      recLabel.className = 'checkbox-row';
-      recLabel.style.flex = '1';
-      const recBox = d.createElement('input');
-      recBox.type = 'checkbox';
-      recBox.id = 'propertiesRecursive';
-      recLabel.appendChild(recBox);
-      recLabel.appendChild(d.createTextNode(' ' + t('Apply permissions recursively to subdirectories')));
-      recRow.appendChild(recLabel);
-      body.appendChild(recRow);
-    }
+    if (hasDirectory) body.appendChild(recursiveRow('propertiesRecursive', t('Apply permissions recursively to subdirectories')));
 
     const row = d.createElement('div');
     row.className = 'form-row';
@@ -367,20 +370,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     row.appendChild(label);
     row.appendChild(speedRow);
 
-    if (hasDirectory) {
-      const recRow = d.createElement('div');
-      recRow.className = 'form-row';
-      const recLabel = d.createElement('label');
-      recLabel.className = 'checkbox-row';
-      recLabel.style.flex = '1';
-      const recBox = d.createElement('input');
-      recBox.type = 'checkbox';
-      recBox.id = 'propertiesMtimeRecursive';
-      recLabel.appendChild(recBox);
-      recLabel.appendChild(d.createTextNode(' ' + t('Apply timestamp recursively to subdirectories')));
-      recRow.appendChild(recLabel);
-      body.appendChild(recRow);
-    }
+    if (hasDirectory) body.appendChild(recursiveRow('propertiesMtimeRecursive', t('Apply timestamp recursively to subdirectories')));
     body.appendChild(row);
   }
 
@@ -421,21 +411,14 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     const tab = activeTab();
     if (side === 'remote' && (!tab || !tab.connected)) { toast(t('Not connected.'), true); return; }
     const recursive = !!($('propertiesRecursive') && $('propertiesRecursive')!.checked);
-    let failures = 0;
-    for (const name of names) {
-      const payload: Record<string, unknown> = side === 'local'
-        ? { tab: tabId(), name, permissions: mode }
-        : { tab: tab!.id, names: [name], mode };
-      if (recursive) payload.recursive = true;
-      const result = side === 'local'
-        ? await apiPost<{ success?: boolean; error?: unknown }>('/api/local/chmod', payload)
-        : await apiPost<{ success?: boolean; error?: unknown }>('/api/remote/rights', payload);
-      if (!result.success) {
-        failures += 1;
-        toast(errorMessage(result.error, t('Cannot change the permissions.')), true);
-      }
-    }
-    if (!failures) toast(t('Changed the rights.'));
+    const payload: Record<string, unknown> = side === 'local'
+      ? { tab: tabId(), names, permissions: mode }
+      : { tab: tab!.id, names, permissions: mode };
+    if (recursive) payload.recursive = true;
+    const endpoint = side === 'local' ? '/api/local/chmod' : '/api/remote/chmod';
+    const result = await apiPost<{ success?: boolean; error?: unknown }>(endpoint, payload);
+    if (!result.success) toast(errorMessage(result.error, t('Cannot change the permissions.')), true);
+    else toast(t('Changed the rights.'));
     await refreshPanes(side);
   }
 

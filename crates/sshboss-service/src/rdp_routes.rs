@@ -216,7 +216,7 @@ impl CommanderService {
         } else if let Some(event) = body.get("event") {
             handle.send(event).await
         } else { return api_error(400, "Invalid RDP input event."); };
-        match result { Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) }, Err(error) => api_error(400, error) }
+        match result { Ok(()) => api_success(), Err(error) => api_error(400, error) }
     }
 
     pub(crate) async fn rdp_close(&self, body: Value) -> ApiReply {
@@ -229,7 +229,7 @@ impl CommanderService {
             state.rdp.remove(&tab).map(|entry| entry.bridge)
         };
         if let Some(bridge) = bridge { bridge.close().await; }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 }
 

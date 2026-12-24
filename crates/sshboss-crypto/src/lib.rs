@@ -9,18 +9,16 @@ pub mod encoding;
 pub mod kdf_aead;
 pub mod ocb3;
 pub mod ppk;
+pub mod random;
 pub mod sigv4;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use hmac::{Hmac, KeyInit, Mac};
-use rand::TryRng;
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-type HmacSha256 = Hmac<Sha256>;
+use crate::digests::hmac_sha256;
 
 pub const SSHBOSS1_PREFIX: &str = "sshboss1$";
 pub const KEY_BYTES: usize = 32;
@@ -70,23 +68,13 @@ impl SessionMasterKey {
     /// so callers never continue with partially initialized key material.
     pub fn generate() -> Result<Self, CryptoError> {
         let mut raw = Zeroizing::new([0u8; KEY_BYTES]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *raw)
-            .map_err(|_| CryptoError::RandomnessUnavailable)?;
+        random::fill_secure(&mut *raw).map_err(|_| CryptoError::RandomnessUnavailable)?;
         Ok(Self(*raw))
     }
 
     pub fn as_bytes(&self) -> &[u8; KEY_BYTES] {
         &self.0
     }
-}
-
-fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
-    for part in parts {
-        mac.update(part);
-    }
-    mac.finalize().into_bytes().into()
 }
 
 fn derive_subkeys(master: &SessionMasterKey) -> ([u8; 32], [u8; 32]) {
@@ -124,9 +112,7 @@ pub fn is_encrypted_password(value: &str) -> bool {
 /// Encrypts `plain` into a `sshboss1$...` token using fresh OS randomness.
 pub fn encrypt_password(plain: &str, master: &SessionMasterKey) -> Result<String, CryptoError> {
     let mut nonce = [0u8; NONCE_BYTES];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut nonce)
-        .map_err(|_| CryptoError::RandomnessUnavailable)?;
+    random::fill_secure(&mut nonce).map_err(|_| CryptoError::RandomnessUnavailable)?;
     encrypt_password_with_nonce(plain, master, &nonce)
 }
 
@@ -210,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn sshboss1_matches_python_reference_vector_byte_for_byte() {
+    fn a_fixed_key_and_nonce_give_the_fixed_ciphertext() {
         let key_bytes: Vec<u8> = (0u8..32u8).collect();
         let nonce_bytes: Vec<u8> = (16u8..32u8).collect();
         let master = SessionMasterKey::from_bytes(&key_bytes).expect("32-byte key");

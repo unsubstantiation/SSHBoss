@@ -1,9 +1,7 @@
 //! Typed request and response DTOs for `/api/*` `CommanderService` endpoints.
 //!
-//! Lenient field deserializers match existing wire tolerances (for example,
-//! tab IDs supplied as either JSON integers or decimal strings, and invalid
-//! scalar types falling back to empty/None so handlers emit their domain-specific
-//! validation diagnostics).
+//! Tab IDs may be JSON integers or decimal strings. A field of the wrong type
+//! reads as empty, so handlers answer with their own validation messages.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -66,25 +64,6 @@ where
     })
 }
 
-fn lenient_opt_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let val = Option::<Value>::deserialize(deserializer)?;
-    Ok(match val {
-        Some(Value::Array(items)) => Some(
-            items
-                .into_iter()
-                .filter_map(|v| match v {
-                    Value::String(s) => Some(s),
-                    _ => None,
-                })
-                .collect(),
-        ),
-        _ => None,
-    })
-}
-
 /// Parse an `/api/*` JSON request body into a typed DTO, falling back to `T::default()`
 /// when `body` is null or non-object so domain validation messages stay unchanged.
 pub fn parse_api_request<T: Default + for<'de> Deserialize<'de>>(body: Value) -> T {
@@ -124,23 +103,6 @@ pub struct LocalLinkRequest {
     pub target: String,
     #[serde(default, deserialize_with = "lenient_string")]
     pub name: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalDeleteRequest {
-    #[serde(default, deserialize_with = "lenient_opt_u64")]
-    pub tab: Option<u64>,
-    #[serde(default, deserialize_with = "lenient_opt_string_vec")]
-    pub names: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "lenient_opt_string")]
-    pub name: Option<String>,
-}
-
-impl LocalDeleteRequest {
-    pub fn selected_names(self) -> Vec<String> {
-        self.names
-            .unwrap_or_else(|| self.name.into_iter().collect())
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,14 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_and_conflict_requests_preserve_lenient_validation_semantics() {
-        let single = parse_api_request::<LocalDeleteRequest>(json!({"tab": "3", "name": "a.txt"}));
-        assert_eq!(single.tab, Some(3));
-        assert_eq!(single.selected_names(), vec!["a.txt".to_string()]);
-
-        let batch = parse_api_request::<LocalDeleteRequest>(json!({"names": ["x", 99, "y"]}));
-        assert_eq!(batch.selected_names(), vec!["x".to_string(), "y".to_string()]);
-
+    fn conflict_requests_keep_their_operation_and_decision() {
         let decision = parse_api_request::<ConflictDecisionRequest>(
             json!({"operation_id": "op-1", "decision": "cancel"}),
         );

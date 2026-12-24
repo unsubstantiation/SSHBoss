@@ -222,47 +222,26 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
 
   function toggleSyncPreviewItem(relPath: string, included: boolean): void {
     if (!state.syncPlan || !Array.isArray(state.syncPlan.items)) return;
-    if (!state.syncExcludedPaths) state.syncExcludedPaths = new Set();
+    const excluded = state.syncExcludedPaths ??= new Set();
+    const mark = (path: string): void => {
+      if (included) excluded.delete(path);
+      else excluded.add(path);
+    };
     const items = state.syncPlan.items;
-    const target = items.find(it => it.path === relPath);
-    if (!included) {
-      state.syncExcludedPaths.add(relPath);
-      if (target && target.is_dir) {
-        const prefix = relPath + '/';
-        for (const it of items) {
-          if (isActionableSyncItem(it) && it.path.startsWith(prefix)) {
-            state.syncExcludedPaths.add(it.path);
-          }
-        }
+    mark(relPath);
+    if (items.find(it => it.path === relPath)?.is_dir) {
+      for (const it of items) {
+        if (isActionableSyncItem(it) && it.path.startsWith(relPath + '/')) mark(it.path);
       }
-      // Keeping a child means its ancestor directory cannot be deleted.
-      let cur = relPath;
-      while (cur.indexOf('/') > 0) {
-        cur = cur.slice(0, cur.lastIndexOf('/'));
-        const anc = items.find(it => it.path === cur && it.is_dir);
-        if (anc && (anc.action === 'delete-local' || anc.action === 'delete-remote')) {
-          state.syncExcludedPaths.add(anc.path);
-        }
-      }
-    } else {
-      state.syncExcludedPaths.delete(relPath);
-      if (target && target.is_dir) {
-        const prefix = relPath + '/';
-        for (const it of items) {
-          if (isActionableSyncItem(it) && it.path.startsWith(prefix)) {
-            state.syncExcludedPaths.delete(it.path);
-          }
-        }
-      }
-      // Including a child for upload/download also includes its ancestor directory creation.
-      let cur = relPath;
-      while (cur.indexOf('/') > 0) {
-        cur = cur.slice(0, cur.lastIndexOf('/'));
-        const anc = items.find(it => it.path === cur && it.is_dir);
-        if (anc && (anc.action === 'upload' || anc.action === 'download')) {
-          state.syncExcludedPaths.delete(anc.path);
-        }
-      }
+    }
+    // Keeping a child means its ancestor directory cannot be deleted; including
+    // one for a transfer also includes creating that directory.
+    const ancestorActions = included ? ['upload', 'download'] : ['delete-local', 'delete-remote'];
+    let cur = relPath;
+    while (cur.indexOf('/') > 0) {
+      cur = cur.slice(0, cur.lastIndexOf('/'));
+      const anc = items.find(it => it.path === cur && it.is_dir);
+      if (anc && ancestorActions.includes(anc.action)) mark(anc.path);
     }
     syncUpdatePreviewExclusionDom();
   }

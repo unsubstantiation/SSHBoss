@@ -51,7 +51,7 @@ export interface SiteRecord {
   alt_fallback?: boolean;
   username?: string;
   password?: string;
-  sudo_password_auto?: boolean | string;
+  sudo_password_auto?: boolean;
   auto_reconnect?: boolean;
   auto_reconnect_seconds?: number;
   has_unreadable_credential?: boolean;
@@ -84,7 +84,7 @@ export interface SiteRecord {
   auth_gssapi_kex?: unknown;
   gssapi_fwd_tgt?: unknown;
   logical_host?: string;
-  mosh?: boolean | string;
+  mosh?: boolean;
   mosh_port?: string;
   proxy_method?: string;
   proxy_host?: string;
@@ -634,7 +634,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteAltFallback')!.checked = site.alt_fallback === true;
     $('siteUser')!.value = site.username || '';
     $('sitePass')!.value = site.password || '';
-    $('siteSudoPassword')!.checked = site.sudo_password_auto === true || site.sudo_password_auto === '1';
+    $('siteSudoPassword')!.checked = site.sudo_password_auto === true;
     $('siteAutoReconnect')!.checked = site.auto_reconnect === true;
     $('siteAutoReconnectSeconds')!.value = String(site.auto_reconnect_seconds ?? 30);
     const unreadableCred = !!site.has_unreadable_credential;
@@ -683,9 +683,9 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $('siteGssapiKex')!.checked = tri(site.auth_gssapi_kex) === true;
     $('siteGssapiFwdTgt')!.checked = tri(site.gssapi_fwd_tgt) === true;
     $('siteLogicalHost')!.value = site.logical_host || '';
-    if ($('siteMosh')) $('siteMosh')!.checked = site.mosh === true || site.mosh === '1';
+    if ($('siteMosh')) $('siteMosh')!.checked = site.mosh === true;
     if ($('siteMoshPort')) $('siteMoshPort')!.value = site.mosh_port || '';
-    if ($('siteMoshSettings')) $('siteMoshSettings')!.open = !!(site.mosh === true || site.mosh === '1' || site.mosh_port);
+    if ($('siteMoshSettings')) $('siteMoshSettings')!.open = !!(site.mosh === true || site.mosh_port);
     if ($('siteProxyMethod')) $('siteProxyMethod')!.value = site.proxy_method || '';
     if ($('siteProxyHost')) $('siteProxyHost')!.value = site.proxy_host || '';
     if ($('siteProxyPort')) $('siteProxyPort')!.value = String(site.proxy_port || '');

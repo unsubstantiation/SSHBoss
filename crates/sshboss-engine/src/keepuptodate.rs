@@ -139,7 +139,7 @@ where
     W: FnOnce(&Path, bool) -> Result<LocalDirWatcher, sshboss_platform::PlatformError>,
     H: Fn() -> Vec<String>,
 {
-    let saf_fs = local_fs.filter(|_| local_root.to_string_lossy().starts_with("content://"));
+    let saf_fs = local_fs.filter(|_| sshboss_platform::is_saf_path(&local_root.to_string_lossy()));
     if let Some(fs) = saf_fs {
         match fs.stat(&local_root.to_string_lossy()) {
             Ok(info) if info.is_dir && !info.is_symlink => {},
@@ -218,55 +218,48 @@ where
         ));
     }
 
-    // Initial catch-up pass (Pass 1)
-    let pass1_status = match plan_synchronization(session, local_root, remote_root, &sync_opts, &dummy_state, local_fs).await {
-        Ok(plan) if plan.iter().any(|i| i.action != SyncAction::None) => {
-            match apply_sync_plan(
-                session,
-                local_root,
-                remote_root,
-                &plan,
-                &sync_opts,
-                &mut dummy_state,
-                logger,
-                local_fs,
-            )
-            .await
-            {
-                Ok((applied, _)) => {
-                    total_applied += applied;
-                    format!("Pass {passes}: synchronized {applied} item(s).")
-                }
-                Err(_) if is_cancelled() => return Err("Cancelled by user.".to_string()),
-                Err(e) if opts.continue_on_error => format!("Error: {e}"),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(_) => format!("Pass {passes}: nothing to do (every file is up to date)."),
-        Err(_) if is_cancelled() => return Err("Cancelled by user.".to_string()),
-        Err(e) if opts.continue_on_error => format!("Error: {e}"),
-        Err(e) => return Err(e),
-    };
-    // Do not discard events that arrived while the initial snapshot was being
-    // planned or applied: a change after enumeration needs another pass now,
-    // not only when the safety-net polling interval expires.
-    on_status(&pass1_status);
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-
-    if is_cancelled() {
-        return Err("Cancelled by user.".to_string());
-    }
-    if opts.max_passes > 0 && passes >= opts.max_passes {
-        return Ok(total_applied);
-    }
-
     let wait_dur = Duration::from_millis(opts.interval_ms.max(50));
     let poll_dur = Duration::from_millis(50);
 
-    while !is_stopped() {
-        if opts.max_passes > 0 && passes >= opts.max_passes {
+    // The first pass catches up with what is already there.
+    loop {
+        let plan = plan_synchronization(session, local_root, remote_root, &sync_opts, &dummy_state, local_fs).await;
+        let result = match plan {
+            Ok(plan) if plan.iter().any(|i| i.action != SyncAction::None) => {
+                apply_sync_plan(
+                    session,
+                    local_root,
+                    remote_root,
+                    &plan,
+                    &sync_opts,
+                    &mut dummy_state,
+                    logger,
+                    local_fs,
+                )
+                .await
+                .map(|(applied, _)| Some(applied))
+            }
+            Ok(_) => Ok(None),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(Some(applied)) => {
+                total_applied += applied;
+                on_status(&format!("Pass {passes}: synchronized {applied} item(s)."));
+            }
+            Ok(None) => on_status(&format!("Pass {passes}: nothing to do (every file is up to date).")),
+            Err(_) if is_cancelled() => return Err("Cancelled by user.".to_string()),
+            Err(e) if opts.continue_on_error => on_status(&format!("Error: {e}")),
+            Err(e) => return Err(e),
+        }
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        if is_stopped() || (opts.max_passes > 0 && passes >= opts.max_passes) {
             break;
         }
+
+        // Events that arrived while this pass was planned or applied are kept:
+        // a change after enumeration needs another pass now, not only when the
+        // safety-net polling interval expires.
         let deadline = tokio::time::Instant::now() + wait_dur;
         while !is_stopped() {
             let now = tokio::time::Instant::now();
@@ -297,40 +290,6 @@ where
             break;
         }
         passes += 1;
-
-        match plan_synchronization(session, local_root, remote_root, &sync_opts, &dummy_state, local_fs).await
-        {
-            Ok(plan) if plan.iter().any(|i| i.action != SyncAction::None) => {
-                match apply_sync_plan(
-                    session,
-                    local_root,
-                    remote_root,
-                    &plan,
-                    &sync_opts,
-                    &mut dummy_state,
-                    logger,
-                    local_fs,
-                )
-                .await
-                {
-                    Ok((applied, _)) => {
-                        total_applied += applied;
-                        on_status(&format!("Pass {passes}: synchronized {applied} item(s)."));
-                    }
-                    Err(_) if is_cancelled() => return Err("Cancelled by user.".to_string()),
-                    Err(e) if opts.continue_on_error => on_status(&format!("Error: {e}")),
-                    Err(e) => return Err(e),
-                }
-            }
-            Ok(_) => {
-                on_status(&format!(
-                    "Pass {passes}: nothing to do (every file is up to date)."
-                ));
-            }
-            Err(_) if is_cancelled() => return Err("Cancelled by user.".to_string()),
-            Err(e) if opts.continue_on_error => on_status(&format!("Error: {e}")),
-            Err(e) => return Err(e),
-        }
     }
 
     if is_cancelled() {
@@ -458,6 +417,10 @@ mod tests {
         fn write_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), sshboss_platform::PlatformError> { self.inner.write_bytes_atomic(path, data) }
         fn set_mtime(&self, path: &str, mtime: i64) -> Result<(), sshboss_platform::PlatformError> { self.inner.set_mtime(path, mtime) }
         fn set_permissions_mode(&self, path: &str, mode: u32) -> Result<(), sshboss_platform::PlatformError> { self.inner.set_permissions_mode(path, mode) }
+        fn stage_to_file(&self, source: &str, dest_path: &Path) -> Result<u64, sshboss_platform::PlatformError> { self.inner.stage_to_file(source, dest_path) }
+        fn publish_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.publish_from_file(staged_path, dest) }
+        fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.append_from_file(staged_path, dest) }
+        fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, sshboss_platform::PlatformError> { self.inner.copy_streamed(source, dest) }
     }
 
     #[tokio::test]

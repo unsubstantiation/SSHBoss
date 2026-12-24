@@ -189,8 +189,8 @@ pub fn load_cli_catalogs(root: &Path) -> Result<BTreeMap<String, BTreeMap<String
     Ok(domain_catalogs(&unified, "cli"))
 }
 
-/// Format a string identically to Python's `json.dumps(s, ensure_ascii=True)` with
-/// `<`, `>`, `&` additionally escaped as `\u003c`, `\u003e`, `\u0026`.
+/// A JSON string in ASCII alone, with `<`, `>` and `&` escaped so that it can
+/// stand inside an HTML script element.
 fn encode_html_safe_ascii_json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -729,7 +729,7 @@ pub fn rust_cli_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
         if name == "sshboss-i18n" || name == "sshboss-xtask" {
             continue;
         }
-        crate::shared_frontend::collect_rs_files(&crate_dir.join("src"), &mut candidates)?;
+        crate::shared_frontend::collect_sources(&crate_dir.join("src"), "rs", &mut candidates)?;
     }
     candidates.sort();
     let mut paths = Vec::new();

@@ -26,7 +26,6 @@ pub enum WireError {
     InvalidCookie,
     InvalidGeometry,
     InvalidHandshakeState,
-    UnexpectedHandshakeMessage,
     UnsupportedServerVersion,
     UnsupportedMessage,
     MessageTooLarge,
@@ -36,10 +35,10 @@ pub enum WireError {
     Poisoned,
 }
 
-fn u16le(bytes: &[u8], offset: usize) -> u16 {
+pub fn u16le(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
-fn u32le(bytes: &[u8], offset: usize) -> u32 {
+pub fn u32le(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 fn i32le(bytes: &[u8], offset: usize) -> i32 { u32le(bytes, offset) as i32 }

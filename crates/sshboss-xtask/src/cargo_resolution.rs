@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::sha256_hex;
+use sshboss_crypto::digests::{is_lower_hex, sha256_hex};
 
 pub const MAX_LOCK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -121,14 +121,14 @@ pub fn validate_source(source: &str, checksum: &str) -> Result<(), String> {
         return Err("unsupported package source URL".to_string());
     }
     if matches!(kind, "registry" | "sparse") {
-        if !crate::is_lower_hex(checksum, 64) {
+        if !is_lower_hex(checksum, 64) {
             return Err(
                 "registry package requires a canonical SHA-256 checksum".to_string(),
             );
         }
     } else {
         let frag = parsed.fragment().unwrap_or("");
-        if !(crate::is_lower_hex(frag, 40) || crate::is_lower_hex(frag, 64)) {
+        if !(is_lower_hex(frag, 40) || is_lower_hex(frag, 64)) {
             return Err("Git source must pin a complete commit hash".to_string());
         }
         if !checksum.is_empty() {

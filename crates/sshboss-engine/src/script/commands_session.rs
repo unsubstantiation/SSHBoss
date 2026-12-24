@@ -426,8 +426,7 @@ impl ScriptInterpreter {
             } else if low.starts_with("-name=") {
                 explicit_mask = Some(a["-name=".len()..].to_string());
             } else if a.starts_with('-') {
-                let h = self.trp("Unknown switch '{switch}'.", &[("switch", a)]);
-                return Err(self.wrong_args("find", &h));
+                return Err(self.unknown_switch("find", a));
             } else {
                 positional.push(a.clone());
             }

@@ -63,8 +63,6 @@ fn should_skip_rel(path: &Path, root: &Path) -> bool {
 }
 
 pub fn walk_all_files(base: &Path, root: &Path) -> Vec<PathBuf> {
-    // The old per-entry skip also refused to descend when the starting
-    // directory itself was below an excluded component.
     if should_skip_rel(base, root) {
         return Vec::new();
     }

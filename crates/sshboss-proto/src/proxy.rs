@@ -71,8 +71,7 @@ fn validate_target_endpoint(host: &str, port: u16) -> Result<&str, ProtoError> {
     Ok(trimmed)
 }
 
-/// Builds a SOCKS5 `CONNECT` request packet (`VER=5, CMD=1, RSV=0, ATYP, DST.ADDR, DST.PORT`),
-/// matching `BuildSocks5ConnectRequest` in `SshTunnel.cpp`.
+/// Builds a SOCKS5 `CONNECT` request packet (`VER=5, CMD=1, RSV=0, ATYP, DST.ADDR, DST.PORT`).
 pub fn build_socks5_connect_request(
     host: &str,
     port: u16,
@@ -119,7 +118,7 @@ pub fn build_socks5_connect_request(
 
 /// Parses a complete SOCKS5 `CONNECT` request buffer (`VER=5, CMD=1`),
 /// returning `(host, port)`. Wildcard (`*`), empty hosts, and port `0` are
-/// rejected, matching `ParseSocks5ConnectRequest` in `SshTunnel.cpp`.
+/// rejected.
 pub fn parse_socks5_connect_request(data: &[u8]) -> Result<(String, u16), ProtoError> {
     if data.len() < 7 {
         return Err(ProtoError::Transport(

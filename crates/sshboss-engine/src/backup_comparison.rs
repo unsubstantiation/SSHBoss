@@ -11,6 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::vault_keys::{
+    MAX_PRIVATE_KEY_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_TLS_BYTES, PUBLIC_KEY_FIELDS,
+    PUBLIC_KEY_SCHEME, SSH_KEY_SCHEME, TLS_FIELDS, TLS_SCHEME, read_material, read_public_sidecar,
+};
+
 pub type Category = BTreeMap<String, Value>;
 pub type Snapshot = BTreeMap<String, Category>;
 
@@ -242,26 +247,22 @@ pub fn encode_resolved_workspaces(snapshot: &SecretSnapshot) -> Result<Option<ze
     Ok(Some(data))
 }
 
+/// The panes a bookmark belongs to; every stored list names all of them.
+pub const BOOKMARK_SIDES: [&str; 3] = ["local", "remote", "both"];
+
 /// Normalize bookmarks by side and name while retaining an explicit order for
 /// each side.
 pub(crate) fn add_bookmarks(snapshot: &mut SecretSnapshot, value: &Value) -> Result<(), String> {
     snapshot.include_category("bookmarks");
     snapshot.include_category("bookmark_order");
-    let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::from([("local", Vec::new()), ("remote", Vec::new()), ("both", Vec::new())]);
     let object = value.as_object().ok_or("Invalid bookmarks")?;
-    if object.keys().any(|key| !matches!(key.as_str(), "local" | "remote" | "both")) { return Err("Unsupported bookmark metadata.".into()); }
-    for side in ["local", "remote", "both"] {
-        match object.get(side) {
-            Some(Value::Array(entries)) => *groups.get_mut(side).unwrap() = entries.clone(),
-            None if side == "both" => {},
-            _ => return Err("Invalid bookmark side.".into()),
-        }
-    }
-    for (side, entries) in groups {
+    if object.keys().any(|key| !BOOKMARK_SIDES.contains(&key.as_str())) { return Err("Unsupported bookmark metadata.".into()); }
+    for side in BOOKMARK_SIDES {
+        let entries = object.get(side).and_then(Value::as_array).ok_or("Invalid bookmark side.")?;
         let mut order = Vec::new();
         for entry in entries {
-            let name = bookmark_name(side, &entry)?.to_string();
-            snapshot.insert_item("bookmarks", &format!("{side}:{name}"), entry)?;
+            let name = bookmark_name(side, entry)?.to_string();
+            snapshot.insert_item("bookmarks", &format!("{side}:{name}"), entry.clone())?;
             order.push(Value::String(name));
         }
         snapshot.insert_item("bookmark_order", side, Value::Array(order))?;
@@ -289,10 +290,10 @@ pub fn encode_resolved_bookmarks(snapshot: &SecretSnapshot) -> Result<Option<zer
         (Some(items), Some(order)) => (items, order),
         _ => return Err("Bookmarks and their order must be resolved together.".into()),
     };
-    if order.len() != 3 { return Err("Invalid bookmark order.".into()); }
+    if order.len() != BOOKMARK_SIDES.len() { return Err("Invalid bookmark order.".into()); }
     let mut result: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for side in ["local", "remote", "both"] {
+    for side in BOOKMARK_SIDES {
         let names = order.get(side).and_then(Value::as_array).ok_or("Invalid bookmark order")?;
         let mut entries = Vec::new();
         for name in names {
@@ -447,7 +448,7 @@ pub(crate) fn add_settings(
         result
     };
     add_json("workspaces", Some(serde_json::json!({"workspaces": {}})), add_workspaces)?;
-    add_json("bookmarks", Some(serde_json::json!({"local": [], "remote": []})), add_bookmarks)?;
+    add_json("bookmarks", Some(serde_json::json!({"local": [], "remote": [], "both": []})), add_bookmarks)?;
     add_json("custom-commands", None, add_custom_commands)?;
     if let Some(bytes) = read("monitor")? { add_monitor(snapshot, parse("monitor", &bytes)?)?; }
     for (domain, add) in [
@@ -531,23 +532,8 @@ pub fn stage_external_session_files(
 ) -> Result<SecretSnapshot, String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
-    use std::io::Read;
     use zeroize::Zeroizing;
 
-    fn read_file(path: &str, limit: usize, optional: bool) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
-        let expanded = sshboss_platform::terminal::expand_tilde(path);
-        let file = match std::fs::File::open(&expanded) {
-            Ok(file) => file,
-            Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("Cannot open selected session material: {error}")),
-        };
-        let metadata = file.metadata().map_err(|error| format!("Cannot inspect selected session material: {error}"))?;
-        if !metadata.is_file() || metadata.len() > limit as u64 { return Err("Selected session material is not a regular file or is too large.".into()); }
-        let mut bytes = Zeroizing::new(Vec::new());
-        file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|error| format!("Cannot read selected session material: {error}"))?;
-        if bytes.len() > limit || (!optional && bytes.is_empty()) { return Err("Selected session material has an invalid size.".into()); }
-        Ok(Some(bytes))
-    }
     fn add(snapshot: &mut SecretSnapshot, category: &str, mut value: Value, key: &sshboss_crypto::SessionMasterKey, budget: &mut usize) -> Result<String, String> {
         let encoded = match serde_json::to_vec(&value) {
             Ok(encoded) => Zeroizing::new(encoded),
@@ -579,25 +565,20 @@ pub fn stage_external_session_files(
         Ok(id.to_owned())
     }
     fn material(snapshot: &mut SecretSnapshot, path: &str, kind: &str, key: &sshboss_crypto::SessionMasterKey, budget: &mut usize) -> Result<String, String> {
-        let prefix = match kind { "ssh_keys" => "vaultkey://", "public_keys" => "vaultpub://", _ => "vaulttls://" };
+        let prefix = match kind { "ssh_keys" => SSH_KEY_SCHEME, "public_keys" => PUBLIC_KEY_SCHEME, _ => TLS_SCHEME };
         if path.is_empty() || path.starts_with(prefix) { return Ok(path.to_owned()); }
         let value = match kind {
             "ssh_keys" => {
-                let private = read_file(path, 1024 * 1024, false)?.ok_or("Missing SSH key")?;
-                let public_path = format!("{path}.pub");
-                let public = read_file(&public_path, 32 * 1024, true)?;
-                let public = match public.as_ref() {
-                    Some(bytes) => std::str::from_utf8(bytes).map_err(|_| "SSH public key is not UTF-8")?,
-                    None => "",
-                };
+                let private = read_material(path, "private SSH key", MAX_PRIVATE_KEY_BYTES)?;
+                let public = read_public_sidecar(path)?;
                 serde_json::json!({"private_b64": BASE64.encode(&*private), "label":"", "public_key":public})
             }
             "public_keys" => {
-                let public = read_file(path, 32 * 1024, false)?.ok_or("Missing SSH public key")?;
+                let public = read_material(path, "SSH public key", MAX_PUBLIC_KEY_BYTES)?;
                 Value::String(std::str::from_utf8(&public).map_err(|_| "SSH public key is not UTF-8")?.to_owned())
             }
             _ => {
-                let data = read_file(path, 384 * 1024, false)?.ok_or("Missing TLS material")?;
+                let data = read_material(path, "TLS material", MAX_TLS_BYTES)?;
                 Value::String(BASE64.encode(&*data))
             }
         };
@@ -616,7 +597,7 @@ pub fn stage_external_session_files(
         if field.is_null() { return Ok(None); }
         let path = field.as_str().ok_or("Invalid selected SSH key reference")?;
         let path_obj = std::path::Path::new(path);
-        let public_only_path = !path.starts_with("vaultkey://")
+        let public_only_path = !path.starts_with(SSH_KEY_SCHEME)
             && path_obj.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pub"));
         if !public_only_path {
             rewrite(snapshot, field, "ssh_keys", key, budget)?;
@@ -625,9 +606,9 @@ pub fn stage_external_session_files(
         let public = material(snapshot, path, "public_keys", key, budget)?;
         let private_path = path_obj.with_extension("");
         let private_path = private_path.to_str().ok_or("SSH key path is not valid text")?;
-        let private = read_file(private_path, 1024 * 1024, true)?;
-        let replacement = if let Some(bytes) = private {
-            if bytes.is_empty() { return Err("Selected SSH private key is empty.".into()); }
+        let has_private = std::path::Path::new(&sshboss_platform::terminal::expand_tilde(private_path)).try_exists()
+            .map_err(|error| format!("Cannot read private SSH key '{private_path}': {error}"))?;
+        let replacement = if has_private {
             Some(material(snapshot, private_path, "ssh_keys", key, budget)?)
         } else { None };
         scrub_json(field);
@@ -649,14 +630,14 @@ pub fn stage_external_session_files(
             Some(field) => rewrite_ssh(&mut staged, field, key, &mut budget)?, None => None,
         };
         let extra = site.get_mut("extra_fields").and_then(Value::as_object_mut).ok_or("Invalid selected session settings")?;
-        for field in ["sshboss_public_key_file", "sshboss_tunnel_public_key_file"] {
+        for field in PUBLIC_KEY_FIELDS {
             if let Some(value) = extra.get_mut(field) { rewrite(&mut staged, value, "public_keys", key, &mut budget)?; }
         }
-        for (field, new_public) in [("sshboss_public_key_file", main_public), ("sshboss_tunnel_public_key_file", tunnel_public)] {
+        for (field, new_public) in PUBLIC_KEY_FIELDS.into_iter().zip([main_public, tunnel_public]) {
             if let Some(new_public) = new_public {
                 if let Some(old) = extra.get(field).and_then(Value::as_str).filter(|old| !old.is_empty() && *old != new_public) {
                     let public_text = |reference: &str| -> Option<&str> {
-                        let id = reference.strip_prefix("vaultpub://")?.to_ascii_lowercase();
+                        let id = reference.strip_prefix(PUBLIC_KEY_SCHEME)?.to_ascii_lowercase();
                         staged.categories().get("public_keys").and_then(|items| items.get(&id)).and_then(Value::as_str)
                             .or_else(|| staged.categories().get("ssh_keys").and_then(|items| items.get(&id))
                                 .and_then(|item| item.get("public_key")).and_then(Value::as_str))
@@ -669,7 +650,7 @@ pub fn stage_external_session_files(
             }
         }
         let has_ca_directory = extra.get("ca_certificate_dir").and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty());
-        for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
+        for field in TLS_FIELDS {
             if field == "ca_certificate_file" && has_ca_directory { continue; }
             if let Some(value) = extra.get_mut(field) { rewrite(&mut staged, value, "tls_material", key, &mut budget)?; }
         }
@@ -688,25 +669,25 @@ pub fn stage_external_session_files(
             files.sort();
             let mut bundle = Zeroizing::new(Vec::new());
             if let Some(ca) = extra.get("ca_certificate_file").and_then(Value::as_str).filter(|v| !v.is_empty()) {
-                let decoded = if let Some(id) = ca.strip_prefix("vaulttls://") {
+                let decoded = if let Some(id) = ca.strip_prefix(TLS_SCHEME) {
                     let encoded = staged.categories().get("tls_material").and_then(|items| items.get(&id.to_ascii_lowercase()))
                         .and_then(Value::as_str).ok_or("Selected session references missing CA material")?;
-                    if encoded.len() > (384 * 1024 + 2) / 3 * 4 { return Err("Selected CA bundle is too large.".into()); }
+                    if encoded.len() > (MAX_TLS_BYTES + 2) / 3 * 4 { return Err("Selected CA bundle is too large.".into()); }
                     Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid selected CA material")?)
                 } else {
-                    read_file(ca, 384 * 1024, false)?.ok_or("Missing selected CA material")?
+                    read_material(ca, "CA certificate file", MAX_TLS_BYTES)?
                 };
-                if decoded.len() > 384 * 1024 { return Err("Selected CA bundle is too large.".into()); }
+                if decoded.len() > MAX_TLS_BYTES { return Err("Selected CA bundle is too large.".into()); }
                 bundle.extend_from_slice(&decoded);
             }
             let mut certificates = 0usize;
             for file in files {
                 let path = file.to_str().ok_or("Selected CA path is not valid text")?;
-                let bytes = read_file(path, 384 * 1024, false)?.ok_or("Missing selected CA file")?;
+                let bytes = read_material(path, "CA certificate file", MAX_TLS_BYTES)?;
                 if !bytes.windows(11).any(|window| window == b"-----BEGIN ") { continue; }
                 certificates += 1;
                 let separator = usize::from(!bundle.is_empty() && !bundle.ends_with(b"\n"));
-                if bundle.len().saturating_add(separator).saturating_add(bytes.len()) > 384 * 1024 {
+                if bundle.len().saturating_add(separator).saturating_add(bytes.len()) > MAX_TLS_BYTES {
                     return Err("Selected CA bundle exceeds size limit.".into());
                 }
                 if separator != 0 { bundle.push(b'\n'); }
@@ -714,7 +695,7 @@ pub fn stage_external_session_files(
             }
             if certificates == 0 { return Err("Selected CA directory contains no supported PEM certificates.".into()); }
             let id = add(&mut staged, "tls_material", Value::String(BASE64.encode(&*bundle)), key, &mut budget)?;
-            if let Some(mut old) = extra.insert("ca_certificate_file".into(), Value::String(format!("vaulttls://{id}"))) { scrub_json(&mut old); }
+            if let Some(mut old) = extra.insert("ca_certificate_file".into(), Value::String(format!("{TLS_SCHEME}{id}"))) { scrub_json(&mut old); }
             if let Some(mut old) = extra.remove("ca_certificate_dir") { scrub_json(&mut old); }
         }
         if let Some(raw) = extra.get_mut("pinned_public_key") {
@@ -728,7 +709,7 @@ pub fn stage_external_session_files(
                         || token.starts_with("sha256:") || token.starts_with("SHA256:") {
                         return Err("Invalid selected public-key pin.".into());
                     }
-                    let bytes = read_file(token, 384 * 1024, false)?.ok_or("Missing public-key pin file")?;
+                    let bytes = read_material(token, "public-key pin file", MAX_TLS_BYTES)?;
                     let digests = sshboss_proto::tls::pinned_public_key_bytes(&bytes)
                         .map_err(|_| "Invalid selected public-key pin file")?;
                     if digests.is_empty() { return Err("Selected public-key pin file has no supported key.".into()); }
@@ -804,18 +785,18 @@ pub fn select_sessions_for_backup(
                 }
                 Ok(())
             };
-            record(site.get("private_key").and_then(Value::as_str), "vaultkey://", &mut ssh)?;
+            record(site.get("private_key").and_then(Value::as_str), SSH_KEY_SCHEME, &mut ssh)?;
             let tunnel = site.get("tunnel").and_then(Value::as_object).ok_or("Invalid session tunnel")?;
-            record(tunnel.get("keyfile").and_then(Value::as_str), "vaultkey://", &mut ssh)?;
+            record(tunnel.get("keyfile").and_then(Value::as_str), SSH_KEY_SCHEME, &mut ssh)?;
             let extra = site.get("extra_fields").and_then(Value::as_object).ok_or("Invalid session settings")?;
-            for field in ["sshboss_public_key_file", "sshboss_tunnel_public_key_file"] {
-                record(extra.get(field).and_then(Value::as_str), "vaultpub://", &mut public)?;
+            for field in PUBLIC_KEY_FIELDS {
+                record(extra.get(field).and_then(Value::as_str), PUBLIC_KEY_SCHEME, &mut public)?;
             }
-            for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
-                record(extra.get(field).and_then(Value::as_str), "vaulttls://", &mut tls)?;
+            for field in TLS_FIELDS {
+                record(extra.get(field).and_then(Value::as_str), TLS_SCHEME, &mut tls)?;
             }
             if let Some(raw) = extra.get("tunnel_prior_hops").and_then(Value::as_str) {
-                for path in crate::jump_keys::jump_keyfiles(raw)? { record(Some(&path), "vaultkey://", &mut ssh)?; }
+                for path in crate::jump_keys::jump_keyfiles(raw)? { record(Some(&path), SSH_KEY_SCHEME, &mut ssh)?; }
                 if !raw.trim().is_empty() {
                     let hops: Value = serde_json::from_str(raw).map_err(|_| "Invalid session jump list")?;
                     for hop in hops.as_array().ok_or("Invalid session jump list")? {
@@ -1056,7 +1037,7 @@ pub fn compare<'a>(current: &'a Snapshot, incoming: &'a Snapshot) -> Comparison<
         }).collect();
         let sides: &[&str] = match name.as_str() {
             "transfer_preset_order" | "custom_command_order" => &["order"],
-            "bookmark_order" => &["local", "remote", "both"],
+            "bookmark_order" => &BOOKMARK_SIDES,
             _ => &[],
         };
         let orders = sides.iter().map(|side| OrderPreview {
@@ -1154,11 +1135,11 @@ pub fn validate_resolved_material_references(snapshot: &Snapshot) -> Result<(), 
             let encoded = object.get("private_b64").and_then(Value::as_str).ok_or("Invalid resolved SSH key")?;
             let label = object.get("label").and_then(Value::as_str).ok_or("Invalid resolved SSH key label")?;
             let public = object.get("public_key").and_then(Value::as_str).ok_or("Invalid resolved SSH public key")?;
-            if encoded.len() > (1024 * 1024 + 2) / 3 * 4 || label.len() > 512 || public.len() > 32 * 1024 {
+            if encoded.len() > (MAX_PRIVATE_KEY_BYTES + 2) / 3 * 4 || label.len() > 512 || public.len() > MAX_PUBLIC_KEY_BYTES {
                 return Err("Resolved SSH key or metadata is too large.".into());
             }
             let private = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid resolved SSH key encoding")?);
-            if private.is_empty() || private.len() > 1024 * 1024 { return Err("Invalid resolved SSH key size.".into()); }
+            if private.is_empty() || private.len() > MAX_PRIVATE_KEY_BYTES { return Err("Invalid resolved SSH key size.".into()); }
         }
     }
     if let Some(public) = public {
@@ -1167,16 +1148,16 @@ pub fn validate_resolved_material_references(snapshot: &Snapshot) -> Result<(), 
                 return Err("Invalid or conflicting resolved public key identity.".into());
             }
             let text = value.as_str().ok_or("Invalid resolved public key")?;
-            if text.is_empty() || text.len() > 32 * 1024 { return Err("Invalid resolved public key size.".into()); }
+            if text.is_empty() || text.len() > MAX_PUBLIC_KEY_BYTES { return Err("Invalid resolved public key size.".into()); }
         }
     }
     if let Some(tls) = tls {
         for (id, value) in tls {
             if !valid_id(id) { return Err("Invalid resolved TLS material identity.".into()); }
             let encoded = value.as_str().ok_or("Invalid resolved TLS material")?;
-            if encoded.len() > (384 * 1024 + 2) / 3 * 4 { return Err("Resolved TLS material is too large.".into()); }
+            if encoded.len() > (MAX_TLS_BYTES + 2) / 3 * 4 { return Err("Resolved TLS material is too large.".into()); }
             let decoded = Zeroizing::new(BASE64.decode(encoded).map_err(|_| "Invalid resolved TLS encoding")?);
-            if decoded.is_empty() || decoded.len() > 384 * 1024 { return Err("Invalid resolved TLS material size.".into()); }
+            if decoded.is_empty() || decoded.len() > MAX_TLS_BYTES { return Err("Invalid resolved TLS material size.".into()); }
         }
     }
     let check_reference = |value: &str, prefix: &str, category: Option<&Category>, include_private_public: bool| -> Result<(), String> {
@@ -1217,22 +1198,22 @@ pub fn validate_resolved_material_references(snapshot: &Snapshot) -> Result<(), 
             for field in ["password_raw", "password_error", "key_passphrase_raw", "key_passphrase_error", "proxy_password_raw", "proxy_error", "tunnel_password_raw", "tunnel_passphrase_raw", "tunnel_error", "setting_error"] {
                 if site.get(field).is_some_and(|value| !value.is_null()) { return Err("Resolved session contains unreadable secret or setting data.".into()); }
             }
-            if let Some(value) = site.get("private_key") { if let Some(path) = optional_text(value)? { check_reference(path, "vaultkey://", keys, false)?; } }
+            if let Some(value) = site.get("private_key") { if let Some(path) = optional_text(value)? { check_reference(path, SSH_KEY_SCHEME, keys, false)?; } }
             let tunnel = site.get("tunnel").and_then(Value::as_object).ok_or("Invalid resolved session tunnel")?;
-            if let Some(value) = tunnel.get("keyfile") { if let Some(path) = optional_text(value)? { check_reference(path, "vaultkey://", keys, false)?; } }
+            if let Some(value) = tunnel.get("keyfile") { if let Some(path) = optional_text(value)? { check_reference(path, SSH_KEY_SCHEME, keys, false)?; } }
             let extra = site.get("extra_fields").and_then(Value::as_object).ok_or("Invalid resolved session settings")?;
-            for field in ["sshboss_public_key_file", "sshboss_tunnel_public_key_file"] {
-                if let Some(value) = extra.get(field) { let path = value.as_str().ok_or("Invalid public key reference")?; check_reference(path, "vaultpub://", public, true)?; }
+            for field in PUBLIC_KEY_FIELDS {
+                if let Some(value) = extra.get(field) { let path = value.as_str().ok_or("Invalid public key reference")?; check_reference(path, PUBLIC_KEY_SCHEME, public, true)?; }
             }
-            for field in ["ca_certificate_file", "tls_certificate_file", "certificate", "tls_certificate_key_file"] {
-                if let Some(value) = extra.get(field) { let path = value.as_str().ok_or("Invalid TLS material reference")?; check_reference(path, "vaulttls://", tls, false)?; }
+            for field in TLS_FIELDS {
+                if let Some(value) = extra.get(field) { let path = value.as_str().ok_or("Invalid TLS material reference")?; check_reference(path, TLS_SCHEME, tls, false)?; }
             }
             if extra.get("ca_certificate_dir").is_some_and(|value| value.as_str().is_none_or(|value| !value.is_empty())) {
                 return Err("Resolved session contains a device-local certificate directory.".into());
             }
             if let Some(value) = extra.get("tunnel_prior_hops") {
                 let raw = value.as_str().ok_or("Invalid resolved jump list")?;
-                for path in crate::jump_keys::jump_keyfiles(raw)? { check_reference(&path, "vaultkey://", keys, false)?; }
+                for path in crate::jump_keys::jump_keyfiles(raw)? { check_reference(&path, SSH_KEY_SCHEME, keys, false)?; }
             }
         }
     }
@@ -1258,14 +1239,14 @@ pub fn validate_resolved_with_current(snapshot: &SecretSnapshot, current: &Secre
     }
     for (identity, site) in sessions {
         if current_sessions.and_then(|items| items.get(identity)) != Some(&*site) { continue; }
-        if let Some(value) = site.get_mut("private_key") { clear_external(value, "vaultkey://"); }
+        if let Some(value) = site.get_mut("private_key") { clear_external(value, SSH_KEY_SCHEME); }
         if let Some(tunnel) = site.get_mut("tunnel").and_then(Value::as_object_mut) {
-            if let Some(value) = tunnel.get_mut("keyfile") { clear_external(value, "vaultkey://"); }
+            if let Some(value) = tunnel.get_mut("keyfile") { clear_external(value, SSH_KEY_SCHEME); }
         }
         let Some(extra) = site.get_mut("extra_fields").and_then(Value::as_object_mut) else { continue; };
-        for (field, prefix) in [("sshboss_public_key_file", "vaultpub://"), ("sshboss_tunnel_public_key_file", "vaultpub://"),
-            ("ca_certificate_file", "vaulttls://"), ("tls_certificate_file", "vaulttls://"),
-            ("certificate", "vaulttls://"), ("tls_certificate_key_file", "vaulttls://")] {
+        for (field, prefix) in PUBLIC_KEY_FIELDS.map(|field| (field, PUBLIC_KEY_SCHEME)).into_iter()
+            .chain(TLS_FIELDS.map(|field| (field, TLS_SCHEME)))
+        {
             if extra.get(field).and_then(Value::as_str).is_some_and(|value| !value.is_empty() && !value.starts_with(prefix)) {
                 if let Some(mut old) = extra.remove(field) { scrub_json(&mut old); }
             }
@@ -1284,7 +1265,7 @@ pub fn validate_resolved_with_current(snapshot: &SecretSnapshot, current: &Secre
                 let hops = parsed.as_array_mut().ok_or("Invalid resolved jump list")?;
                 for hop in hops {
                     let object = hop.as_object_mut().ok_or("Invalid resolved jump list")?;
-                    if object.get("keyfile").and_then(Value::as_str).is_some_and(|path| !path.starts_with("vaultkey://")) {
+                    if object.get("keyfile").and_then(Value::as_str).is_some_and(|path| !path.starts_with(SSH_KEY_SCHEME)) {
                         if let Some(mut old) = object.remove("keyfile") { scrub_json(&mut old); }
                     }
                 }
@@ -1782,10 +1763,10 @@ mod tests {
     #[test]
     fn bookmarks_merge_with_an_explicit_order() {
         let mut current = SecretSnapshot::from_categories(BTreeMap::new());
-        add_bookmarks(&mut current, &json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}]})).unwrap();
+        add_bookmarks(&mut current, &json!({"local":[{"name":"A","path":"/local","session_name":"site"}],"remote":[{"name":"A","path":"/remote","session_name":"site"}],"both":[]})).unwrap();
         assert!(add_bookmarks(&mut SecretSnapshot::from_categories(BTreeMap::new()), &json!([])).is_err());
         let mut incoming = SecretSnapshot::from_categories(BTreeMap::new());
-        add_bookmarks(&mut incoming, &json!({"local":[{"name":"B","path":"/two"}],"remote":[]})).unwrap();
+        add_bookmarks(&mut incoming, &json!({"local":[{"name":"B","path":"/two"}],"remote":[],"both":[]})).unwrap();
         let preview = compare(current.categories(), incoming.categories());
         let choices = BTreeMap::from([
             ("bookmarks".into(), CategoryChoice::Merge { conflicts: BTreeMap::new() }),

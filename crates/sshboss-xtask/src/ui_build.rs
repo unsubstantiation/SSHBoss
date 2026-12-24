@@ -1,15 +1,12 @@
 //! Shared WebView frontend bundle orchestration and font/HTML policy (`ui-build`, `check-font-policy`).
 //!
-//! Replaces the retired `ui/scripts/build.mjs` Node script so deterministic
 //! AKST (`UTC-9`) `SOURCE_DATE_EPOCH` stamping, OpenType `InterVariable.ttf`
 //! verification, `theme.css` font-family enforcement, and single-file HTML
-//! assembly all live in `sshboss-xtask` Rust, invoking `esbuild` solely as a
-//! TypeScript bundler CLI.
+//! assembly happen here; `esbuild` is used solely as a TypeScript bundler CLI.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 
@@ -47,10 +44,7 @@ pub fn build_stamp_from_epoch(seconds: i64) -> Result<String, String> {
 
 pub fn resolve_build_stamp(configured: Option<&str>) -> Result<String, String> {
     let seconds = match configured {
-        None => SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("system clock predates UNIX_EPOCH: {e}"))?
-            .as_secs() as i64,
+        None => sshboss_types::date::unix_now() as i64,
         Some(raw) => {
             let trimmed = raw.trim();
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
@@ -166,7 +160,7 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
     let src_font_path = root.join("ui/web/InterVariable.ttf");
     let src_font = std::fs::read(&src_font_path)
         .map_err(|e| format!("failed to read {}: {e}", src_font_path.display()))?;
-    let digest = crate::sha256_hex(&src_font);
+    let digest = sshboss_crypto::digests::sha256_hex(&src_font);
     if digest != INTER_4_1_SHA256 {
         return Err(format!(
             "InterVariable.ttf SHA-256 mismatch: expected {INTER_4_1_SHA256}, got {digest}"

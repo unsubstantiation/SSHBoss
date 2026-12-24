@@ -106,7 +106,7 @@ fn container_bookmarks_are_encrypted_and_locked() {
 
 #[test]
 fn container_sync_baselines_survive_restart_and_lock() {
-    use sshboss_engine::sync_planner::{SyncState, SyncStateEntry};
+    use sshboss_engine::sync_planner::SyncState;
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -114,7 +114,7 @@ fn container_sync_baselines_survive_restart_and_lock() {
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let (first, other) = ("account and paths", "second account");
     let mut state = SyncState::default();
-    state.update("sensitive filename".into(), SyncStateEntry { local_time: 1, remote_time: 2, size: 3 });
+    state.update("sensitive filename", 1, 2, 3);
     state.save(config.path(), first, service.secret_vault.as_ref()).unwrap();
     state.save(config.path(), other, service.secret_vault.as_ref()).unwrap();
     let bytes = std::fs::read(app.path().join("sshboss.dat")).unwrap();
@@ -127,7 +127,7 @@ fn container_sync_baselines_survive_restart_and_lock() {
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().size, 3);
     assert_eq!(SyncState::load(config.path(), other, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().remote_time, 2);
-    service.secret_vault.write_protected(config.path(), &format!("sync:{}", SyncState::hash_key(first)), b"corrupt record").unwrap();
+    service.secret_vault.write_protected(config.path(), &SyncState::domain(first), b"corrupt record").unwrap();
     assert!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).is_err());
 }
 
@@ -204,7 +204,7 @@ fn container_s3_cleanup_record_is_listed_and_private() {
 
 #[test]
 fn container_cleanup_is_atomic_and_survives_restart() {
-    use sshboss_engine::sync_planner::{SyncState, SyncStateEntry};
+    use sshboss_engine::sync_planner::SyncState;
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -220,7 +220,7 @@ fn container_cleanup_is_atomic_and_survives_restart() {
     assert_eq!(service.dispatch(req("POST", "/api/preferences", json!({"preferences":prefs}))).status, 200);
     assert_eq!(service.dispatch(req("POST", "/api/bookmarks/save", json!({"side":"local", "name":"keep", "path":"/some/path"}))).status, 200);
     let mut baseline = SyncState::default();
-    baseline.update("file".into(), SyncStateEntry { local_time: 1, remote_time: 2, size: 3 });
+    baseline.update("file", 1, 2, 3);
     baseline.save(config.path(), "cleanup fixture", service.secret_vault.as_ref()).unwrap();
     let catalog = service.dispatch(req("GET", "/api/cleanup", json!({})));
     assert_eq!(catalog.status, 200, "{}", catalog.payload);
@@ -280,7 +280,7 @@ fn container_password_change_survives_restart() {
 
 #[test]
 fn container_full_backup_restores_settings_and_preserves_device_recovery() {
-    use sshboss_engine::sync_planner::{SyncState, SyncStateEntry};
+    use sshboss_engine::sync_planner::SyncState;
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
@@ -299,7 +299,7 @@ fn container_full_backup_restores_settings_and_preserves_device_recovery() {
     sshboss_engine::custom_commands::save(config.path(), source.secret_vault.as_ref(), &commands).unwrap();
     monitor::save_settings(config.path(), source.secret_vault.as_ref(), sshboss_types::MonitorSettingsDocument::default()).unwrap();
     let mut baseline = SyncState::default();
-    baseline.update("fixture".into(), SyncStateEntry { local_time: 1, remote_time: 2, size: 3 });
+    baseline.update("fixture", 1, 2, 3);
     baseline.save(config.path(), "source baseline", source.secret_vault.as_ref()).unwrap();
     let source_cleanup_domain = format!("s3-cleanup:{}", "b".repeat(32));
     source.secret_vault.write_protected(config.path(), &source_cleanup_domain, b"source device record").unwrap();
@@ -975,7 +975,7 @@ fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake
     let added = src.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"my spare key", "private_key":key})));
     assert_eq!(added.status, 200, "{}", added.payload);
     let reference = added.payload["reference"].as_str().unwrap();
-    let id = reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX).unwrap();
+    let id = reference.strip_prefix(SSH_KEY_SCHEME).unwrap();
     let pubkey = "ssh-ed25519 AAAATEST standalone@example";
     // The same key again only completes the record it already has.
     let completed = src.secret_vault.import_ssh_key(source.path(), id, key.as_bytes(), "", pubkey).unwrap();
@@ -996,7 +996,7 @@ fn key_session_backup_includes_unreferenced_vault_keys_and_restores_without_fake
     let listed = dst.dispatch(request("GET", "/api/vault/keys", json!({})));
     assert_eq!(listed.payload["keys"].as_array().unwrap().len(), 1);
     assert_eq!(listed.payload["keys"][0]["label"], "my spare key");
-    let restored_id = listed.payload["keys"][0]["reference"].as_str().unwrap().strip_prefix(LOCAL_VAULT_KEY_PREFIX).unwrap();
+    let restored_id = listed.payload["keys"][0]["reference"].as_str().unwrap().strip_prefix(SSH_KEY_SCHEME).unwrap();
     let material = |kind| dst.secret_vault.read_material(dest.path(), kind, restored_id).unwrap().unwrap();
     assert_eq!(material(sshboss_platform::VaultMaterialKind::SshPrivate).as_slice(), key.as_bytes());
     assert_eq!(material(sshboss_platform::VaultMaterialKind::SshPublic).as_slice(), pubkey.as_bytes());
@@ -1070,7 +1070,7 @@ fn a_stored_session_can_be_pointed_at_a_vault_key_without_losing_its_secrets() {
     // A reference the vault has never held is refused instead of stored: a
     // site naming a missing key would fail at its next connection, far from
     // the click that broke it.
-    let never_stored = format!("{}0123456789abcdef0123456789abcdef", LOCAL_VAULT_KEY_PREFIX);
+    let never_stored = format!("{}0123456789abcdef0123456789abcdef", SSH_KEY_SCHEME);
     let unknown = svc.dispatch(request("POST", "/api/vault/keys/use",
         json!({"site":"install target", "reference": never_stored})));
     assert_eq!(unknown.status, 404, "{}", unknown.payload);
@@ -1218,8 +1218,7 @@ fn vault_protects_workspaces_and_hostkeys_and_wipes_logs_on_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let direct = svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/workspaces".into(), body: json!({"workspaces": {"private-workspace": {"tabs": [], "active": 0}}}) });
-    assert_eq!(direct.status, 200, "{}", direct.payload);
+    svc.write_workspace_store(&json!({"workspaces": {"private-workspace": {"tabs": [], "active": 0}}})).unwrap();
     let mut cache = HostKeyCache::new();
     cache.upsert("private-host", 22, "ssh-ed25519", "SHA256:fingerprint").unwrap();
     cache.save(tmp.path(), svc.secret_vault.as_ref()).unwrap();
@@ -1332,7 +1331,7 @@ fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key()
     assert_eq!(imported.status, 200, "{}", imported.payload);
     let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
     let reference = store.find("prod").unwrap().private_key.as_deref().unwrap();
-    assert!(reference.starts_with(LOCAL_VAULT_KEY_PREFIX));
+    assert!(reference.starts_with(SSH_KEY_SCHEME));
     assert_eq!(std::fs::read_to_string(key).unwrap(), "private fixture");
 }
 
@@ -1576,7 +1575,7 @@ fn vault_key_deletion_requires_unlock_and_confirmation_and_keeps_saved_sites() {
     let imported = service.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"old.ppk", "private_key":"test-only key"})));
     assert_eq!(imported.status, 200);
     let reference = imported.payload["reference"].as_str().unwrap().to_string();
-    let id = reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX).unwrap();
+    let id = reference.strip_prefix(SSH_KEY_SCHEME).unwrap();
     let held = || service.secret_vault.read_material(tmp.path(), sshboss_platform::VaultMaterialKind::SshPrivate, id).unwrap().is_some();
     let saved = service.dispatch(request("POST", "/api/sessions/save", json!({"name":"uses-key", "session": {
         "protocol":"sftp", "host":"example.test", "username":"user", "keyfile":reference
@@ -1916,7 +1915,7 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     .unwrap();
     let preview = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/sessions/import?source=openssh&path={}", tabs::percent_encode_userinfo(&ssh_cfg_path.to_string_lossy())),
+        path: format!("/api/sessions/import?source=openssh&path={}", sshboss_crypto::encoding::rfc3986_encode(&ssh_cfg_path.to_string_lossy(), false)),
         body: json!({}),
     });
     assert_eq!(preview.status, 200, "{}", preview.payload);
@@ -1982,7 +1981,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     //    and `rename` (with `overwrite: true`) act in the listed folder.
     let list_no_tab = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/list?path={}&tab=", tabs::percent_encode_userinfo(&left_sub.to_string_lossy())),
+        path: format!("/api/local/list?path={}&tab=", sshboss_crypto::encoding::rfc3986_encode(&left_sub.to_string_lossy(), false)),
         body: json!({}),
     });
     assert_eq!(list_no_tab.status, 200, "{}", list_no_tab.payload);
@@ -2026,19 +2025,19 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
 
     assert_eq!(svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/list?path={}&tab={tab_id}", tabs::percent_encode_userinfo(&left_sub.to_string_lossy())),
+        path: format!("/api/local/list?path={}&tab={tab_id}", sshboss_crypto::encoding::rfc3986_encode(&left_sub.to_string_lossy(), false)),
         body: json!({}),
     }).status, 200);
     assert_eq!(svc.dispatch_async(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/remote/list?path={}&tab={tab_id}", tabs::percent_encode_userinfo(&right_sub.to_string_lossy())),
+        path: format!("/api/remote/list?path={}&tab={tab_id}", sshboss_crypto::encoding::rfc3986_encode(&right_sub.to_string_lossy(), false)),
         body: json!({}),
     }).await.status, 200);
 
     let left_joined = format!("{}/dst.txt", left_sub.to_string_lossy());
     let left_edit = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&left_joined)),
+        path: format!("/api/local/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&left_joined, false)),
         body: json!({}),
     });
     assert_eq!(left_edit.status, 200, "{}", left_edit.payload);
@@ -2067,7 +2066,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     let right_joined = format!("{}/right.txt", right_sub.to_string_lossy());
     let right_edit = svc.dispatch_async(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/remote/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&right_joined)),
+        path: format!("/api/remote/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&right_joined, false)),
         body: json!({}),
     }).await;
     assert_eq!(right_edit.status, 200, "{}", right_edit.payload);
@@ -2084,7 +2083,7 @@ async fn local_and_dual_local_navigation_editor_conflict_rename_overwrite_and_ba
     // Outside-directory path must still be rejected.
     let outside = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
-        path: format!("/api/local/edit?tab={tab_id}&path={}", tabs::percent_encode_userinfo(&right_joined)),
+        path: format!("/api/local/edit?tab={tab_id}&path={}", sshboss_crypto::encoding::rfc3986_encode(&right_joined, false)),
         body: json!({}),
     });
     assert_eq!(outside.status, 400);
@@ -2906,7 +2905,7 @@ fn review_baselines_of_equal_vaults_are_equal() {
     let mut hostkeys = sshboss_engine::hostkeys::HostKeyCache::new();
     hostkeys.upsert("example.test", 22, "ssh-ed25519", "SHA256:example").unwrap();
     let workspaces = json!({"workspaces":{"Dev":{"tabs":[{"name":"prod","kind":"remote","site":"prod","local_dir":"/local","remote_dir":"/remote"}],"active":0,"updated":0}}});
-    let bookmarks = json!({"local":[{"name":"Project","session_name":"prod","path":"/local"}],"remote":[{"name":"Project","session_name":"prod","path":"/remote"}]});
+    let bookmarks = json!({"local":[{"name":"Project","session_name":"prod","path":"/local"}],"remote":[{"name":"Project","session_name":"prod","path":"/remote"}],"both":[]});
     let commands = json!({"version":1,"commands":[{"name":"Inspect","command":"echo ok"}]});
     let monitor = serde_json::to_value(sshboss_types::MonitorSettingsDocument::default()).unwrap();
     for service in [&first, &second] {

@@ -14,7 +14,9 @@ use sshboss_platform::harness_os::{file_unix_mode, send_unix_signal};
 use sshboss_platform::terminal::set_local_permissions;
 
 use crate::native_listeners;
-use crate::smoke_support::{create_temp_dir, run_checked_captured, tail_lines, TempDirGuard};
+use crate::smoke_support::{
+    create_temp_dir, run_checked_captured, tail_lines, vault_lock_held, TempDirGuard,
+};
 
 fn terminate_child(child: &mut Option<Child>) {
     let Some(mut proc) = child.take() else {
@@ -34,13 +36,8 @@ fn terminate_child(child: &mut Option<Child>) {
     let _ = proc.wait();
 }
 
-fn is_lock_held(lock_path: &Path) -> Result<bool, String> {
-    sshboss_platform::config_lock_held(lock_path)
-        .map_err(|e| format!("{}: {e}", lock_path.display()))
-}
-
 fn assert_vault_lock(lock_path: &Path, expected_held: bool) -> Result<(), String> {
-    let held = is_lock_held(lock_path)?;
+    let held = vault_lock_held(lock_path)?;
     if held != expected_held {
         return Err(format!(
             "unexpected vault lock state on {}: expected held={expected_held}, got held={held}",

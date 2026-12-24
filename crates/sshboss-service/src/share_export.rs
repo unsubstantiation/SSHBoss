@@ -14,9 +14,6 @@ use std::{
 };
 use tokio::io::AsyncWrite;
 
-pub const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
-pub const MAX_EXPORT_FILES: usize = 32;
-
 #[derive(Debug, Clone, Default)]
 pub struct ShareExportStatus {
     pub active: bool,

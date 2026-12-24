@@ -5,10 +5,10 @@
 //! a 16-byte salt and a 12-byte nonce. The complete header is authenticated.
 //! The build name is informational: readers do not compare it with their own.
 
-use rand::TryRng;
 use sshboss_crypto::kdf_aead::{
     aes256gcm_open, aes256gcm_seal, argon2id_key_32,
 };
+use sshboss_crypto::random::fill_secure;
 use zeroize::Zeroizing;
 
 pub const BUILD_NAME_LEN: usize = 19;
@@ -46,8 +46,8 @@ fn seal_with_build_name(plaintext: &[u8], password: &str, max_plaintext: usize, 
     if !valid_build_name(build_name.as_bytes()) { return Err("Invalid exporting build name".into()); }
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rngs::SysRng.try_fill_bytes(&mut salt).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
-    rand::rngs::SysRng.try_fill_bytes(&mut nonce).map_err(|e| format!("Secure randomness unavailable: {e}"))?;
+    fill_secure(&mut salt).map_err(|e| e.to_string())?;
+    fill_secure(&mut nonce).map_err(|e| e.to_string())?;
     let key = key(password, &salt)?;
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(build_name.as_bytes());
@@ -60,10 +60,10 @@ fn seal_with_build_name(plaintext: &[u8], password: &str, max_plaintext: usize, 
 }
 
 /// Decrypt and authenticate a backup. The build name is validated for syntax,
-/// not equality with this build; compatible backups work across app versions.
+/// not equality with this build.
 pub fn open(bytes: &[u8], password: &str, max_plaintext: usize) -> Result<Zeroizing<Vec<u8>>, String> {
     let max_total = max_plaintext.checked_add(HEADER_LEN + TAG_LEN).ok_or("Invalid backup size limit")?;
-    if bytes.len() < HEADER_LEN + TAG_LEN || bytes.len() > max_total || !valid_build_name(&bytes[..BUILD_NAME_LEN]) {
+    if bytes.len() > max_total || !has_header(bytes) {
         return Err("Not a valid encrypted SSHBoss backup.".into());
     }
     let salt = &bytes[BUILD_NAME_LEN..BUILD_NAME_LEN + SALT_LEN];

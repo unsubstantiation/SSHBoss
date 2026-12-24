@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
+use sshboss_crypto::digests::{hex_encode, DigestAlgorithm, StreamingHasher};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use russh::client;
 use russh::ChannelStream;
@@ -655,22 +655,32 @@ impl SftpClientSession {
         self.ssh.observed_fingerprint()
     }
 
-    async fn realpath_on(t: &mut SftpTransport, path: &str) -> Result<String, ProtoError> {
+    /// Sends a request whose reply names one path: `SSH_FXP_REALPATH` or
+    /// `SSH_FXP_READLINK`.
+    async fn path_reply(
+        t: &mut SftpTransport,
+        (request, request_name): (u8, &str),
+        what: &str,
+        path: &str,
+    ) -> Result<String, ProtoError> {
         let mut w = SftpPacketWriter::new();
         w.push_str(path);
-        let (rtype, rbody) = t.request(SSH_FXP_REALPATH, w).await?;
+        let (rtype, rbody) = t.request(request, w).await?;
         if rtype == SSH_FXP_NAME {
             let mut r = SftpPacketReader::new(&rbody);
-            let count = r.read_u32()?;
-            if count == 0 {
-                return Err(ProtoError::Transport(
-                    "SSH_FXP_REALPATH returned empty name list.".to_string(),
-                ));
+            if r.read_u32()? == 0 {
+                return Err(ProtoError::Transport(format!(
+                    "{request_name} returned empty name list."
+                )));
             }
             return r.read_string_lossy();
         }
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Realpath '{path}'"))?;
-        Err(ProtoError::Transport(format!("Realpath '{path}' failed.")))
+        SftpTransport::expect_ok_status(rtype, &rbody, &format!("{what} '{path}'"))?;
+        Err(ProtoError::Transport(format!("{what} '{path}' failed.")))
+    }
+
+    async fn realpath_on(t: &mut SftpTransport, path: &str) -> Result<String, ProtoError> {
+        Self::path_reply(t, (SSH_FXP_REALPATH, "SSH_FXP_REALPATH"), "Realpath", path).await
     }
 
     pub async fn realpath(&self, path: &str) -> Result<String, ProtoError> {
@@ -680,23 +690,8 @@ impl SftpClientSession {
 
     pub async fn readlink(&self, link_path: &str) -> Result<String, ProtoError> {
         let mut t = self.sftp.lock().await;
-        let mut w = SftpPacketWriter::new();
-        w.push_str(link_path);
-        let (rtype, rbody) = t.request(SSH_FXP_READLINK, w).await?;
-        if rtype == SSH_FXP_NAME {
-            let mut r = SftpPacketReader::new(&rbody);
-            let count = r.read_u32()?;
-            if count == 0 {
-                return Err(ProtoError::Transport(
-                    "SSH_FXP_READLINK returned empty name list.".to_string(),
-                ));
-            }
-            return r.read_string_lossy();
-        }
-        SftpTransport::expect_ok_status(rtype, &rbody, &format!("Readlink '{link_path}'"))?;
-        Err(ProtoError::Transport(format!(
-            "Readlink '{link_path}' failed."
-        )))
+        Self::path_reply(&mut t, (SSH_FXP_READLINK, "SSH_FXP_READLINK"), "Readlink", link_path)
+            .await
     }
 
     /// Requests a server-side checksum strictly through SFTP `check-file-name`
@@ -744,7 +739,7 @@ impl SftpClientSession {
         let block_size = r.read_u32()?;
         // In `check-file-name`, after `used_alg`, some servers encode raw trailing
         // digest bytes and others encode `block_size=0` + length-prefixed digest
-        // (matching `SftpClient.cpp`). Handle both cleanly!
+        // instead.
         let digest_bytes = if block_size == 0 && r.remaining() >= 4 {
             r.read_bytes()?.to_vec()
         } else {
@@ -757,8 +752,7 @@ impl SftpClientSession {
                 "Empty digest in SFTP check-file-name reply.".to_string(),
             ));
         }
-        let hex: String = digest_bytes.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Some((used_alg, hex)))
+        Ok(Some((used_alg, hex_encode(&digest_bytes))))
     }
 }
 
@@ -1069,7 +1063,7 @@ impl RemoteSession for SftpClientSession {
     }
 
     async fn symlink(&self, target: &str, link_path: &str) -> Result<(), ProtoError> {
-        // Matches OpenSSH / SftpClient.cpp order: target first, link_path second.
+        // OpenSSH reads the target first and the link path second.
         self.simple_request(
             SSH_FXP_SYMLINK,
             format!("Creating symbolic link '{link_path}'"),
@@ -1115,7 +1109,7 @@ impl RemoteSession for SftpClientSession {
         if let Some((_used, hex)) = self.checksum_extension_only(algorithm, remote_path).await? {
             return Ok(hex);
         }
-        // Fallback: stream file through `DigestHasher` when `check-file-name` is unsupported.
+        // Fallback: stream file through `StreamingHasher` when `check-file-name` is unsupported.
         checksum_by_download(self, algorithm, remote_path).await
     }
 
@@ -1345,7 +1339,7 @@ pub(crate) async fn checksum_by_download(
     let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
         ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
     })?;
-    let mut hasher = DigestHasher::new(alg);
+    let mut hasher = StreamingHasher::new(alg);
     let mut sink = HasherAsyncSink {
         hasher: &mut hasher,
     };
@@ -1355,7 +1349,7 @@ pub(crate) async fn checksum_by_download(
 }
 
 pub(crate) struct HasherAsyncSink<'a> {
-    pub hasher: &'a mut DigestHasher,
+    pub hasher: &'a mut StreamingHasher,
 }
 
 impl AsyncWrite for HasherAsyncSink<'_> {

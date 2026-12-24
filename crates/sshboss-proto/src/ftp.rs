@@ -22,7 +22,7 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use crate::listing::{
-    civil_from_days, format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
+    format_utc_timestamp, parse_ftp_compact_utc, parse_list_output,
     parse_mlsx_line,
 };
 use crate::proxy::{connect_tcp_maybe_proxied, ProxyConfig};
@@ -35,10 +35,9 @@ const FTP_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_FTP_LINE_BYTES: usize = 16 * 1024;
 
 /// Strictly parses an unsigned decimal integer in `[low, high]` (1..=5 ASCII
-/// digits, no sign or trailing garbage), matching `ParseFtpReplyNumber` in
-/// `FtpClient.cpp`.
+/// digits, no sign or trailing garbage).
 pub fn parse_ftp_reply_number(text: &str, low: u32, high: u32) -> Option<u32> {
-    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
+    if text.len() > 5 || !crate::listing::all_digits(text) {
         return None;
     }
     let val: u32 = text.parse().ok()?;
@@ -92,8 +91,7 @@ pub fn parse_pasv_reply(reply_text: &str) -> Option<(String, u16)> {
 }
 
 /// Returns `true` when a `PASV` IPv4 address is unroutable (`0.0.0.0/8`,
-/// `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10`),
-/// matching `FtpClient::IsUnroutablePasvAddress` in `FtpClient.cpp`.
+/// `10/8`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10`).
 pub fn is_unroutable_pasv_address(address: &str) -> bool {
     let parts: Vec<&str> = address.split('.').collect();
     if parts.len() != 4 {
@@ -1104,16 +1102,7 @@ impl RemoteSession for FtpSession {
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
         validate_ftp_arg(remote_path)?;
-        let ts = mtime.max(0);
-        let days = ts.div_euclid(86_400);
-        let rem = ts.rem_euclid(86_400);
-        let (y, m, d) = civil_from_days(days);
-        let stamp = format!(
-            "{y:04}{m:02}{d:02}{:02}{:02}{:02}",
-            rem / 3600,
-            (rem % 3600) / 60,
-            rem % 60
-        );
+        let stamp = sshboss_types::date::format_compact_utc(mtime.max(0));
         let mut inner = self.inner.lock().await;
         if inner.supports_mfmt {
             let rep = inner.command(&format!("MFMT {stamp} {remote_path}")).await?;

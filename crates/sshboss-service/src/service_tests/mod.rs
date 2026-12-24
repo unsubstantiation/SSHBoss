@@ -873,6 +873,9 @@ impl sshboss_platform::android::SafBridge for MockBridge {
             .and_then(|stored| self.bytes_of_uri(&stored))
             .ok_or_else(|| PlatformError::Unsupported(format!("Unknown document: {uri}")))
     }
+    fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
+        Ok(self.read_uri_bytes(uri)?.into_iter().skip(offset as usize).take(length).collect())
+    }
     fn write_uri_bytes(&self, parent_uri: &str, name: &str, data: &[u8]) -> Result<String, PlatformError> {
         let uri = format!(
             "{parent_uri}/document/{}",
@@ -903,9 +906,6 @@ impl sshboss_platform::android::SafBridge for MockBridge {
         };
         bytes.extend_from_slice(data);
         Ok(())
-    }
-    fn supports_chunked_write(&self) -> bool {
-        true
     }
     fn mkdir_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
         if let Some(error) = self.revoked(parent_uri) { return Err(error); }
@@ -1342,7 +1342,7 @@ impl RemoteSession for MockSession {
         let bytes = self.bytes_of(remote_path).ok_or_else(|| Self::missing(remote_path))?;
         let alg = sshboss_crypto::digests::DigestAlgorithm::parse(algorithm)
             .unwrap_or(sshboss_crypto::digests::DigestAlgorithm::Sha256);
-        Ok(sshboss_crypto::digests::compute_digest_hex(alg, &bytes))
+        Ok(sshboss_crypto::digests::hex_encode(&sshboss_crypto::digests::compute_digest(alg, &bytes)))
     }
 
     async fn download(&self, remote_path: &str, opts: TransferRequest, sink: &mut (dyn AsyncWrite + Unpin + Send), progress: Option<&ProgressCallback>) -> Result<u64, ProtoError> {

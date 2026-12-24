@@ -5,12 +5,15 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sshboss_crypto::digests::{compute_digest, DigestAlgorithm};
+use sshboss_crypto::encoding::percent_decode_strict;
+use sshboss_crypto::random::fill_secure;
 use url::Url;
 
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -70,75 +73,12 @@ impl AttemptOutcome {
     }
 }
 
-/// Pure-Rust RFC 3174 SHA-1 digest used solely for RFC 6455 `Sec-WebSocket-Accept`.
-pub fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x6745_2301;
-    let mut h1: u32 = 0xEFCD_AB89;
-    let mut h2: u32 = 0x98BA_DCFE;
-    let mut h3: u32 = 0x1032_5476;
-    let mut h4: u32 = 0xC3D2_E1F0;
-
-    let bit_len = (data.len() as u64) * 8;
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-
-    let mut out = [0u8; 20];
-    out[0..4].copy_from_slice(&h0.to_be_bytes());
-    out[4..8].copy_from_slice(&h1.to_be_bytes());
-    out[8..12].copy_from_slice(&h2.to_be_bytes());
-    out[12..16].copy_from_slice(&h3.to_be_bytes());
-    out[16..20].copy_from_slice(&h4.to_be_bytes());
-    out
-}
-
 /// Compute RFC 6455 `Sec-WebSocket-Accept` for a base64 client key.
 pub fn websocket_accept_key(client_key_b64: &str) -> String {
     let mut input = Vec::with_capacity(client_key_b64.len() + WS_GUID.len());
     input.extend_from_slice(client_key_b64.as_bytes());
     input.extend_from_slice(WS_GUID);
-    BASE64.encode(sha1_digest(&input))
+    BASE64.encode(compute_digest(DigestAlgorithm::Sha1, &input))
 }
 
 /// Percent-encode a URI component matching ECMAScript `encodeURIComponent`.
@@ -161,26 +101,8 @@ pub fn encode_uri_component(s: &str) -> String {
 
 /// Percent-decode a URI component matching ECMAScript `decodeURIComponent`.
 pub fn decode_uri_component(s: &str) -> Result<String, String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(format!("truncated percent escape in {s:?}"));
-            }
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
-                .map_err(|_| format!("invalid percent escape in {s:?}"))?;
-            let val = u8::from_str_radix(hex, 16)
-                .map_err(|_| format!("invalid hex escape %{hex} in {s:?}"))?;
-            out.push(val);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|e| format!("decoded URI is not valid UTF-8: {e}"))
+    let bytes = percent_decode_strict(s).ok_or_else(|| format!("invalid percent escape in {s:?}"))?;
+    String::from_utf8(bytes).map_err(|e| format!("decoded URI is not valid UTF-8: {e}"))
 }
 
 fn resolve_loopback_or_host(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -313,7 +235,6 @@ pub struct CdpSession {
     read_buf: Vec<u8>,
     read_pos: usize,
     next_id: u64,
-    mask_seed: u64,
     default_timeout: Duration,
 }
 
@@ -376,18 +297,8 @@ impl CdpSession {
             .set_write_timeout(Some(DEFAULT_EVAL_TIMEOUT))
             .map_err(|e| format!("set_write_timeout: {e}"))?;
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
         let mut nonce = [0u8; 16];
-        let mut state = nanos ^ 0x9E37_79B9_7F4A_7C15;
-        for byte in &mut nonce {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            *byte = (state & 0xFF) as u8;
-        }
+        fill_secure(&mut nonce).map_err(|e| format!("WebSocket nonce: {e}"))?;
         let client_key = BASE64.encode(nonce);
         let expected_accept = websocket_accept_key(&client_key);
 
@@ -458,7 +369,6 @@ impl CdpSession {
             read_buf: leftover,
             read_pos: 0,
             next_id: 0,
-            mask_seed: state ^ 0xA5A5_5A5A_C3C3_3C3C,
             default_timeout: DEFAULT_EVAL_TIMEOUT,
         })
     }
@@ -660,20 +570,9 @@ impl CdpSession {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
-    fn next_mask_key(&mut self) -> [u8; 4] {
-        self.mask_seed ^= self.mask_seed << 13;
-        self.mask_seed ^= self.mask_seed >> 7;
-        self.mask_seed ^= self.mask_seed << 17;
-        let bytes = (self.mask_seed as u32).to_le_bytes();
-        if bytes == [0, 0, 0, 0] {
-            [0x37, 0xFA, 0x21, 0x3D]
-        } else {
-            bytes
-        }
-    }
-
     fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
-        let mask = self.next_mask_key();
+        let mut mask = [0u8; 4];
+        fill_secure(&mut mask).map_err(|e| format!("WebSocket mask: {e}"))?;
         let len = payload.len();
         let mut frame = Vec::with_capacity(14 + len);
         frame.push(0x80 | (opcode & 0x0F));

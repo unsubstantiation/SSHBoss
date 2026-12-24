@@ -17,22 +17,25 @@ use crate::PlatformError;
 /// a full Base64 JSON buffer in the JVM or Rust heap.
 pub const SAF_CHUNK_BYTES: usize = 1024 * 1024;
 
-/// Bytes and a provider-issued immutable-version token captured in one read.
-/// A bridge must not construct this by reading bytes and then statting the URI.
-/// Tokens are opaque provider secrets: do not log or expose them to UI code.
-pub struct VersionedSafRead {
-    pub bytes: zeroize::Zeroizing<Vec<u8>>,
-    pub version: zeroize::Zeroizing<String>,
-}
-
-/// An atomic conditional delete's observed outcome. Unknown must never be
-/// retried destructively without reconciliation against durable operation state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConditionalSafDeleteOutcome {
-    Deleted,
-    VersionMismatch,
-    AlreadyAbsent,
-    Unknown,
+/// Reads a document from its start through `read`, which answers up to
+/// `SAF_CHUNK_BYTES` at the offset it is given, and hands every chunk to
+/// `write`. A chunk shorter than that is the last one. Returns the length read.
+pub(crate) fn for_each_saf_chunk(
+    mut read: impl FnMut(u64) -> Result<Vec<u8>, PlatformError>,
+    mut write: impl FnMut(&[u8]) -> Result<(), PlatformError>,
+) -> Result<u64, PlatformError> {
+    let mut offset = 0u64;
+    loop {
+        let chunk = read(offset)?;
+        if chunk.is_empty() {
+            return Ok(offset);
+        }
+        write(&chunk)?;
+        offset = offset.saturating_add(chunk.len() as u64);
+        if chunk.len() < SAF_CHUNK_BYTES {
+            return Ok(offset);
+        }
+    }
 }
 
 /// Bridge implemented by the Tauri Android plugin to enumerate and operate on
@@ -96,47 +99,12 @@ pub trait SafBridge: Send + Sync {
     /// already there, and returns the URI the provider gave it.
     fn mkdir_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError>;
     fn delete_uri(&self, uri: &str) -> Result<(), PlatformError>;
-    /// Delete only the exact document version represented by a provider-issued
-    /// token captured with the copied bytes. Implementations must perform an
-    /// atomic compare/delete, not stat-then-delete, and must reject expired or
-    /// mismatched tokens. URI, size, mtime or content hash alone is not a token.
-    /// A lost reply or indeterminate provider failure must return Unknown, not
-    /// a definitive refusal. AlreadyAbsent does not prove this operation deleted
-    /// the source. No shipped provider implements this guarantee yet. Never fall back to
-    /// delete_uri on Unsupported, conflict or an unknown/lost delete response.
-    fn delete_uri_if_version(&self, _uri: &str, _version: &str) -> Result<ConditionalSafDeleteOutcome, PlatformError> {
-        Err(PlatformError::Unsupported("Provider does not support version-conditional document deletion.".into()))
-    }
-
-    /// Capture bytes and their immutable version together. Default refusal
-    /// performs no ordinary read: ordinary bytes cannot authorize deletion.
-    /// Implementations must enforce max_bytes during the read, not afterward.
-    fn read_uri_versioned(&self, _uri: &str, _max_bytes: u64) -> Result<VersionedSafRead, PlatformError> {
-        Err(PlatformError::Unsupported("Provider does not support version-bound document reads.".into()))
-    }
-
     fn rename_uri(&self, uri: &str, new_name: &str) -> Result<String, PlatformError>;
 
-    /// Reads up to `length` bytes starting at `offset` from a `content://` URI.
-    /// Returning fewer than `length` bytes (or empty) signals EOF.
-    ///
-    /// The default implementation buffers the **whole document** and slices it,
-    /// which is what a bridge that only has `read_uri_bytes` can do. Anything
-    /// that serves documents near the cap has to override this and stream, or
-    /// the peak resident set for one copy is the size of the largest document
-    /// times the number of concurrent transfers.
-    fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
-        if length == 0 {
-            return Ok(Vec::new());
-        }
-        let all = self.read_uri_bytes(uri)?;
-        let start = usize::try_from(offset).unwrap_or(usize::MAX);
-        if start >= all.len() {
-            return Ok(Vec::new());
-        }
-        let end = start.saturating_add(length).min(all.len());
-        Ok(all[start..end].to_vec())
-    }
+    /// Reads up to `length` bytes starting at `offset` from a `content://` URI
+    /// without holding the rest of the document in memory. Returning fewer
+    /// than `length` bytes (or empty) signals EOF.
+    fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError>;
 
     /// Creates or truncates a document under `parent_uri` and returns its URI
     /// for subsequent `append_uri_chunk` calls.
@@ -148,17 +116,8 @@ pub trait SafBridge: Send + Sync {
         self.write_uri_bytes(parent_uri, name, &[])
     }
 
-    /// Appends a chunk of bytes to a document previously opened with `begin_write_uri`.
-    fn append_uri_chunk(&self, uri: &str, _data: &[u8]) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported(format!(
-            "Chunked SAF append is not implemented by this bridge for '{uri}'"
-        )))
-    }
-
-    /// Whether this bridge implements `begin_write_uri` + `append_uri_chunk`.
-    fn supports_chunked_write(&self) -> bool {
-        false
-    }
+    /// Appends a chunk of bytes to an existing document.
+    fn append_uri_chunk(&self, uri: &str, data: &[u8]) -> Result<(), PlatformError>;
 }
 
 /// Bridge for staging incoming Android Share Sheet intents (`ACTION_SEND` /

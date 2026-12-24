@@ -6,7 +6,6 @@
 //! directory. Old/noncooperating clients and same-account directory replacement
 //! are outside the cooperative ownership guarantee. No remote/source deletion.
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sshboss_platform::SecretVault;
@@ -17,7 +16,7 @@ use sshboss_crypto::digests::sha256_hex;
 use crate::upload_snapshot::{UploadSnapshot, MAX_UPLOAD_CAPTURE_BYTES};
 
 const DOMAIN: &[u8] = b"SSHBoss upload operation v1\n";
-const MAX_RECORD_BYTES: u64 = MAX_UPLOAD_CAPTURE_BYTES + 256 * 1024;
+const MAX_RECORD_BYTES: usize = MAX_UPLOAD_CAPTURE_BYTES as usize + 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationState {
@@ -77,12 +76,7 @@ impl Drop for UploadLease {
 
 fn quota_lease(root: &Path) -> Result<UploadLease, String> {
     let path = root.join(".upload-quota.lock");
-    let file = match sshboss_platform::create_private_file(&path) {
-        Ok(file) => file,
-        Err(sshboss_platform::PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists =>
-            sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?,
-        Err(error) => return Err(error.to_string()),
-    };
+    let file = sshboss_platform::open_or_create_private_file(&path).map_err(|e| e.to_string())?;
     file.try_lock().map_err(quota_lock_error)?;
     Ok(UploadLease(file))
 }
@@ -132,12 +126,7 @@ fn lease(root: &Path, identity: &str) -> Result<(PathBuf, UploadLease), String> 
         return Err("Upload operation root must be a trusted private directory.".into());
     }
     let lock_path = root.join(format!("{identity}.lock"));
-    let lock = match sshboss_platform::create_private_file(&lock_path) {
-        Ok(file) => file,
-        Err(sshboss_platform::PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists =>
-            sshboss_platform::open_private_file_no_follow(&lock_path).map_err(|e| e.to_string())?,
-        Err(error) => return Err(error.to_string()),
-    };
+    let lock = sshboss_platform::open_or_create_private_file(&lock_path).map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|e| match e {
         std::fs::TryLockError::WouldBlock => "Upload operation is owned by another attempt; wait for it to finish and try again.".to_string(),
         std::fs::TryLockError::Error(error) => format!("Cannot acquire upload operation lock: {error}"),
@@ -171,12 +160,11 @@ impl UploadOperation {
     pub fn open(root: &Path, identity: &str, vault: Arc<dyn SecretVault>) -> Result<Self, String> {
         let (path, lock) = lease(root, identity)?;
         let input = sshboss_platform::open_private_file_no_follow(&path).map_err(|e| e.to_string())?;
-        let mut sealed = Vec::new();
-        input.take(MAX_RECORD_BYTES + 1).read_to_end(&mut sealed).map_err(|e| e.to_string())?;
-        if sealed.is_empty() || sealed.len() as u64 > MAX_RECORD_BYTES { return Err("Invalid upload operation size.".into()); }
+        let sealed = sshboss_platform::read_capped(input, MAX_RECORD_BYTES).map_err(|e| e.to_string())?
+            .filter(|sealed| !sealed.is_empty()).ok_or("Invalid upload operation size.")?;
         let plaintext = vault.open_local_blob(&sealed).map_err(|e| e.to_string())?;
         let header = DOMAIN.len() + 64 + 1;
-        if plaintext.len() <= header || plaintext.len() as u64 > MAX_RECORD_BYTES
+        if plaintext.len() <= header || plaintext.len() > MAX_RECORD_BYTES
             || !plaintext.starts_with(DOMAIN)
             || &plaintext[DOMAIN.len()..DOMAIN.len() + 64] != identity.as_bytes()
         { return Err("Invalid upload operation record or identity.".into()); }
@@ -301,7 +289,7 @@ impl UploadOperation {
             PublicationState::Published => 2, PublicationState::Unknown => 3, PublicationState::DestinationVerified => 4 });
         plaintext.extend_from_slice(&self.sealed_capture);
         let sealed = self.vault.seal_local_blob(&plaintext).map_err(|e| e.to_string())?;
-        if sealed.is_empty() || sealed.len() as u64 > MAX_RECORD_BYTES { return Err("Invalid upload operation size.".into()); }
+        if sealed.is_empty() || sealed.len() > MAX_RECORD_BYTES { return Err("Invalid upload operation size.".into()); }
         let root = self.path.parent().ok_or("Missing upload operation directory.")?;
         let _quota = quota_lease(root)?;
         check_quota(root, &self.path, sealed.len() as u64)?;

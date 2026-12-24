@@ -436,7 +436,7 @@ function commanderLogicBody(path: string, options?: StubRequest) {
       if (mode === 'missing') return false;
       if (mode === 'size') return entry.size !== other.size;
       if (mode === 'time') return em > 0 && om > 0 && em > om;
-      if (mode === 'both' || mode === 'newer_or_size') return (em > 0 && om > 0 && em > om) || entry.size !== other.size;
+      if (mode === 'both') return (em > 0 && om > 0 && em > om) || entry.size !== other.size;
       return (em > 0 && om > 0 && em > om) || ((em === 0 || om === 0 || em === om) && entry.size !== other.size);
     };
     return {
@@ -603,7 +603,7 @@ const dom = new JSDOM(html, {
       if (path === '/api/remote/properties') {
         body = propertiesBody(options);
       }
-      if (path === '/api/remote/rights') {
+      if (path === '/api/remote/chmod') {
         body = { success: true, changed: 1, results: [], error: '' };
       }
       if (path === '/api/remote/transfer') {

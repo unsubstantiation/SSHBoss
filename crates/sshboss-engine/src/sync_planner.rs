@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sshboss_crypto::digests::sha256_hex;
 use sshboss_platform::terminal::stat_local_path;
-use sshboss_platform::{saf_document_too_large, LocalFs, SecretVault, MAX_SAF_DOCUMENT_BYTES};
+use sshboss_platform::{
+    is_saf_path, parent_dir, saf_document_too_large, LocalFs, SecretVault, MAX_SAF_DOCUMENT_BYTES,
+};
 use sshboss_proto::{ProtoError, RemoteSession};
 use sshboss_types::{FileEntry, ProtocolScheme, TransferMode};
 
@@ -283,24 +285,24 @@ impl SyncState {
         format!("{host}|{local_root}|{remote_root}")
     }
 
-    /// Computes the exact 16-hex hash used by `SyncPlanner.cpp` (`1469598103934665603ULL`).
-    pub fn hash_key(key: &str) -> String {
-        let mut hash: u64 = 1_469_598_103_934_665_603;
-        for &b in key.as_bytes() {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(1_099_511_628_211);
-        }
-        format!("{hash:016x}")
+    /// The vault domain that holds the baseline of the target `key` names.
+    pub fn domain(key: &str) -> String {
+        format!("sync:{}", sshboss_crypto::digests::sha256_hex(key.as_bytes()))
     }
-
-    fn domain(key: &str) -> String { format!("sync:{}", Self::hash_key(key)) }
 
     pub fn lookup(&self, rel_path: &str) -> Option<SyncStateEntry> {
         self.entries.get(rel_path).copied()
     }
 
-    pub fn update(&mut self, rel_path: String, entry: SyncStateEntry) {
-        self.entries.insert(rel_path, entry);
+    /// Records what both sides held after a file was synchronized. Times are
+    /// Unix seconds; an unknown one is recorded as zero.
+    pub fn update(&mut self, rel_path: &str, local_mtime: i64, remote_mtime: i64, size: u64) {
+        let entry = SyncStateEntry {
+            local_time: local_mtime.max(0) as u64,
+            remote_time: remote_mtime.max(0) as u64,
+            size,
+        };
+        self.entries.insert(rel_path.to_string(), entry);
     }
 
     pub fn remove(&mut self, rel_path: &str) {
@@ -349,10 +351,7 @@ impl SyncState {
     }
 
     fn render(&self) -> String {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = sshboss_types::date::unix_now();
         let mut out = format!("# SSHBoss synchronization state, written {now}\n");
         for (rel, e) in &self.entries {
             out.push_str(&format!(
@@ -373,11 +372,6 @@ struct TreeEntry {
     size: u64,
     mtime: i64,
     mode: u32,
-}
-
-/// True when a sync root is a granted Android folder (`content://` tree URI).
-fn is_saf_sync_root(root: &str) -> bool {
-    root.starts_with("content://")
 }
 
 /// Joins a `/`-separated plan path onto a granted root URI, one document
@@ -668,7 +662,7 @@ pub async fn plan_synchronization(
     }
 
     let local_root_str = local_root.to_string_lossy();
-    let saf_fs = local_fs.filter(|_| is_saf_sync_root(&local_root_str));
+    let saf_fs = local_fs.filter(|_| is_saf_path(&local_root_str));
     let mut local_map = BTreeMap::new();
     let mut remote_map = BTreeMap::new();
     let mut local_retained = BTreeSet::new();
@@ -1165,7 +1159,7 @@ pub async fn apply_sync_plan(
     };
 
     let local_root_str = local_root.to_string_lossy();
-    let saf_fs = local_fs.filter(|_| is_saf_sync_root(&local_root_str));
+    let saf_fs = local_fs.filter(|_| is_saf_path(&local_root_str));
     let no_cancel = AtomicBool::new(false);
     let cancel_switch: &AtomicBool = opts.cancel_flag.as_deref().unwrap_or(&no_cancel);
 
@@ -1224,14 +1218,7 @@ pub async fn apply_sync_plan(
         match item.action {
             SyncAction::None => {
                 if !item.is_directory {
-                    state.update(
-                        item.rel_path.clone(),
-                        SyncStateEntry {
-                            local_time: item.local_mtime.max(0) as u64,
-                            remote_time: item.remote_mtime.max(0) as u64,
-                            size: item.local_size,
-                        },
-                    );
+                    state.update(&item.rel_path, item.local_mtime, item.remote_mtime, item.local_size);
                 }
             }
             SyncAction::Conflict => {}
@@ -1244,30 +1231,21 @@ pub async fn apply_sync_plan(
                             format!("Cannot create local directory '{}': {e}", local_path.display())
                         })?;
                     }
-                } else if let Some(fs) = saf_fs {
+                    applied += 1;
+                    continue;
+                }
+                let (local_mtime, local_size) = if let Some(fs) = saf_fs {
                     // The guarded download lands in a private stage and
                     // publishes across the bridge, replacing like the plain
                     // path does.
-                    let stage = tempfile::Builder::new().prefix("sshboss-sync-download-").rand_bytes(16).tempdir()
+                    let stage = crate::transfer::stage_dir("sshboss-sync-download-")
                         .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
                     let staged_file = stage.path().join("contents");
                     download_single_file(session, &remote_path, None, &staged_file, &tflags, logger, None).await?;
                     let dest_uri = join_saf_rel(&local_root_str, &item.rel_path);
                     publish_staged_file_to_saf(fs, &staged_file, &dest_uri, false, cancel_switch)?;
-                    let l_after = fs.stat(&dest_uri).map_err(|e| e.to_string())?;
-                    let r_mtime = if item.remote_mtime > 0 {
-                        item.remote_mtime as u64
-                    } else {
-                        l_after.mtime.max(0) as u64
-                    };
-                    state.update(
-                        item.rel_path.clone(),
-                        SyncStateEntry {
-                            local_time: l_after.mtime.max(0) as u64,
-                            remote_time: r_mtime,
-                            size: l_after.size,
-                        },
-                    );
+                    let after = fs.stat(&dest_uri).map_err(|e| e.to_string())?;
+                    (after.mtime, after.size)
                 } else {
                     let mut download_flags = tflags.clone();
                     download_flags.cleanup_download_stage = true;
@@ -1281,21 +1259,11 @@ pub async fn apply_sync_plan(
                         None,
                     )
                     .await?;
-                    let l_after = stat_local_path(&local_path);
-                    let r_mtime = if item.remote_mtime > 0 {
-                        item.remote_mtime as u64
-                    } else {
-                        l_after.mtime.max(0) as u64
-                    };
-                    state.update(
-                        item.rel_path.clone(),
-                        SyncStateEntry {
-                            local_time: l_after.mtime.max(0) as u64,
-                            remote_time: r_mtime,
-                            size: l_after.size,
-                        },
-                    );
-                }
+                    let after = stat_local_path(&local_path);
+                    (after.mtime, after.size)
+                };
+                let remote_mtime = if item.remote_mtime > 0 { item.remote_mtime } else { local_mtime };
+                state.update(&item.rel_path, local_mtime, remote_mtime, local_size);
                 applied += 1;
             }
             SyncAction::Upload => {
@@ -1320,23 +1288,13 @@ pub async fn apply_sync_plan(
                         upload_single_file(session, &local_path, &remote_path, &tflags, logger, None)
                             .await?;
                     }
-                    let r_after = session
+                    let remote_mtime = session
                         .stat(&remote_path)
                         .await
                         .ok()
-                        .flatten();
-                    let r_mtime = r_after
-                        .as_ref()
-                        .map(|e| e.mtime.max(0) as u64)
-                        .unwrap_or(item.local_mtime.max(0) as u64);
-                    state.update(
-                        item.rel_path.clone(),
-                        SyncStateEntry {
-                            local_time: item.local_mtime.max(0) as u64,
-                            remote_time: r_mtime,
-                            size: item.local_size,
-                        },
-                    );
+                        .flatten()
+                        .map_or(item.local_mtime, |entry| entry.mtime);
+                    state.update(&item.rel_path, item.local_mtime, remote_mtime, item.local_size);
                 }
                 applied += 1;
             }
@@ -1448,7 +1406,7 @@ impl LocalSyncSession {
                 )));
             }
         }
-        if is_saf_sync_root(&self.root) {
+        if is_saf_path(&self.root) {
             Ok(join_saf_rel(&self.root, trimmed))
         } else {
             let root = Path::new(&self.root);
@@ -1460,6 +1418,81 @@ impl LocalSyncSession {
             Ok(pb.to_string_lossy().into_owned())
         }
     }
+
+    /// The file `target` names, copied out of the provider first when it is a
+    /// document.
+    fn open_source(&self, target: &str) -> Result<LocalSource, ProtoError> {
+        if !is_saf_path(target) {
+            return Ok(LocalSource { path: PathBuf::from(target), _stage: None });
+        }
+        let stage = private_stage_dir()?;
+        let path = stage.path().join("contents");
+        self.local_fs.stage_to_file(target, &path).map_err(transport)?;
+        Ok(LocalSource { path, _stage: Some(stage) })
+    }
+
+    /// Recorded rather than returned: the bytes are already published, so a
+    /// timestamp the filesystem will not take is a warning about the file, not
+    /// a failed synchronization. A granted Android folder has no timestamp a
+    /// caller can write, and the platform says so with `UnsupportedUri`, which
+    /// the recorder does not treat as a failure.
+    fn apply_requested_mtime(&self, target: &str, opts: &sshboss_proto::TransferRequest) {
+        let Some(mtime) = opts.mtime.filter(|_| opts.preserve_time) else { return };
+        if let Err(error) = self.local_fs.set_mtime(target, mtime) {
+            sshboss_platform::terminal::note_unapplied_attribute_error(
+                target,
+                "modification time",
+                &error,
+            );
+        }
+    }
+}
+
+/// A readable local file, with the private directory holding it when it is a
+/// copy.
+struct LocalSource {
+    path: PathBuf,
+    _stage: Option<tempfile::TempDir>,
+}
+
+fn transport(error: impl std::fmt::Display) -> ProtoError {
+    ProtoError::Transport(error.to_string())
+}
+
+fn private_stage_dir() -> Result<tempfile::TempDir, ProtoError> {
+    crate::transfer::stage_dir("sshboss-local-sync-")
+        .map_err(transport)
+}
+
+/// Copies `source` to its end into `sink` and returns the bytes copied.
+/// Progress counts from `start`; without a `total` it reports what is done.
+async fn copy_limited(
+    source: &mut (dyn tokio::io::AsyncRead + Unpin + Send),
+    sink: &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
+    speed_kbytes_per_sec: u32,
+    start: u64,
+    total: Option<u64>,
+    progress: Option<&sshboss_proto::ProgressCallback>,
+) -> Result<u64, ProtoError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut limiter = sshboss_proto::RateLimiter::new(speed_kbytes_per_sec);
+    let mut copied = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = source.read(&mut buf).await.map_err(transport)?;
+        if n == 0 {
+            break;
+        }
+        sink.write_all(&buf[..n]).await.map_err(transport)?;
+        copied += n as u64;
+        limiter.consume(n).await;
+        if let Some(report) = progress {
+            report(start + copied, total.unwrap_or(start + copied));
+        }
+    }
+    sink.flush().await.map_err(transport)?;
+    Ok(copied)
 }
 
 #[async_trait::async_trait]
@@ -1481,7 +1514,7 @@ impl RemoteSession for LocalSyncSession {
             {
                 Ok(None)
             }
-            Err(err) => Err(ProtoError::Transport(err.to_string())),
+            Err(err) => Err(transport(err)),
         }
     }
 
@@ -1489,34 +1522,34 @@ impl RemoteSession for LocalSyncSession {
         let target = self.resolve(remote_path)?;
         self.local_fs
             .list_dir(&target)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
         self.local_fs
             .mkdir_all(&target)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
         self.local_fs
             .remove_file(&target)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
-        if !target.starts_with("content://") {
-            return std::fs::remove_dir(&target).map_err(|err| ProtoError::Transport(err.to_string()));
+        if !is_saf_path(&target) {
+            return std::fs::remove_dir(&target).map_err(transport);
         }
         // SAF provides no atomic empty-directory-only deletion. Recheck just
         // before the provider delete, which can recursively remove descendants.
-        if !self.local_fs.list_dir(&target).map_err(|err| ProtoError::Transport(err.to_string()))?.is_empty() {
+        if !self.local_fs.list_dir(&target).map_err(transport)?.is_empty() {
             return Err(ProtoError::Transport(format!("Directory '{target}' is not empty.")));
         }
-        self.local_fs.remove_dir_all(&target).map_err(|err| ProtoError::Transport(err.to_string()))
+        self.local_fs.remove_dir_all(&target).map_err(transport)
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
@@ -1524,7 +1557,7 @@ impl RemoteSession for LocalSyncSession {
         let dst = self.resolve(to)?;
         self.local_fs
             .rename(&src, &dst)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
@@ -1533,7 +1566,7 @@ impl RemoteSession for LocalSyncSession {
         self.local_fs
             .copy_streamed(&src, &dst)
             .map(|_| ())
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
@@ -1547,63 +1580,27 @@ impl RemoteSession for LocalSyncSession {
         let target = self.resolve(remote_path)?;
         self.local_fs
             .set_permissions_mode(&target, mode)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
         let target = self.resolve(remote_path)?;
         self.local_fs
             .set_mtime(&target, mtime)
-            .map_err(|err| ProtoError::Transport(err.to_string()))
+            .map_err(transport)
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
-        use sshboss_crypto::digests::{DigestAlgorithm, DigestHasher};
-        use std::io::Read;
+        use sshboss_crypto::digests::{DigestAlgorithm, digest_reader_hex};
 
         let alg = DigestAlgorithm::parse(algorithm).ok_or_else(|| {
             ProtoError::Transport(format!("Unsupported checksum algorithm '{algorithm}'."))
         })?;
         let target = self.resolve(remote_path)?;
-        if is_saf_sync_root(&target) {
-            let stage = tempfile::Builder::new()
-                .prefix("sshboss-local-sync-hash-")
-                .rand_bytes(16)
-                .tempdir()
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let staged_file = stage.path().join("contents");
-            self.local_fs
-                .stage_to_file(&target, &staged_file)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let mut file = std::fs::File::open(&staged_file)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let mut hasher = DigestHasher::new(alg);
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = file
-                    .read(&mut buf)
-                    .map_err(|e| ProtoError::Transport(e.to_string()))?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-            }
-            return Ok(hasher.finalize_hex());
-        }
-        let mut file =
-            std::fs::File::open(&target).map_err(|e| ProtoError::Transport(e.to_string()))?;
-        let mut hasher = DigestHasher::new(alg);
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = file
-                .read(&mut buf)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
-        Ok(hasher.finalize_hex())
+        let source = self.open_source(&target)?;
+        std::fs::File::open(&source.path)
+            .and_then(|file| digest_reader_hex(alg, file))
+            .map_err(transport)
     }
 
     async fn checksum_server_only(
@@ -1621,63 +1618,18 @@ impl RemoteSession for LocalSyncSession {
         sink: &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
         progress: Option<&sshboss_proto::ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+        use tokio::io::AsyncSeekExt;
 
         let target = self.resolve(remote_path)?;
-        let mut stage_holder = None;
-        let open_path = if is_saf_sync_root(&target) {
-            let stage = tempfile::Builder::new()
-                .prefix("sshboss-local-sync-dl-")
-                .rand_bytes(16)
-                .tempdir()
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let staged_file = stage.path().join("contents");
-            self.local_fs
-                .stage_to_file(&target, &staged_file)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            stage_holder = Some(stage);
-            staged_file
-        } else {
-            PathBuf::from(&target)
-        };
-        let mut file = tokio::fs::File::open(&open_path)
-            .await
-            .map_err(|e| ProtoError::Transport(e.to_string()))?;
-        let total = file
-            .metadata()
-            .await
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let source = self.open_source(&target)?;
+        let mut file = tokio::fs::File::open(&source.path).await.map_err(transport)?;
+        let total = file.metadata().await.map(|m| m.len()).unwrap_or(0);
         if opts.resume_offset > 0 {
             file.seek(std::io::SeekFrom::Start(opts.resume_offset))
                 .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
+                .map_err(transport)?;
         }
-        let mut limiter = sshboss_proto::RateLimiter::new(opts.speed_kbytes_per_sec);
-        let mut copied = 0u64;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = file
-                .read(&mut buf)
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            sink.write_all(&buf[..n])
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            copied += n as u64;
-            limiter.consume(n).await;
-            if let Some(cb) = progress {
-                cb(opts.resume_offset + copied, total);
-            }
-        }
-        sink.flush()
-            .await
-            .map_err(|e| ProtoError::Transport(e.to_string()))?;
-        drop(stage_holder);
-        Ok(copied)
+        copy_limited(&mut file, sink, opts.speed_kbytes_per_sec, opts.resume_offset, Some(total), progress).await
     }
 
     async fn upload(
@@ -1688,76 +1640,33 @@ impl RemoteSession for LocalSyncSession {
         total_size: Option<u64>,
         progress: Option<&sshboss_proto::ProgressCallback>,
     ) -> Result<u64, ProtoError> {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+        use tokio::io::AsyncSeekExt;
 
         let target = self.resolve(remote_path)?;
-        if is_saf_sync_root(&target) {
-            let stage = tempfile::Builder::new()
-                .prefix("sshboss-local-sync-ul-")
-                .rand_bytes(16)
-                .tempdir()
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
+        if is_saf_path(&target) {
+            let stage = private_stage_dir()?;
             let staged_file = stage.path().join("contents");
-            let mut out = tokio::fs::File::create(&staged_file)
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            let mut limiter = sshboss_proto::RateLimiter::new(opts.speed_kbytes_per_sec);
-            let mut written = 0u64;
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let n = source
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| ProtoError::Transport(e.to_string()))?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])
-                    .await
-                    .map_err(|e| ProtoError::Transport(e.to_string()))?;
-                written += n as u64;
-                limiter.consume(n).await;
-                if let Some(cb) = progress {
-                    cb(written, total_size.unwrap_or(written));
-                }
-            }
-            out.flush()
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
+            let mut out = tokio::fs::File::create(&staged_file).await.map_err(transport)?;
+            let written =
+                copy_limited(source, &mut out, opts.speed_kbytes_per_sec, 0, total_size, progress).await?;
             drop(out);
             self.local_fs
                 .publish_from_file(&staged_file, &target)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            if opts.preserve_time {
-                if let Some(mt) = opts.mtime {
-                    // The document is published either way. On a granted Android
-                    // folder there is no timestamp a caller can write, and the
-                    // platform says so with `UnsupportedUri`, which the recorder
-                    // does not treat as a failure.
-                    if let Err(error) = self.local_fs.set_mtime(&target, mt) {
-                        sshboss_platform::terminal::note_unapplied_attribute_error(
-                            &target,
-                            "modification time",
-                            &error,
-                        );
-                    }
-                }
-            }
+                .map_err(transport)?;
+            self.apply_requested_mtime(&target, &opts);
             return Ok(written);
         }
 
         let target_pb = PathBuf::from(&target);
-        if let Some(parent) = target_pb.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-        }
+        std::fs::create_dir_all(parent_dir(&target_pb))
+            .map_err(transport)?;
         let mut out = if opts.append {
             tokio::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&target_pb)
                 .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?
+                .map_err(transport)?
         } else if opts.resume_offset > 0 {
             let mut f = tokio::fs::OpenOptions::new()
                 .create(true)
@@ -1765,42 +1674,25 @@ impl RemoteSession for LocalSyncSession {
                 .truncate(false)
                 .open(&target_pb)
                 .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
+                .map_err(transport)?;
             f.seek(std::io::SeekFrom::Start(opts.resume_offset))
                 .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
+                .map_err(transport)?;
             f
         } else {
             tokio::fs::File::create(&target_pb)
                 .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?
+                .map_err(transport)?
         };
-        let mut limiter = sshboss_proto::RateLimiter::new(opts.speed_kbytes_per_sec);
-        let mut written = 0u64;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = source
-                .read(&mut buf)
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])
-                .await
-                .map_err(|e| ProtoError::Transport(e.to_string()))?;
-            written += n as u64;
-            limiter.consume(n).await;
-            if let Some(cb) = progress {
-                cb(
-                    opts.resume_offset + written,
-                    total_size.unwrap_or(opts.resume_offset + written),
-                );
-            }
-        }
-        out.flush()
-            .await
-            .map_err(|e| ProtoError::Transport(e.to_string()))?;
+        let written = copy_limited(
+            source,
+            &mut out,
+            opts.speed_kbytes_per_sec,
+            opts.resume_offset,
+            total_size,
+            progress,
+        )
+        .await?;
         drop(out);
         // Recorded rather than returned: the bytes are flushed and this file did
         // sync, so a mode or a timestamp the filesystem will not take is a warning
@@ -1816,17 +1708,7 @@ impl RemoteSession for LocalSyncSession {
                 );
             }
         }
-        if opts.preserve_time {
-            if let Some(mt) = opts.mtime {
-                if let Err(error) = self.local_fs.set_mtime(&target, mt) {
-                    sshboss_platform::terminal::note_unapplied_attribute_error(
-                        &target,
-                        "modification time",
-                        &error,
-                    );
-                }
-            }
-        }
+        self.apply_requested_mtime(&target, &opts);
         Ok(written)
     }
 }
@@ -1948,20 +1830,11 @@ mod tests {
     }
 
     #[test]
-    fn sync_state_hash_and_tsv_match_cpp_planner() {
-        let key = SyncState::make_key("example.com:22", "/local", "/remote");
-        assert_eq!(SyncState::hash_key(&key).len(), 16);
+    fn sync_state_keeps_a_path_with_a_tab() {
         let dir = tempfile::tempdir().unwrap();
         let vault = sshboss_test_support::UnlockedVault;
         let mut st = SyncState::default();
-        st.update(
-            "dir/a\tb.txt".to_string(),
-            SyncStateEntry {
-                local_time: 100,
-                remote_time: 100,
-                size: 42,
-            },
-        );
+        st.update("dir/a\tb.txt", 100, 100, 42);
         st.save(dir.path(), "history", &vault).unwrap();
         let loaded = SyncState::load(dir.path(), "history", &vault).unwrap();
         assert_eq!(loaded.lookup("dir/a\tb.txt").unwrap().size, 42);

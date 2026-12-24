@@ -599,7 +599,7 @@ async fn unsupported_operations_never_report_success_or_write_files() {
     // connected tab each must still refuse instead of pretending.
     for path in [
         "/api/remote/chmod", "/api/remote/search", "/api/remote/checksum",
-        "/api/remote/copy", "/api/remote/link", "/api/remote/rename", "/api/remote/rights",
+        "/api/remote/copy", "/api/remote/link", "/api/remote/rename",
         "/api/remote/save", "/api/sync/preview", "/api/sync/run",
         "/api/session/terminal", "/api/shell/consume", "/api/command/exec",
     ] {
@@ -3049,19 +3049,6 @@ async fn resume_contract_requires_binary_mode_before_queueing_downloads() {
 async fn granted_folder_move_upload_api_refuses_before_queueing() {
     let tmp = tempfile::tempdir().unwrap();
     let bridge = Arc::new(MockBridge::with_file("source.txt", b"source"));
-    for limit in [0, 1, 1024] {
-        let result = sshboss_platform::android::SafBridge::read_uri_versioned(
-            bridge.as_ref(), SAF_GRANTED_DIR, limit);
-        assert!(matches!(result, Err(sshboss_platform::PlatformError::Unsupported(_))));
-        assert_eq!(bridge.bytes_of("source.txt").unwrap(), b"source");
-    }
-    for token in ["", "claimed-version", "size=6;mtime=0"] {
-        let result = sshboss_platform::android::SafBridge::delete_uri_if_version(
-            bridge.as_ref(), SAF_GRANTED_DIR, token);
-        assert!(matches!(result, Err(sshboss_platform::PlatformError::Unsupported(_))));
-        assert_eq!(bridge.bytes_of("source.txt").unwrap(), b"source");
-    }
-
     let svc = unlocked_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::with_saf(bridge.clone())));
     let session = Arc::new(MockSession::new());
     let tab = insert_remote_tab(&svc, session.clone(), SAF_GRANTED_DIR);
@@ -3373,7 +3360,7 @@ async fn recursive_chmod_dir_size_selective_sync_and_keepuptodate_options_work()
     let r_chmod = svc
         .dispatch_async(ApiEnvelope {
             method: "POST".into(),
-            path: "/api/remote/rights".into(),
+            path: "/api/remote/chmod".into(),
             body: json!({
                 "tab": tab_id,
                 "names": ["remote_tree"],

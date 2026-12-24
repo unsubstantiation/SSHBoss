@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use sshboss_crypto::encoding::percent_decode_strict;
 use sshboss_proto::ssh::ObservedServerHostKey;
 use sshboss_types::{ProtocolScheme, SessionConfig};
 
@@ -109,23 +110,17 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
             .chars()
             .filter(|&c| c != ':' && c != '-')
             .collect();
-        if hex_candidate.len() == 64 && hex_candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let Ok(raw_bytes) = hex_decode(&hex_candidate) {
-                let b64_unpadded = BASE64
-                    .encode(&raw_bytes)
-                    .trim_end_matches('=')
-                    .to_string();
-                if observed.sha256_fingerprint == format!("SHA256:{b64_unpadded}") {
-                    return true;
-                }
+        if let Some(raw_bytes) = sshboss_crypto::digests::hex_decode(&hex_candidate).filter(|b| b.len() == 32) {
+            let b64_unpadded = BASE64
+                .encode(&raw_bytes)
+                .trim_end_matches('=')
+                .to_string();
+            if observed.sha256_fingerprint == format!("SHA256:{b64_unpadded}") {
+                return true;
             }
         }
     }
     false
-}
-
-fn hex_decode(hex: &str) -> Result<Vec<u8>, ()> {
-    sshboss_crypto::digests::hex_decode(hex).ok_or(())
 }
 
 fn is_valid_spki_pin_list(spec: &str) -> bool {
@@ -204,35 +199,13 @@ impl Default for ParsedSiteSpec {
     }
 }
 
-fn percent_decode_strict(input: &str, context: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(format!(
-                    "Invalid percent-encoding in URL {context}."
-                ));
-            }
-            let hi = (bytes[i + 1] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("Invalid percent-encoding in URL {context}."))?;
-            let lo = (bytes[i + 2] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("Invalid percent-encoding in URL {context}."))?;
-            let byte = ((hi << 4) | lo) as u8;
-            if byte == 0 {
-                return Err(format!("NUL byte (%00) is not allowed in URL {context}."));
-            }
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
+fn percent_decode_component(input: &str, context: &str) -> Result<String, String> {
+    let bytes = percent_decode_strict(input)
+        .ok_or_else(|| format!("Invalid percent-encoding in URL {context}."))?;
+    if bytes.contains(&0) {
+        return Err(format!("NUL byte (%00) is not allowed in URL {context}."));
     }
-    String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 in URL {context}: {e}"))
+    String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 in URL {context}: {e}"))
 }
 
 /// Strictly parses a session URL (`sftp://`, `ssh://`, `scp://`, `ftp://`, `ftps://`, `ftpes://`,
@@ -301,10 +274,10 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
     let (username, password) = if let Some(ui) = userinfo_opt {
         match ui.split_once(':') {
             Some((u, p)) => (
-                percent_decode_strict(u, "username")?,
-                Some(percent_decode_strict(p, "password")?),
+                percent_decode_component(u, "username")?,
+                Some(percent_decode_component(p, "password")?),
             ),
-            None => (percent_decode_strict(ui, "username")?, None),
+            None => (percent_decode_component(ui, "username")?, None),
         }
     } else {
         (String::new(), None)
@@ -334,9 +307,9 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
         }
         if let Some((h, port_str)) = hostport.split_once(':') {
             let p = parse_strict_port(port_str)?;
-            (percent_decode_strict(h, "host")?, p, true)
+            (percent_decode_component(h, "host")?, p, true)
         } else {
-            (percent_decode_strict(hostport, "host")?, default_port, false)
+            (percent_decode_component(hostport, "host")?, default_port, false)
         }
     };
 
@@ -353,7 +326,7 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
     } else if raw_path == "/" {
         "/".to_string()
     } else {
-        let decoded = percent_decode_strict(raw_path, "path")?;
+        let decoded = percent_decode_component(raw_path, "path")?;
         if decoded.len() > 1 {
             decoded.trim_end_matches('/').to_string()
         } else {

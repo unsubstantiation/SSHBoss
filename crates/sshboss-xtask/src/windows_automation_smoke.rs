@@ -9,7 +9,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -84,10 +84,6 @@ fn seed_webdav_file(port: u16, path: &str, body: &[u8]) -> Result<(), String> {
         return Err(format!("WebDAV PUT {path} failed: {status_line}"));
     }
     Ok(())
-}
-
-fn escape_github_workflow_error(msg: &str) -> String {
-    crate::smoke_support::escape_github_workflow_command(msg)
 }
 
 pub fn format_reply(status: u16, payload_text: &str) -> String {
@@ -260,18 +256,7 @@ fn run_automation_inner(binary: &Path, timeout_seconds: u64) -> Result<(), Strin
         return Err(format!("GUI binary not found: {}", binary.display()));
     }
 
-    let base = std::env::var_os("RUNNER_TEMP")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = base.join(format!(
-        "sshboss-automation-{}-{nanos}",
-        std::process::id()
-    ));
+    let root = crate::smoke_support::create_temp_dir("sshboss-automation")?;
     let app_dir = root.join("application directory");
     let config_dir = root.join("configuration");
     let working_dir = root.join("unrelated working directory");
@@ -604,7 +589,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     if let Err(err) = run_automation_inner(&binary, timeout_seconds) {
         println!(
             "::error title=Windows automation smoke::{}",
-            escape_github_workflow_error(&err)
+            crate::smoke_support::escape_github_workflow_command(&err)
         );
         return Err(err);
     }

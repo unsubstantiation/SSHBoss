@@ -1,5 +1,5 @@
 //! Portable digest and checksum helpers (`SHA-256`, `SHA-384`, `SHA-512`, `SHA-1`, `MD5`, `CRC32`)
-//! plus lowercase/uppercase hex codecs.
+//! plus the lowercase hex codec.
 
 use crc32fast::Hasher as Crc32Hasher;
 use md5::{Digest as _, Md5};
@@ -7,12 +7,19 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
+/// HMAC-SHA256 over the concatenation of `parts`.
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    for part in parts {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
 /// HMAC-SHA256 for keyed fingerprints. Callers must use a distinct domain
 /// prefix in `data` when the same key is used for other purposes.
 pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(data);
-    hex_encode(&mac.finalize().into_bytes())
+    hex_encode(&hmac_sha256(key, &[data]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,55 +90,40 @@ impl StreamingHasher {
         }
     }
 
-    pub fn finalize_hex(self) -> String {
+    pub fn finalize(self) -> Vec<u8> {
         match self {
-            Self::Sha256(h) => {
-                let out: [u8; 32] = h.finalize().into();
-                hex_encode(&out)
-            }
-            Self::Sha384(h) => {
-                let out: [u8; 48] = h.finalize().into();
-                hex_encode(&out)
-            }
-            Self::Sha512(h) => {
-                let out: [u8; 64] = h.finalize().into();
-                hex_encode(&out)
-            }
-            Self::Sha1(h) => {
-                let out: [u8; 20] = h.finalize().into();
-                hex_encode(&out)
-            }
-            Self::Md5(h) => {
-                let out: [u8; 16] = h.finalize().into();
-                hex_encode(&out)
-            }
-            Self::Crc32(h) => format!("{:08x}", h.finalize()),
+            Self::Sha256(h) => h.finalize().to_vec(),
+            Self::Sha384(h) => h.finalize().to_vec(),
+            Self::Sha512(h) => h.finalize().to_vec(),
+            Self::Sha1(h) => h.finalize().to_vec(),
+            Self::Md5(h) => h.finalize().to_vec(),
+            Self::Crc32(h) => h.finalize().to_be_bytes().to_vec(),
         }
     }
-}
 
-/// Alias used across streaming protocol engines (`sftp`, `scp`, `webdav`, `s3`, `ftp`).
-pub type DigestHasher = StreamingHasher;
-
-pub fn compute_digest(algorithm: DigestAlgorithm, data: &[u8]) -> Vec<u8> {
-    match algorithm {
-        DigestAlgorithm::Sha256 => sha256_bytes(data).to_vec(),
-        DigestAlgorithm::Sha384 => sha384_bytes(data).to_vec(),
-        DigestAlgorithm::Sha512 => sha512_bytes(data).to_vec(),
-        DigestAlgorithm::Sha1 => sha1_bytes(data).to_vec(),
-        DigestAlgorithm::Md5 => md5_bytes(data).to_vec(),
-        DigestAlgorithm::Crc32 => crc32_u32(data).to_be_bytes().to_vec(),
+    pub fn finalize_hex(self) -> String {
+        hex_encode(&self.finalize())
     }
 }
 
-pub fn compute_digest_hex(algorithm: DigestAlgorithm, data: &[u8]) -> String {
-    match algorithm {
-        DigestAlgorithm::Sha256 => sha256_hex(data),
-        DigestAlgorithm::Sha384 => sha384_hex(data),
-        DigestAlgorithm::Sha512 => sha512_hex(data),
-        DigestAlgorithm::Sha1 => sha1_hex(data),
-        DigestAlgorithm::Md5 => md5_hex(data),
-        DigestAlgorithm::Crc32 => crc32_hex(data),
+pub fn compute_digest(algorithm: DigestAlgorithm, data: &[u8]) -> Vec<u8> {
+    let mut hasher = StreamingHasher::new(algorithm);
+    hasher.update(data);
+    hasher.finalize()
+}
+
+/// The lowercase hex digest of everything `source` holds.
+pub fn digest_reader_hex(
+    algorithm: DigestAlgorithm,
+    mut source: impl std::io::Read,
+) -> std::io::Result<String> {
+    let mut hasher = StreamingHasher::new(algorithm);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match source.read(&mut buf)? {
+            0 => return Ok(hasher.finalize_hex()),
+            n => hasher.update(&buf[..n]),
+        }
     }
 }
 
@@ -173,56 +165,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex_encode(&sha256_bytes(data))
 }
 
-pub fn sha384_bytes(data: &[u8]) -> [u8; 48] {
-    let mut hasher = Sha384::new();
-    hasher.update(data);
-    hasher.finalize().into()
-}
-
-pub fn sha384_hex(data: &[u8]) -> String {
-    hex_encode(&sha384_bytes(data))
-}
-
-pub fn sha512_bytes(data: &[u8]) -> [u8; 64] {
-    let mut hasher = Sha512::new();
-    hasher.update(data);
-    hasher.finalize().into()
-}
-
-pub fn sha512_hex(data: &[u8]) -> String {
-    hex_encode(&sha512_bytes(data))
-}
-
-pub fn sha1_bytes(data: &[u8]) -> [u8; 20] {
-    let mut hasher = Sha1::new();
-    hasher.update(data);
-    hasher.finalize().into()
-}
-
-pub fn sha1_hex(data: &[u8]) -> String {
-    hex_encode(&sha1_bytes(data))
-}
-
-pub fn md5_bytes(data: &[u8]) -> [u8; 16] {
-    let mut hasher = Md5::new();
-    hasher.update(data);
-    hasher.finalize().into()
-}
-
-pub fn md5_hex(data: &[u8]) -> String {
-    hex_encode(&md5_bytes(data))
-}
-
-pub fn crc32_u32(data: &[u8]) -> u32 {
-    let mut hasher = Crc32Hasher::new();
-    hasher.update(data);
-    hasher.finalize()
-}
-
-pub fn crc32_hex(data: &[u8]) -> String {
-    format!("{:08x}", crc32_u32(data))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,22 +177,24 @@ mod tests {
 
     #[test]
     fn standard_abc_vectors_match_published_digests() {
+        let hex = |algorithm, data: &[u8]| hex_encode(&compute_digest(algorithm, data));
         let msg = b"abc";
         assert_eq!(
             sha256_hex(msg),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(
-            sha384_hex(msg),
+            hex(DigestAlgorithm::Sha384, msg),
             "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
         );
         assert_eq!(
-            sha512_hex(msg),
+            hex(DigestAlgorithm::Sha512, msg),
             "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
         );
-        assert_eq!(sha1_hex(msg), "a9993e364706816aba3e25717850c26c9cd0d89d");
-        assert_eq!(md5_hex(msg), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(crc32_hex(b"123456789"), "cbf43926");
+        assert_eq!(hex(DigestAlgorithm::Sha256, msg), sha256_hex(msg));
+        assert_eq!(hex(DigestAlgorithm::Sha1, msg), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(hex(DigestAlgorithm::Md5, msg), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(hex(DigestAlgorithm::Crc32, b"123456789"), "cbf43926");
     }
 
     #[test]
@@ -268,9 +212,8 @@ mod tests {
             stream.update(b"world");
             let streamed = stream.finalize_hex();
             let parsed = DigestAlgorithm::parse(alg.canonical_name()).unwrap();
-            let mut full = StreamingHasher::new(parsed);
-            full.update(b"hello world");
-            assert_eq!(streamed, full.finalize_hex());
+            assert_eq!(streamed, hex_encode(&compute_digest(parsed, b"hello world")));
+            assert_eq!(streamed, digest_reader_hex(alg, &b"hello world"[..]).unwrap());
         }
     }
 }

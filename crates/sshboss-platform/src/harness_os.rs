@@ -211,7 +211,6 @@ mod win_imp {
     use std::collections::{BTreeSet, VecDeque};
     use std::ffi::c_void;
     use std::net::{Ipv4Addr, Ipv6Addr};
-    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::thread;
     use std::time::Duration;
@@ -486,11 +485,7 @@ mod win_imp {
     }
 
     fn path_to_wide_null(path: &Path) -> Vec<u16> {
-        crate::windows::to_extended_length_path(path)
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
+        crate::windows::to_wide_null(&crate::windows::to_extended_length_path(path))
     }
 
     fn wide_ptr_to_string(ptr: *const u16) -> String {

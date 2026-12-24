@@ -64,42 +64,35 @@ pub fn rewrite_debian_control_version(control_text: &str, new_version: &str) -> 
     Ok(out)
 }
 
-pub fn find_built_deb_in_dir(parent_dir: &Path) -> Result<PathBuf, String> {
+/// The `sshboss_<middle>.deb` files directly in `parent_dir` whose middle part
+/// `accept` takes, in name order.
+fn debs_in_dir(parent_dir: &Path, accept: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>, String> {
     let entries = fs::read_dir(parent_dir)
         .map_err(|e| format!("read {}: {e}", parent_dir.display()))?;
-    let mut candidates: Vec<PathBuf> = entries
+    let mut found: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
                 && p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("sshboss_") && n.ends_with(".deb"))
+                    .and_then(|n| n.strip_prefix("sshboss_")?.strip_suffix(".deb"))
+                    .is_some_and(&accept)
         })
         .collect();
-    candidates.sort();
-    candidates
+    found.sort();
+    Ok(found)
+}
+
+pub fn find_built_deb_in_dir(parent_dir: &Path) -> Result<PathBuf, String> {
+    debs_in_dir(parent_dir, |_| true)?
         .into_iter()
         .next()
         .ok_or_else(|| format!("no sshboss_*.deb found under {}", parent_dir.display()))
 }
 
 pub fn find_exactly_one_deb_in_dir(parent_dir: &Path) -> Result<PathBuf, String> {
-    let entries = fs::read_dir(parent_dir)
-        .map_err(|e| format!("read {}: {e}", parent_dir.display()))?;
-    let mut candidates: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.starts_with("sshboss_")
-                        && n.ends_with(".deb")
-                        && n["sshboss_".len()..n.len() - ".deb".len()].contains('_')
-                })
-        })
-        .collect();
-    candidates.sort();
+    let mut candidates = debs_in_dir(parent_dir, |middle| middle.contains('_'))?;
     if candidates.len() != 1 {
         let msg = format!("Expected exactly one .deb, found {}", candidates.len());
         eprintln!("::error::{msg}");

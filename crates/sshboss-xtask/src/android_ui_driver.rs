@@ -848,8 +848,7 @@ mod tests {
             crate::read_text_lf(root.join("crates/sshboss-platform/src/android_host.rs")).unwrap();
         for fragment in [
             "no_backup_dir.join(\"biometric-vault-v1\")",
-            "open_private_temp_file(&temp)",
-            "replace_private_file(&temp, &self.credential_file)",
+            "write_durable_private_file(&self.credential_file, &envelope)",
         ] {
             assert!(rust_host.contains(fragment), "rust biometric store missing {fragment}");
         }
@@ -857,8 +856,8 @@ mod tests {
         let unlock_start = host.find("pub async fn sshboss_biometric_unlock").unwrap();
         let unlock_end = host.find("pub async fn sshboss_biometric_disable").unwrap();
         let unlock = &host[unlock_start..unlock_end];
-        assert!(unlock.contains("\"/api/vault/unlock\""));
-        assert!(unlock.contains("\"vault\"] != \"locked\""));
+        assert!(unlock.contains("if !vault_is(&app, \"locked\")"));
+        assert!(unlock.contains("unlock_vault(&app, &password)"));
         assert!(!unlock.contains("\"password\": password"));
     }
 }

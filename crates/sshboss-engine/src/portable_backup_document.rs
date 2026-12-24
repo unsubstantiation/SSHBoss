@@ -13,7 +13,7 @@ use std::fmt;
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
-use sshboss_platform::terminal::civil_from_days;
+use sshboss_types::date::utc_ymdhms;
 use crate::backup_comparison::{SecretSnapshot, Snapshot};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -92,6 +92,30 @@ impl<'de> Deserialize<'de> for UniqueValue {
     }
 }
 
+/// Reads a map whose keys may not repeat into `into`, which keeps what was read
+/// so far when this fails. `refusals` are the errors for too many entries and
+/// for a repeated key; `take` moves the value out of its zeroizing guard.
+fn read_unique_map<'de, A: MapAccess<'de>, G: Deserialize<'de>, T>(
+    mut map: A,
+    into: &mut BTreeMap<String, T>,
+    limit: usize,
+    refusals: [&str; 2],
+    take: impl Fn(&mut G) -> T,
+) -> Result<(), A::Error> {
+    while let Some(key) = map.next_key::<String>()? {
+        let mut key = Zeroizing::new(key);
+        if into.len() >= limit {
+            return Err(serde::de::Error::custom(refusals[0]));
+        }
+        if into.contains_key(key.as_str()) {
+            return Err(serde::de::Error::custom(refusals[1]));
+        }
+        let mut value = map.next_value::<G>()?;
+        into.insert(std::mem::take(&mut *key), take(&mut value));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct UniqueItems(BTreeMap<String, serde_json::Value>);
 impl Drop for UniqueItems {
@@ -108,19 +132,10 @@ impl<'de> Deserialize<'de> for UniqueItems {
         impl<'de> Visitor<'de> for ItemsVisitor {
             type Value = UniqueItems;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a map of uniquely named backup items") }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 let mut result = UniqueItems::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    let mut key = Zeroizing::new(key);
-                    if result.0.len() >= MAX_ITEMS_PER_CATEGORY {
-                        return Err(serde::de::Error::custom("Too many backup items"));
-                    }
-                    if result.0.contains_key(key.as_str()) {
-                        return Err(serde::de::Error::custom("Duplicate backup item"));
-                    }
-                    let mut value = map.next_value::<UniqueValue>()?;
-                    result.0.insert(std::mem::take(&mut *key), std::mem::take(&mut value.0));
-                }
+                read_unique_map(map, &mut result.0, MAX_ITEMS_PER_CATEGORY, ["Too many backup items", "Duplicate backup item"],
+                    |value: &mut UniqueValue| std::mem::take(&mut value.0))?;
                 Ok(result)
             }
         }
@@ -139,19 +154,10 @@ impl<'de> Deserialize<'de> for UniqueCategories {
         impl<'de> Visitor<'de> for CategoriesVisitor {
             type Value = UniqueCategories;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a map of uniquely named backup categories") }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 let mut result = UniqueCategories::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    let mut key = Zeroizing::new(key);
-                    if result.0.len() >= CATEGORIES.len() {
-                        return Err(serde::de::Error::custom("Too many backup categories"));
-                    }
-                    if result.0.contains_key(key.as_str()) {
-                        return Err(serde::de::Error::custom("Duplicate backup category"));
-                    }
-                    let mut items = map.next_value::<UniqueItems>()?;
-                    result.0.insert(std::mem::take(&mut *key), std::mem::take(&mut items.0));
-                }
+                read_unique_map(map, &mut result.0, CATEGORIES.len(), ["Too many backup categories", "Duplicate backup category"],
+                    |items: &mut UniqueItems| std::mem::take(&mut items.0))?;
                 Ok(result)
             }
         }
@@ -217,9 +223,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<SecretSnapshot, String> {
 
 /// Shared backup filename, in UTC with an hour-resolution timestamp.
 pub fn timestamped_filename(unix_seconds: u64) -> String {
-    let days = (unix_seconds / 86_400) as i64;
-    let (year, month, day) = civil_from_days(days);
-    let hour = (unix_seconds % 86_400) / 3_600;
+    let (year, month, day, hour, ..) = utc_ymdhms(unix_seconds as i64);
     format!("keys-{:02}-{month:02}-{day:02}-{hour:02}.sshboss", year % 100)
 }
 

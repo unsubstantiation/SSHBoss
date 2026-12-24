@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use rand::Rng;
+use sshboss_crypto::random::unique_hex;
 use sshboss_engine::transfer::{download_directory_recursive, upload_directory_recursive};
 use sshboss_platform::gui_os::create_local_symlink_path;
 use sshboss_platform::{saf_document_too_large, MAX_SAF_DOCUMENT_BYTES};
@@ -134,27 +134,27 @@ fn unique_local_target(target: &Path) -> PathBuf {
     if matches!(local_destination_state(target), LocalDestinationState::Missing) {
         return target.to_path_buf();
     }
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = sshboss_platform::parent_dir(target);
     let file_name = target
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "item".to_string());
+    first_free_name(&file_name, |name| parent.join(name), |candidate| {
+        matches!(local_destination_state(candidate), LocalDestinationState::Missing)
+    })
+}
+
+/// The first of `stem (1).ext`, `stem (2).ext`, ... that is proven free, or a
+/// random name when none of them is.
+fn first_free_name<T>(file_name: &str, join: impl Fn(&str) -> T, is_free: impl Fn(&T) -> bool) -> T {
     let (stem, ext) = match file_name.rfind('.') {
-        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
-        _ => (file_name.as_str(), ""),
+        Some(idx) if idx > 0 => file_name.split_at(idx),
+        _ => (file_name, ""),
     };
-    for n in 1..10_000 {
-        let candidate = parent.join(format!("{stem} ({n}){ext}"));
-        if matches!(local_destination_state(&candidate), LocalDestinationState::Missing) {
-            return candidate;
-        }
-    }
-    let mut rnd = [0u8; 4];
-    rand::rng().fill_bytes(&mut rnd);
-    parent.join(format!(
-        "{stem}-{}{ext}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ))
+    (1..10_000)
+        .map(|n| join(&format!("{stem} ({n}){ext}")))
+        .find(is_free)
+        .unwrap_or_else(|| join(&format!("{stem}-{}{ext}", unique_hex(4))))
 }
 
 pub fn remove_path_any(path: &Path) -> Result<(), String> {
@@ -381,10 +381,8 @@ pub(super) fn local_copy_recursive(
             apply_local_permissions(&copied_target, mode);
         }
         if !flags.preserve_time {
-            if let Ok(now_secs) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                let now = now_secs.as_secs() as i64;
-                apply_local_file_times(&copied_target, now, now);
-            }
+            let now = sshboss_types::date::unix_now() as i64;
+            apply_local_file_times(&copied_target, now, now);
         }
     }
     if let Some(kb) = flags.speed_kbytes_per_sec.filter(|&s| s > 0) {
@@ -439,11 +437,9 @@ fn local_copy_leaf(
                 ConflictPolicy::Overwrite => {
                     // Create the replacement first, in the same directory so
                     // relative link targets retain their intended spelling.
-                    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+                    let parent = sshboss_platform::parent_dir(target);
                     for _ in 0..8 {
-                        let mut random = [0u8; 16];
-                        rand::rng().fill_bytes(&mut random);
-                        let stage = parent.join(format!(".sshboss-link-{}", sshboss_crypto::digests::hex_encode(&random)));
+                        let stage = parent.join(format!(".sshboss-link-{}", unique_hex(16)));
                         match create_local_symlink_path(&link_dest, &stage) {
                             Ok(()) => {
                                 if cancel.load(Ordering::SeqCst) {
@@ -496,15 +492,9 @@ fn local_copy_leaf(
         }
     }
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = sshboss_platform::parent_dir(target);
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let tmp_name = format!(
-        ".sshboss-part-{}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    let tmp_path = parent.join(tmp_name);
+    let tmp_path = parent.join(format!(".sshboss-part-{}", unique_hex(8)));
 
     let mut created_tmp = false;
     let copy_res = (|| -> Result<(), String> {
@@ -589,31 +579,20 @@ fn split_fs_parent(target: &str) -> (String, String) {
     (parent, leaf)
 }
 
-/// The `{stem} ({n}){ext}` search of `unique_local_target` over `LocalFs`,
-/// so a renamed copy lands on the same name whatever side it lands on.
+/// The search of `unique_local_target` over `LocalFs`, so a renamed copy lands
+/// on the same name whatever side it lands on.
 fn unique_fs_target(fs: &dyn LocalFs, target: &str) -> String {
     // Only a name whose absence was proven is offered here. A stat that could not
     // be made does not mean "free": on an OS path it keeps the search going, and
-    // the random name below stays the last resort it already was. A granted
-    // folder cannot prove absence at all - see `destination_state` - so it reads
-    // as free there, exactly as it did before this checked.
+    // the random name stays the last resort. A granted folder cannot prove
+    // absence at all - see `destination_state` - so it reads as free there.
     if matches!(destination_state(fs, target), DestinationState::Missing) {
         return target.to_string();
     }
     let (parent, file_name) = split_fs_parent(target);
-    let (stem, ext) = match file_name.rfind('.') {
-        Some(idx) if idx > 0 => (file_name[..idx].to_string(), file_name[idx..].to_string()),
-        _ => (file_name.clone(), String::new()),
-    };
-    for n in 1..10_000 {
-        let candidate = join_fs_child(&parent, &format!("{stem} ({n}){ext}"));
-        if matches!(destination_state(fs, &candidate), DestinationState::Missing) {
-            return candidate;
-        }
-    }
-    let mut rnd = [0u8; 4];
-    rand::rng().fill_bytes(&mut rnd);
-    join_fs_child(&parent, &format!("{stem}-{}{ext}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    first_free_name(&file_name, |name| join_fs_child(&parent, name), |candidate| {
+        matches!(destination_state(fs, candidate), DestinationState::Missing)
+    })
 }
 
 /// The `compute_local_size` walk over `LocalFs`: stats only, so the bridge
@@ -657,18 +636,12 @@ pub(super) fn execute_local_item_fs(
         if src.is_dir {
             return Err(crate::RESUME_OR_APPEND_FILES_ONLY.to_string());
         }
-        if crate::is_saf_path(target) && !fs.supports_saf_append() {
-            return Err(crate::GRANTED_FOLDER_APPEND_UNSUPPORTED.to_string());
-        }
         if src.size > MAX_SAF_DOCUMENT_BYTES {
             let name = sshboss_platform::saf_display_name(&src.name, source);
             return Err(saf_document_too_large(&name, src.size));
         }
         let written = if crate::is_saf_path(source) {
-            let stage = tempfile::Builder::new()
-                .prefix("sshboss-saf-append-")
-                .rand_bytes(16)
-                .tempdir()
+            let stage = sshboss_engine::transfer::stage_dir("sshboss-saf-append-")
                 .map_err(|e| format!("Cannot create staging directory: {e}"))?;
             let staged_file = stage.path().join("contents");
             fs.stage_to_file(source, &staged_file)
@@ -1027,12 +1000,7 @@ pub(super) async fn execute_remote_to_remote(
         }
     }
 
-    let mut rnd = [0u8; 8];
-    rand::rng().fill_bytes(&mut rnd);
-    let stage_dir = staging_root.join(format!(
-        "r2r-{}",
-        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ));
+    let stage_dir = staging_root.join(format!("r2r-{}", unique_hex(8)));
     std::fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
 
     let mut logger = SessionLogger::open(None, 0, false, None, None, false, "").unwrap();

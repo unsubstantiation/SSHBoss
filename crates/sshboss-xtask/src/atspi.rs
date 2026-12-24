@@ -1,10 +1,11 @@
 //! Minimal pure-Rust D-Bus wire-protocol client and AT-SPI2 accessibility client.
 //!
 //! Replaces the `python3-pyatspi` dependency used by the Linux X11 desktop vault
-//! lifecycle and native GTK file-chooser smoke harness, with zero external crates
-//! beyond the Rust standard library.
+//! lifecycle and native GTK file-chooser smoke harness.
 
 use std::fmt;
+
+use sshboss_crypto::encoding::percent_decode_strict;
 
 /// AT-SPI2 `AtspiStateType` bit positions in `org.a11y.atspi.Accessible.GetState() -> au`.
 pub const STATE_FOCUSED: u32 = 12;
@@ -221,28 +222,8 @@ pub enum DbusUnixAddr {
 }
 
 fn percent_decode(input: &str) -> Result<Vec<u8>, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(format!("truncated percent-escape in D-Bus address: {input}"));
-            }
-            let hi = (bytes[i + 1] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))?;
-            let lo = (bytes[i + 2] as char)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    Ok(out)
+    percent_decode_strict(input)
+        .ok_or_else(|| format!("invalid percent-escape in D-Bus address: {input}"))
 }
 
 /// Parse the first `unix:` entry in a `;`-separated D-Bus address string.
@@ -281,11 +262,7 @@ pub fn parse_dbus_unix_address(address: &str) -> Result<DbusUnixAddr, String> {
 
 /// Encode a decimal UID string as lowercase ASCII hex for SASL `AUTH EXTERNAL`.
 pub fn sasl_external_hex(uid_decimal: &str) -> String {
-    let mut out = String::with_capacity(uid_decimal.len() * 2);
-    for &b in uid_decimal.as_bytes() {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    sshboss_crypto::digests::hex_encode(uid_decimal.as_bytes())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1010,6 +987,21 @@ mod a11y_client {
         conn: DbusConnection,
     }
 
+    fn no_args() -> (&'static str, DbusWriter) {
+        ("", DbusWriter::new())
+    }
+
+    /// Reads one child reference. An empty bus name stands for the parent's.
+    fn read_child_ref(r: &mut DbusReader<'_>, parent: &AtspiRef) -> Result<AtspiRef, DbusError> {
+        r.align(8)?;
+        let mut bus_name = r.read_str()?;
+        let path = r.read_str()?;
+        if bus_name.is_empty() {
+            bus_name.clone_from(&parent.bus_name);
+        }
+        Ok(AtspiRef { bus_name, path })
+    }
+
     impl AtspiClient {
         pub fn connect() -> Result<Self, String> {
             let addr = resolve_a11y_bus_address()?;
@@ -1026,113 +1018,62 @@ mod a11y_client {
             AtspiRef::desktop_root()
         }
 
-        pub fn get_property_string(
+        /// Calls `method` on `obj` and reads the reply with `read`.
+        fn call<T>(
             &mut self,
             obj: &AtspiRef,
             iface: &str,
-            prop: &str,
-        ) -> Result<String, String> {
-            let mut w = DbusWriter::new();
-            w.write_str(iface);
-            w.write_str(prop);
+            method: &str,
+            args: (&str, DbusWriter),
+            read: impl FnOnce(&mut DbusReader<'_>) -> Result<T, DbusError>,
+        ) -> Result<T, String> {
+            let (signature, body) = args;
             let reply = self
                 .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_PROPERTIES,
-                    "Get",
-                    "ss",
-                    w.into_bytes(),
-                )
+                .call(&obj.bus_name, &obj.path, iface, method, signature, body.into_bytes())
                 .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            let vsig = r.read_signature().map_err(|e| e.to_string())?;
-            if vsig != "s" {
-                return Err(format!("expected variant 's' for {iface}.{prop}, got {vsig:?}"));
-            }
-            r.read_str().map_err(|e| e.to_string())
+            read(&mut DbusReader::new(&reply.body, reply.endian)).map_err(|e| e.to_string())
         }
 
-        pub fn get_property_i32(
+        /// Reads property `prop`, whose value must have the type `signature`.
+        fn get_property<T>(
             &mut self,
             obj: &AtspiRef,
             iface: &str,
             prop: &str,
-        ) -> Result<i32, String> {
+            signature: &str,
+            read: impl FnOnce(&mut DbusReader<'_>) -> Result<T, DbusError>,
+        ) -> Result<T, String> {
             let mut w = DbusWriter::new();
             w.write_str(iface);
             w.write_str(prop);
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_PROPERTIES,
-                    "Get",
-                    "ss",
-                    w.into_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            let vsig = r.read_signature().map_err(|e| e.to_string())?;
-            if vsig != "i" {
-                return Err(format!("expected variant 'i' for {iface}.{prop}, got {vsig:?}"));
-            }
-            r.read_i32().map_err(|e| e.to_string())
+            self.call(obj, IFACE_PROPERTIES, "Get", ("ss", w), |r| {
+                let found = r.read_signature()?;
+                if found != signature {
+                    return Err(DbusError::Protocol(format!(
+                        "expected variant '{signature}' for {iface}.{prop}, got {found:?}"
+                    )));
+                }
+                read(r)
+            })
         }
 
         pub fn name(&mut self, obj: &AtspiRef) -> Result<String, String> {
-            self.get_property_string(obj, IFACE_ACCESSIBLE, "Name")
+            self.get_property(obj, IFACE_ACCESSIBLE, "Name", "s", |r| r.read_str())
         }
 
         pub fn role_name(&mut self, obj: &AtspiRef) -> Result<String, String> {
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_ACCESSIBLE,
-                    "GetRole",
-                    "",
-                    Vec::new(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            let role = r.read_u32().map_err(|e| e.to_string())?;
+            let role = self.call(obj, IFACE_ACCESSIBLE, "GetRole", no_args(), |r| r.read_u32())?;
             if let Some(known) = role_name_from_id(role) {
                 return Ok(known.to_string());
             }
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_ACCESSIBLE,
-                    "GetRoleName",
-                    "",
-                    Vec::new(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_str().map_err(|e| e.to_string())
+            self.call(obj, IFACE_ACCESSIBLE, "GetRoleName", no_args(), |r| r.read_str())
         }
 
         pub fn states(&mut self, obj: &AtspiRef) -> Result<Vec<u32>, String> {
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_ACCESSIBLE,
-                    "GetState",
-                    "",
-                    Vec::new(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_array(4, |ar| ar.read_u32())
-                .map_err(|e| e.to_string())
+            self.call(obj, IFACE_ACCESSIBLE, "GetState", no_args(), |r| {
+                r.read_array(4, |ar| ar.read_u32())
+            })
         }
 
         pub fn has_state(&mut self, obj: &AtspiRef, state: u32) -> Result<bool, String> {
@@ -1141,83 +1082,30 @@ mod a11y_client {
         }
 
         pub fn children(&mut self, obj: &AtspiRef) -> Result<Vec<AtspiRef>, String> {
-            match self.conn.call(
-                &obj.bus_name,
-                &obj.path,
-                IFACE_ACCESSIBLE,
-                "GetChildren",
-                "",
-                Vec::new(),
-            ) {
-                Ok(reply) => {
-                    let mut r = DbusReader::new(&reply.body, reply.endian);
-                    let refs = r
-                        .read_array(8, |ar| {
-                            ar.align(8)?;
-                            let mut bus_name = ar.read_str()?;
-                            let path = ar.read_str()?;
-                            if bus_name.is_empty() {
-                                bus_name.clone_from(&obj.bus_name);
-                            }
-                            Ok(AtspiRef { bus_name, path })
-                        })
-                        .map_err(|e| e.to_string())?;
-                    Ok(refs.into_iter().filter(|c| !c.is_null()).collect())
-                }
-                Err(_) => {
-                    let count = self.get_property_i32(obj, IFACE_ACCESSIBLE, "ChildCount")?;
-                    if count <= 0 {
-                        return Ok(Vec::new());
-                    }
-                    let mut out = Vec::with_capacity(count as usize);
-                    for i in 0..count {
-                        let mut w = DbusWriter::new();
-                        w.write_i32(i);
-                        let Ok(reply) = self.conn.call(
-                            &obj.bus_name,
-                            &obj.path,
-                            IFACE_ACCESSIBLE,
-                            "GetChildAtIndex",
-                            "i",
-                            w.into_bytes(),
-                        ) else {
-                            continue;
-                        };
-                        let mut r = DbusReader::new(&reply.body, reply.endian);
-                        if r.align(8).is_err() {
-                            continue;
-                        }
-                        let (Ok(mut bus_name), Ok(path)) = (r.read_str(), r.read_str()) else {
-                            continue;
-                        };
-                        if bus_name.is_empty() {
-                            bus_name.clone_from(&obj.bus_name);
-                        }
-                        let child = AtspiRef { bus_name, path };
-                        if !child.is_null() {
-                            out.push(child);
-                        }
-                    }
-                    Ok(out)
-                }
+            let children = self.call(obj, IFACE_ACCESSIBLE, "GetChildren", no_args(), |r| {
+                r.read_array(8, |ar| read_child_ref(ar, obj))
+            });
+            if let Ok(refs) = children {
+                return Ok(refs.into_iter().filter(|child| !child.is_null()).collect());
             }
+            let count =
+                self.get_property(obj, IFACE_ACCESSIBLE, "ChildCount", "i", |r| r.read_i32())?;
+            let mut out = Vec::new();
+            for index in 0..count {
+                let mut w = DbusWriter::new();
+                w.write_i32(index);
+                let child = self.call(obj, IFACE_ACCESSIBLE, "GetChildAtIndex", ("i", w), |r| {
+                    read_child_ref(r, obj)
+                });
+                out.extend(child.ok().filter(|child| !child.is_null()));
+            }
+            Ok(out)
         }
 
         pub fn interfaces(&mut self, obj: &AtspiRef) -> Result<Vec<String>, String> {
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_ACCESSIBLE,
-                    "GetInterfaces",
-                    "",
-                    Vec::new(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_array(4, |ar| ar.read_str())
-                .map_err(|e| e.to_string())
+            self.call(obj, IFACE_ACCESSIBLE, "GetInterfaces", no_args(), |r| {
+                r.read_array(4, |ar| ar.read_str())
+            })
         }
 
         pub fn has_editable_text(&mut self, obj: &AtspiRef) -> Result<bool, String> {
@@ -1228,35 +1116,11 @@ mod a11y_client {
         pub fn do_action(&mut self, obj: &AtspiRef, index: i32) -> Result<bool, String> {
             let mut w = DbusWriter::new();
             w.write_i32(index);
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_ACTION,
-                    "DoAction",
-                    "i",
-                    w.into_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_bool().map_err(|e| e.to_string())
+            self.call(obj, IFACE_ACTION, "DoAction", ("i", w), |r| r.read_bool())
         }
 
         pub fn grab_focus(&mut self, obj: &AtspiRef) -> Result<bool, String> {
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_COMPONENT,
-                    "GrabFocus",
-                    "",
-                    Vec::new(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_bool().map_err(|e| e.to_string())
+            self.call(obj, IFACE_COMPONENT, "GrabFocus", no_args(), |r| r.read_bool())
         }
 
         pub fn get_text(
@@ -1268,37 +1132,13 @@ mod a11y_client {
             let mut w = DbusWriter::new();
             w.write_i32(start_offset);
             w.write_i32(end_offset);
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_TEXT,
-                    "GetText",
-                    "ii",
-                    w.into_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_str().map_err(|e| e.to_string())
+            self.call(obj, IFACE_TEXT, "GetText", ("ii", w), |r| r.read_str())
         }
 
         pub fn set_text_contents(&mut self, obj: &AtspiRef, text: &str) -> Result<bool, String> {
             let mut w = DbusWriter::new();
             w.write_str(text);
-            let reply = self
-                .conn
-                .call(
-                    &obj.bus_name,
-                    &obj.path,
-                    IFACE_EDITABLE_TEXT,
-                    "SetTextContents",
-                    "s",
-                    w.into_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
-            let mut r = DbusReader::new(&reply.body, reply.endian);
-            r.read_bool().map_err(|e| e.to_string())
+            self.call(obj, IFACE_EDITABLE_TEXT, "SetTextContents", ("s", w), |r| r.read_bool())
         }
 
         /// Depth-first traversal (bounded at depth 24) yielding all descendants with

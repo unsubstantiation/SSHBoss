@@ -11,7 +11,7 @@ use sshboss_platform::terminal::LocalMetadataInfo;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::listing::{civil_from_days, parse_unix_listing_line};
+use crate::listing::parse_unix_listing_line;
 use crate::ssh::{SshConnectConfig, SshConnection};
 use crate::tunnel::{connect_ssh_with_optional_jump, SshJumpTunnel};
 use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRequest};
@@ -19,8 +19,7 @@ use crate::{ProgressCallback, ProtoError, RateLimiter, RemoteSession, TransferRe
 const SCP_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_SCP_HEADER_LINE: usize = 8 * 1024;
 
-/// Quotes one word for a POSIX shell (`'...'`, turning embedded `'` into `'\''`),
-/// matching `ScpShellQuote` in `ScpClient.cpp`.
+/// Quotes one word for a POSIX shell (`'...'`, turning embedded `'` into `'\''`).
 pub fn scp_shell_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('\'');
@@ -130,7 +129,7 @@ pub fn scp_parse_header_line(line: &str) -> Result<ScpRecord, ProtoError> {
         b'T' => {
             let parts: Vec<&str> = trimmed[1..].split(' ').collect();
             if parts.len() != 4
-                || !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                || !parts.iter().all(|p| crate::listing::all_digits(p))
             {
                 return Err(ProtoError::Transport(format!(
                     "Malformed SCP timestamp header '{trimmed}'."
@@ -169,7 +168,7 @@ pub fn scp_parse_header_line(line: &str) -> Result<ScpRecord, ProtoError> {
             let (size_str, name) = after_mode.split_once(' ').ok_or_else(|| {
                 ProtoError::Transport(format!("Malformed SCP size/name in '{trimmed}'."))
             })?;
-            if size_str.is_empty() || !size_str.bytes().all(|b| b.is_ascii_digit()) {
+            if !crate::listing::all_digits(size_str) {
                 return Err(ProtoError::Transport(format!(
                     "Invalid size '{size_str}' in SCP header."
                 )));
@@ -213,13 +212,8 @@ pub fn scp_time_header_line(mtime: u64, atime: u64) -> String {
 
 /// Formats Unix seconds as POSIX `touch -t` UTC stamp (`YYYYMMDDhhmm.ss`).
 pub fn scp_touch_stamp(seconds_since_epoch: i64) -> String {
-    let ts = seconds_since_epoch.max(0);
-    let days = ts.div_euclid(86_400);
-    let rem = ts.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
+    let (year, month, day, hour, minute, second) =
+        sshboss_types::date::utc_ymdhms(seconds_since_epoch.max(0));
     format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}.{second:02}")
 }
 
@@ -385,6 +379,12 @@ impl ScpSession {
         }
     }
 
+    async fn run_on_path(&self, command: &str, remote_path: &str) -> Result<(), ProtoError> {
+        let path = prepare_remote_path(remote_path)?;
+        self.run_shell_checked(&format!("{command} -- {}", scp_shell_quote(&path))).await?;
+        Ok(())
+    }
+
     async fn run_ls(&self, flag: &str, path: &str) -> Result<(u32, String, String), ProtoError> {
         let quoted = scp_shell_quote(path);
         for (with_env, full_time) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -497,24 +497,15 @@ impl RemoteSession for ScpSession {
     }
 
     async fn mkdir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("mkdir -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("mkdir", remote_path).await
     }
 
     async fn remove_file(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("rm -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("rm", remote_path).await
     }
 
     async fn remove_dir(&self, remote_path: &str) -> Result<(), ProtoError> {
-        let norm = prepare_remote_path(remote_path)?;
-        self.run_shell_checked(&format!("rmdir -- {}", scp_shell_quote(&norm)))
-            .await?;
-        Ok(())
+        self.run_on_path("rmdir", remote_path).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), ProtoError> {
@@ -873,9 +864,7 @@ impl RemoteSession for ScpSession {
             None => (".", norm.as_str()),
         };
         validate_scp_received_name(leaf)?;
-        let mut rnd = [0u8; 16];
-        rand::Rng::fill_bytes(&mut rand::rng(), &mut rnd);
-        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = sshboss_crypto::random::unique_hex(16);
         let stage = if dir == "/" {
             format!("/.{leaf}.sshboss-scp-stage-{hex}")
         } else {
@@ -1111,7 +1100,7 @@ impl<'a> ScpDownloadPlan<'a> {
                 Ok(ScpTreeAction::Acknowledge)
             }
             ScpRecord::Directory { name, .. } => {
-                self.count_entry()?;
+                count_tree_entry(&mut self.entries, &self.options.bounds)?;
                 validate_scp_received_name(name)?;
                 let mtime = self.pending_mtime.take();
                 if self.stack.is_empty() {
@@ -1119,10 +1108,7 @@ impl<'a> ScpDownloadPlan<'a> {
                     return Ok(ScpTreeAction::EnterRoot { mtime });
                 }
                 if self.stack.len() > self.options.bounds.max_depth {
-                    return Err(ProtoError::Transport(format!(
-                        "SCP tree exceeds the directory nesting limit of {}.",
-                        self.options.bounds.max_depth
-                    )));
+                    return Err(too_deep(&self.options.bounds));
                 }
                 let path = self.stack.last().expect("a directory is open").join(name);
                 self.contained(&path)?;
@@ -1135,7 +1121,7 @@ impl<'a> ScpDownloadPlan<'a> {
                 Ok(ScpTreeAction::EnterDirectory { path, mtime })
             }
             ScpRecord::File { size, name, .. } => {
-                self.count_entry()?;
+                count_tree_entry(&mut self.entries, &self.options.bounds)?;
                 validate_scp_received_name(name)?;
                 let mtime = self.pending_mtime.take();
                 let Some(dir) = self.stack.last() else {
@@ -1187,16 +1173,6 @@ impl<'a> ScpDownloadPlan<'a> {
             }
             ScpRecord::Error { .. } => Ok(ScpTreeAction::Acknowledge),
         }
-    }
-
-    fn count_entry(&mut self) -> Result<(), ProtoError> {
-        self.entries += 1;
-        if self.entries > self.options.bounds.max_entries {
-            return Err(ProtoError::Transport(
-                "SCP tree exceeds the directory entry limit.".to_string(),
-            ));
-        }
-        Ok(())
     }
 
     /// A landed path is the root plus validated names: nothing after the
@@ -1504,55 +1480,71 @@ async fn receive_scp_tree<R: AsyncRead + AsyncWrite + Unpin>(
 /// of the remote mkdir and the exec, so a refused tree leaves nothing.
 fn preflight_local_tree(root: &Path, bounds: &ScpTreeBounds) -> Result<(), ProtoError> {
     fn walk(dir: &Path, depth: usize, bounds: &ScpTreeBounds, entries: &mut u64) -> Result<(), ProtoError> {
-        if depth > bounds.max_depth {
-            return Err(ProtoError::Transport(format!(
-                "SCP tree exceeds the directory nesting limit of {}.",
-                bounds.max_depth
-            )));
-        }
-        let mut children = Vec::new();
-        for entry in std::fs::read_dir(dir)
-            .map_err(|e| ProtoError::Transport(format!("Cannot read local directory '{}': {e}", dir.display())))?
-        {
-            let entry = entry.map_err(|e| ProtoError::Transport(format!("Directory iteration failed: {e}")))?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ProtoError::Transport("Non-UTF-8 file name is not supported.".to_string()))?;
-            if name == "." || name == ".." {
-                continue;
-            }
-            let path = entry.path();
-            let info = sshboss_platform::terminal::stat_local_path(&path);
-            if info.is_symlink {
-                return Err(ProtoError::Transport(format!(
-                    "Refusing to transfer local symbolic link '{}'.",
-                    path.display()
-                )));
-            }
-            if !info.exists || (!info.is_dir && !info.is_regular) {
-                return Err(ProtoError::Transport(format!(
-                    "Cannot inspect or transfer '{}': it is not a plain file or directory.",
-                    path.display()
-                )));
-            }
-            *entries += 1;
-            if *entries > bounds.max_entries {
-                return Err(ProtoError::Transport(
-                    "SCP tree exceeds the directory entry limit.".to_string(),
-                ));
-            }
+        for (_, path, info) in local_tree_entries(dir, depth, bounds, entries)? {
             if info.is_dir {
-                children.push(path);
+                walk(&path, depth + 1, bounds, entries)?;
             }
-        }
-        children.sort();
-        for child in children {
-            walk(&child, depth + 1, bounds, entries)?;
         }
         Ok(())
     }
     walk(root, 0, bounds, &mut 0)
+}
+
+/// The entries of one directory of a local tree, sorted by name: plain files
+/// and directories only. A symbolic link is reported as one and refused, never
+/// followed. `entries` counts the whole tree against its bound.
+fn local_tree_entries(
+    dir: &Path,
+    depth: usize,
+    bounds: &ScpTreeBounds,
+    entries: &mut u64,
+) -> Result<Vec<(String, PathBuf, LocalMetadataInfo)>, ProtoError> {
+    if depth > bounds.max_depth {
+        return Err(too_deep(bounds));
+    }
+    let mut children = Vec::new();
+    for entry in std::fs::read_dir(dir)
+        .map_err(|e| ProtoError::Transport(format!("Cannot read local directory '{}': {e}", dir.display())))?
+    {
+        let entry = entry.map_err(|e| ProtoError::Transport(format!("Directory iteration failed: {e}")))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| ProtoError::Transport("Non-UTF-8 file name is not supported.".to_string()))?;
+        let path = entry.path();
+        let info = sshboss_platform::terminal::stat_local_path(&path);
+        if info.is_symlink {
+            return Err(ProtoError::Transport(format!(
+                "Refusing to transfer local symbolic link '{}'.",
+                path.display()
+            )));
+        }
+        if !info.exists || (!info.is_dir && !info.is_regular) {
+            return Err(ProtoError::Transport(format!(
+                "Cannot inspect or transfer '{}': it is not a plain file or directory.",
+                path.display()
+            )));
+        }
+        count_tree_entry(entries, bounds)?;
+        children.push((name, path, info));
+    }
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(children)
+}
+
+fn too_deep(bounds: &ScpTreeBounds) -> ProtoError {
+    ProtoError::Transport(format!(
+        "SCP tree exceeds the directory nesting limit of {}.",
+        bounds.max_depth
+    ))
+}
+
+fn count_tree_entry(entries: &mut u64, bounds: &ScpTreeBounds) -> Result<(), ProtoError> {
+    *entries += 1;
+    if *entries > bounds.max_entries {
+        return Err(ProtoError::Transport("SCP tree exceeds the directory entry limit.".to_string()));
+    }
+    Ok(())
 }
 
 /// What the source side carries across a tree.
@@ -1587,52 +1579,9 @@ async fn send_scp_tree<R: AsyncRead + AsyncWrite + Unpin>(
     if options.cancelled() {
         return Err(ProtoError::Transport("SCP tree upload cancelled.".to_string()));
     }
-    if depth > options.bounds.max_depth {
-        return Err(ProtoError::Transport(format!(
-            "SCP tree exceeds the directory nesting limit of {}.",
-            options.bounds.max_depth
-        )));
-    }
-    let mut children: Vec<(String, PathBuf, LocalMetadataInfo)> = Vec::new();
-    for entry in std::fs::read_dir(local)
-        .map_err(|e| ProtoError::Transport(format!("Cannot read local directory '{}': {e}", local.display())))?
-    {
-        let entry = entry.map_err(|e| ProtoError::Transport(format!("Directory iteration failed: {e}")))?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| ProtoError::Transport("Non-UTF-8 file name is not supported.".to_string()))?;
-        if name == "." || name == ".." {
-            continue;
-        }
-        let path = entry.path();
-        // The platform's reading of the entry: the link itself is reported
-        // as one, never followed; everything else is the entry's own facts.
-        let info = sshboss_platform::terminal::stat_local_path(&path);
-        if info.is_symlink {
-            return Err(ProtoError::Transport(format!(
-                "Refusing to transfer local symbolic link '{}'.",
-                path.display()
-            )));
-        }
-        if !info.exists || (!info.is_dir && !info.is_regular) {
-            return Err(ProtoError::Transport(format!(
-                "Cannot inspect or transfer '{}': it is not a plain file or directory.",
-                path.display()
-            )));
-        }
-        children.push((name, path, info));
-    }
-    children.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path, meta) in children {
+    for (name, path, meta) in local_tree_entries(local, depth, &options.bounds, &mut state.entries)? {
         if options.cancelled() {
             return Err(ProtoError::Transport("SCP tree upload cancelled.".to_string()));
-        }
-        state.entries += 1;
-        if state.entries > options.bounds.max_entries {
-            return Err(ProtoError::Transport(
-                "SCP tree exceeds the directory entry limit.".to_string(),
-            ));
         }
         let is_dir = meta.is_dir;
         let size = if is_dir { 0 } else { meta.size };

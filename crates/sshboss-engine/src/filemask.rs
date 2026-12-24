@@ -3,6 +3,7 @@
 //! path/listing formatting utilities.
 
 use sshboss_platform::terminal::{local_ymdhms_wday, mktime_local_ymdhms};
+use sshboss_types::date::{unix_now, MONTHS};
 
 /// Returns `true` when `path` contains wildcard characters `*` or `?`.
 pub fn has_wildcard(path: &str) -> bool {
@@ -244,6 +245,17 @@ impl FileMask {
             .any(|t| matches_token(t, name, false, size, mtime, rel, false))
     }
 
+    /// Whether the mask accepts an entry of which only the name is known. A mask
+    /// that also looks at sizes, dates or folders accepts none.
+    pub fn selects_name(&self, name: &str, is_directory: bool) -> bool {
+        let names_alone = self
+            .include
+            .iter()
+            .chain(&self.exclude)
+            .all(|token| token.criteria.is_empty() && !token.is_path);
+        names_alone && self.accepts_name(name, is_directory)
+    }
+
     pub fn accepts_name(&self, name: &str, is_directory: bool) -> bool {
         self.accepts(name, is_directory, 0, 0, name)
     }
@@ -447,10 +459,7 @@ fn parse_criterion_value(value: &str, op: MaskOp) -> Result<MaskCriterion, Strin
             _ => None,
         };
         if let Some(mult) = secs_per_unit {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let now = unix_now();
             let threshold = now.saturating_sub(num.saturating_mul(mult));
             return Ok(MaskCriterion::Time {
                 op,
@@ -851,20 +860,13 @@ pub fn remote_parent_and_name(path: &str) -> (String, String) {
     }
 }
 
-const MONTHS_SHORT: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 pub fn format_ls_time(epoch_secs: i64) -> String {
     if epoch_secs <= 0 {
         return "Jan  1  1970".to_string();
     }
     let (y, m, d, hh, mm, _, _) = local_ymdhms_wday(epoch_secs);
-    let mon = MONTHS_SHORT[((m.saturating_sub(1)) as usize) % 12];
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|dur| dur.as_secs() as i64)
-        .unwrap_or(0);
+    let mon = MONTHS[(m - 1) as usize];
+    let now = unix_now() as i64;
     if epoch_secs > now - 180 * 86_400 && epoch_secs < now + 180 * 86_400 {
         format!("{mon} {d:2} {hh:02}:{mm:02}")
     } else {
@@ -874,7 +876,7 @@ pub fn format_ls_time(epoch_secs: i64) -> String {
 
 pub fn format_file_date(epoch_secs: i64) -> String {
     let (y, m, d, _, _, _, _) = local_ymdhms_wday(epoch_secs.max(0));
-    let mon = MONTHS_SHORT[((m.saturating_sub(1)) as usize) % 12];
+    let mon = MONTHS[(m - 1) as usize];
     format!("{mon} {d:2} {y}")
 }
 

@@ -1,11 +1,8 @@
 //! Pure-Rust Android Storage Access Framework (`DocumentsProvider`) verification
 //! harness driven over the WebView Chrome DevTools socket (`android-saf-smoke`).
-//!
-//! Replaces the retired `tools/android_saf_smoke.mjs` script.
 
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -108,7 +105,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if !tree_uri.starts_with("content://") {
+    if !sshboss_platform::is_saf_path(&tree_uri) {
         return Err(fail_step(
             &steps,
             format!("granted tree is not a content:// URI: {tree_uri}"),
@@ -177,11 +174,7 @@ pub fn execute_saf_smoke_session(cdp: &mut CdpSession) -> Result<SafSmokeOutcome
     ));
 
     // --- Run-scoped leaf folder and file names ---
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let run = format!("sshboss-saf-{millis}");
+    let run = format!("sshboss-saf-{}", sshboss_types::date::unix_now_ms());
     let file_name = format!("{run}.txt");
     let text = format!("granted text {run}\n");
 

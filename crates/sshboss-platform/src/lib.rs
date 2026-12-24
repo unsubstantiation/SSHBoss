@@ -4,15 +4,15 @@
 //! No crate outside `sshboss-platform` and `sshboss-tauri` may depend directly
 //! on Win32, POSIX, or Android platform APIs.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, LocalRootEntry};
-use rand::TryRng;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -217,67 +217,22 @@ pub trait LocalFs: Send + Sync {
     fn set_mtime(&self, path: &str, mtime: i64) -> Result<(), PlatformError>;
     fn set_permissions_mode(&self, path: &str, mode: u32) -> Result<(), PlatformError>;
 
-    /// Streams `source` (`content://` or OS path) into `dest_path` without holding
-    /// the entire file in memory when backed by a chunked SAF bridge.
-    fn stage_to_file(&self, source: &str, dest_path: &Path) -> Result<u64, PlatformError> {
-        let bytes = self.read_bytes(source)?;
-        if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(dest_path, &bytes)?;
-        Ok(bytes.len() as u64)
-    }
+    /// Streams `source` (`content://` or OS path) into `dest_path` without
+    /// holding the entire file in memory.
+    fn stage_to_file(&self, source: &str, dest_path: &Path) -> Result<u64, PlatformError>;
 
-    /// Streams `staged_path` into `dest` (`content://` or OS path) without holding
-    /// the entire file in memory when backed by a chunked SAF bridge.
-    fn publish_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
-        let bytes = std::fs::read(staged_path)?;
-        self.write_bytes_atomic(dest, &bytes)?;
-        Ok(bytes.len() as u64)
-    }
-
-    /// Whether this filesystem can stream chunked appends into a granted
-    /// `content://` document (`begin_write_uri` + `append_uri_chunk`).
-    fn supports_saf_append(&self) -> bool {
-        false
-    }
+    /// Streams `staged_path` into `dest` (`content://` or OS path) without
+    /// holding the entire file in memory.
+    fn publish_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError>;
 
     /// Appends `staged_path` onto `dest` (`content://` or OS path) in bounded
     /// chunks without truncating an existing destination or buffering the file
     /// in memory. Creates `dest` if it does not exist yet.
-    fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
-        if dest.starts_with("content://") {
-            return Err(PlatformError::Unsupported(format!(
-                "Chunked SAF append is not implemented by this bridge for '{dest}'"
-            )));
-        }
-        let mut src = std::fs::File::open(staged_path)?;
-        let target = Path::new(dest);
-        if let Ok(meta) = std::fs::symlink_metadata(target) {
-            if meta.file_type().is_symlink() || meta.is_dir() {
-                return Err(PlatformError::Unsupported(format!(
-                    "Cannot append to non-file '{dest}'"
-                )));
-            }
-        } else if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut out = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(target)?;
-        let written = std::io::copy(&mut src, &mut out)?;
-        out.sync_all()?;
-        Ok(written)
-    }
+    fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError>;
 
     /// Copies a single regular file between any two `LocalFs` paths (`content://` or OS)
     /// in bounded chunks.
-    fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, PlatformError> {
-        let bytes = self.read_bytes(source)?;
-        self.write_bytes_atomic(dest, &bytes)?;
-        Ok(bytes.len() as u64)
-    }
+    fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, PlatformError>;
 }
 
 /// Material referenced by a saved session and resolved by its vault backend.
@@ -396,11 +351,6 @@ impl NativeLocalFs {
     pub fn with_saf(saf: std::sync::Arc<dyn android::SafBridge>) -> Self {
         Self { saf: Some(saf) }
     }
-
-    /// The registered SAF bridge, if the shell installed one.
-    pub fn saf_bridge(&self) -> Option<&std::sync::Arc<dyn android::SafBridge>> {
-        self.saf.as_ref()
-    }
 }
 
 /// A `content://` tree or document URI split into the pieces `DocumentsContract`
@@ -471,6 +421,42 @@ fn saf_segment_has_dot_traversal(decoded: &str) -> bool {
             .any(|part| part == "." || part == "..")
 }
 
+/// Whether `path` names something in a granted Android folder rather than on
+/// the operating system's own filesystem.
+pub fn is_saf_path(path: &str) -> bool {
+    path.starts_with("content://")
+}
+
+/// Whether `name` is one component a document can be stored under.
+pub(crate) fn is_saf_leaf_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
+}
+
+/// Parses a URI that has to name something below the granted tree. The tree
+/// itself is the directory the user granted, and nothing here may read it as a
+/// file, replace it or delete it.
+fn parse_saf_child_uri(uri: &str) -> Result<SafDocumentPath<'_>, PlatformError> {
+    let parsed = parse_saf_document_uri(uri)?;
+    if parsed.documents.is_empty() {
+        return Err(PlatformError::UnsupportedUri(uri.to_string()));
+    }
+    Ok(parsed)
+}
+
+/// The parent URI and the document name a write to `uri` creates or replaces.
+fn saf_destination(uri: &str) -> Result<(String, String), PlatformError> {
+    let parsed = parse_saf_child_uri(uri)?;
+    let name = parsed.leaf_name();
+    if !is_saf_leaf_name(&name) {
+        return Err(PlatformError::UnsupportedUri(uri.to_string()));
+    }
+    Ok((parsed.parent_uri(), name))
+}
+
 /// Parses `content://authority/tree/<tree>[/document/<id>[/document/<id>...]]`.
 pub fn parse_saf_document_uri(uri: &str) -> Result<SafDocumentPath<'_>, PlatformError> {
     let unsupported = || PlatformError::UnsupportedUri(uri.to_string());
@@ -515,7 +501,7 @@ fn saf_mkdir_all(bridge: &dyn android::SafBridge, path: &str) -> Result<(), Plat
     let mut parent = parsed.tree_uri();
     for document in &parsed.documents {
         let name = percent_decode(document);
-        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        if !is_saf_leaf_name(&name) {
             return Err(PlatformError::UnsupportedUri(path.to_string()));
         }
         parent = bridge.mkdir_uri(&parent, &name)?;
@@ -523,23 +509,22 @@ fn saf_mkdir_all(bridge: &dyn android::SafBridge, path: &str) -> Result<(), Plat
     Ok(())
 }
 
-fn saf_write_bytes(
+/// Streams `src` onto the end of the document at `target_uri`.
+fn append_file_to_saf(
     bridge: &dyn android::SafBridge,
-    path: &str,
-    data: &[u8],
-) -> Result<(), PlatformError> {
-    let parsed = parse_saf_document_uri(path)?;
-    if parsed.documents.is_empty() {
-        // A granted tree is a directory; writing over it would replace a whole
-        // subtree with one file.
-        return Err(PlatformError::UnsupportedUri(path.to_string()));
+    src: &mut std::fs::File,
+    target_uri: &str,
+) -> Result<u64, PlatformError> {
+    let mut buf = vec![0u8; android::SAF_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        bridge.append_uri_chunk(target_uri, &buf[..n])?;
+        total = total.saturating_add(n as u64);
     }
-    let name = parsed.leaf_name();
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-        return Err(PlatformError::UnsupportedUri(path.to_string()));
-    }
-    bridge.write_uri_bytes(&parsed.parent_uri(), &name, data)?;
-    Ok(())
 }
 
 fn saf_rename(
@@ -547,58 +532,115 @@ fn saf_rename(
     from: &str,
     to: &str,
 ) -> Result<(), PlatformError> {
-    let parsed = parse_saf_document_uri(from)?;
-    if parsed.documents.is_empty() {
-        return Err(PlatformError::UnsupportedUri(from.to_string()));
-    }
-    if to.is_empty()
-        || to.starts_with("content://")
-        || to.contains('/')
-        || to.contains('\\')
-        || to.chars().any(char::is_control)
-        || to == "."
-        || to == ".."
-    {
+    parse_saf_child_uri(from)?;
+    if !is_saf_leaf_name(to) || to.contains('\\') {
         return Err(PlatformError::UnsupportedUri(to.to_string()));
     }
     bridge.rename_uri(from, to)?;
     Ok(())
 }
 
-/// Decodes `%XX` escapes in place, leaving bytes that are not a complete escape
-/// untouched. This is the workspace's one percent-decoder: WebDAV paths, PuTTY
-/// import names, service query strings and SAF document ids all decode through
-/// it so a malformed escape cannot behave differently per caller.
-pub fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (
-                (bytes[index + 1] as char).to_digit(16),
-                (bytes[index + 2] as char).to_digit(16),
-            ) {
-                out.push(((high << 4) | low) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn resolve_os_path(path: &str) -> PathBuf {
+/// The form of `path` this platform's file APIs take: extended-length on
+/// Windows once it is long enough to need it, unchanged elsewhere.
+pub(crate) fn resolve_os_path(path: impl AsRef<Path>) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        windows::to_extended_length_path(Path::new(path))
+        windows::to_extended_length_path(path.as_ref())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from(path)
+        path.as_ref().to_path_buf()
     }
+}
+
+/// The directory `path` lives in, with `.` for a bare file name.
+pub fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Creates the directory `path` lives in, with whatever permissions the
+/// directories above it give it.
+fn create_parent_dir(path: &Path) -> Result<(), PlatformError> {
+    std::fs::create_dir_all(resolve_os_path(parent_dir(path)))?;
+    Ok(())
+}
+
+/// Has `write` fill a temporary file beside `target` and then moves that file
+/// over `target`, so a reader finds the old content or the new and never part
+/// of either. `write` opens the file itself, because the callers differ in who
+/// may read it, and it must have closed it again when it returns.
+fn replace_via_temp_file<T>(
+    target: &Path,
+    write: impl FnOnce(&Path) -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    let temp_path = parent_dir(target).join(format!(
+        ".{}.tmp.{}.{}",
+        target.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let resolved_temp = resolve_os_path(&temp_path);
+    let outcome = write(&resolved_temp)
+        .and_then(|written| sys::atomic_replace(&temp_path, target).map(|()| written));
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&resolved_temp);
+    }
+    outcome
+}
+
+fn write_and_sync(mut file: std::fs::File, content: &[u8]) -> Result<(), PlatformError> {
+    file.write_all(content)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn copy_and_sync(
+    src: &mut std::fs::File,
+    mut out: std::fs::File,
+) -> Result<u64, PlatformError> {
+    let written = std::io::copy(src, &mut out)?;
+    out.sync_all()?;
+    Ok(written)
+}
+
+/// Opens a file whose content is about to be appended elsewhere, refusing
+/// anything but an ordinary file, and returns its length with it.
+fn open_append_source(staged_path: &Path) -> Result<(std::fs::File, u64), PlatformError> {
+    let resolved = resolve_os_path(staged_path);
+    let meta = std::fs::symlink_metadata(&resolved)?;
+    if !meta.is_file() {
+        return Err(PlatformError::Unsupported(format!(
+            "Cannot append non-regular staged file '{}'",
+            staged_path.display()
+        )));
+    }
+    Ok((std::fs::File::open(&resolved)?, meta.len()))
+}
+
+/// What a listing shows for `path`, whose own metadata is `meta`: whether it
+/// leads to a directory, whether it is a link to nothing, and its size.
+pub(crate) fn followed_kind(path: &Path, meta: &std::fs::Metadata) -> (bool, bool, u64) {
+    let target = if meta.file_type().is_symlink() {
+        match std::fs::metadata(path) {
+            Ok(target) => target,
+            Err(_) => return (false, true, 0),
+        }
+    } else {
+        meta.clone()
+    };
+    let is_dir = target.is_dir();
+    (is_dir, false, if is_dir { 0 } else { target.len() })
+}
+
+/// Time since the epoch `meta` was last modified, or zero when the filesystem
+/// does not say or says a date before it.
+pub(crate) fn modified_since_epoch(meta: &std::fs::Metadata) -> std::time::Duration {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default()
 }
 
 fn entry_from_symlink_meta(
@@ -606,26 +648,8 @@ fn entry_from_symlink_meta(
     full_path: &Path,
     meta: &std::fs::Metadata,
 ) -> FileEntry {
-    let file_type = meta.file_type();
-    let is_symlink = file_type.is_symlink();
-    let (is_dir, broken_link, effective_size) = if is_symlink {
-        match std::fs::metadata(full_path) {
-            Ok(target_meta) => {
-                let dir = target_meta.is_dir();
-                (dir, false, if dir { 0 } else { target_meta.len() })
-            }
-            Err(_) => (false, true, 0),
-        }
-    } else {
-        let dir = file_type.is_dir();
-        (dir, false, if dir { 0 } else { meta.len() })
-    };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let (is_dir, broken_link, size) = followed_kind(full_path, meta);
+    let mtime = modified_since_epoch(meta).as_secs() as i64;
     #[cfg(unix)]
     let (owner, group) = {
         use std::os::unix::fs::MetadataExt;
@@ -635,9 +659,9 @@ fn entry_from_symlink_meta(
     let (owner, group) = (None, None);
     FileEntry {
         name,
-        size: effective_size,
+        size,
         is_dir,
-        is_symlink,
+        is_symlink: meta.file_type().is_symlink(),
         broken_link,
         date: if mtime > 0 {
             gui_os::format_listing_date(mtime)
@@ -648,6 +672,16 @@ fn entry_from_symlink_meta(
         permissions: sys::format_permissions(meta),
         owner,
         group,
+    }
+}
+
+impl NativeLocalFs {
+    /// The bridge to the user's granted folders. Without one, nothing can
+    /// reach `uri`.
+    fn saf_bridge(&self, uri: &str) -> Result<&dyn android::SafBridge, PlatformError> {
+        self.saf
+            .as_deref()
+            .ok_or_else(|| PlatformError::UnsupportedUri(uri.to_string()))
     }
 }
 
@@ -673,12 +707,9 @@ impl LocalFs for NativeLocalFs {
     }
 
     fn list_dir(&self, path: &str) -> Result<Vec<FileEntry>, PlatformError> {
-        if path.starts_with("content://") {
-            let _ = parse_saf_document_uri(path)?;
-            if let Some(bridge) = self.saf.as_deref() {
-                return bridge.list_tree(path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            parse_saf_document_uri(path)?;
+            return self.saf_bridge(path)?.list_tree(path);
         }
 
         let resolved = resolve_os_path(path);
@@ -695,12 +726,9 @@ impl LocalFs for NativeLocalFs {
     }
 
     fn stat(&self, path: &str) -> Result<FileEntry, PlatformError> {
-        if path.starts_with("content://") {
-            let _ = parse_saf_document_uri(path)?;
-            if let Some(bridge) = self.saf.as_deref() {
-                return bridge.stat_uri(path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            parse_saf_document_uri(path)?;
+            return self.saf_bridge(path)?.stat_uri(path);
         }
         let resolved = resolve_os_path(path);
         let meta = std::fs::symlink_metadata(&resolved)?;
@@ -712,26 +740,17 @@ impl LocalFs for NativeLocalFs {
     }
 
     fn mkdir_all(&self, path: &str) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
-            if let Some(bridge) = self.saf.as_deref() {
-                return saf_mkdir_all(bridge, path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            return saf_mkdir_all(self.saf_bridge(path)?, path);
         }
         std::fs::create_dir_all(resolve_os_path(path))?;
         Ok(())
     }
 
     fn remove_file(&self, path: &str) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
-            let parsed = parse_saf_document_uri(path)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(path.to_string()));
-            }
-            if let Some(bridge) = self.saf.as_deref() {
-                return bridge.delete_uri(path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            parse_saf_child_uri(path)?;
+            return self.saf_bridge(path)?.delete_uri(path);
         }
         let resolved = resolve_os_path(path);
         #[cfg(windows)]
@@ -758,84 +777,45 @@ impl LocalFs for NativeLocalFs {
     }
 
     fn remove_dir_all(&self, path: &str) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
-            let parsed = parse_saf_document_uri(path)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(path.to_string()));
-            }
-            if let Some(bridge) = self.saf.as_deref() {
-                return bridge.delete_uri(path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            parse_saf_child_uri(path)?;
+            return self.saf_bridge(path)?.delete_uri(path);
         }
         std::fs::remove_dir_all(resolve_os_path(path))?;
         Ok(())
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), PlatformError> {
-        if from.starts_with("content://") || to.starts_with("content://") {
-            if let Some(bridge) = self.saf.as_deref() {
-                return saf_rename(bridge, from, to);
-            }
-            return Err(PlatformError::UnsupportedUri(from.to_string()));
+        if is_saf_path(from) || is_saf_path(to) {
+            return saf_rename(self.saf_bridge(from)?, from, to);
         }
         sys::atomic_replace(Path::new(from), Path::new(to))
     }
 
     fn read_bytes(&self, path: &str) -> Result<Vec<u8>, PlatformError> {
-        if path.starts_with("content://") {
-            let parsed = parse_saf_document_uri(path)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(path.to_string()));
-            }
-            if let Some(bridge) = self.saf.as_deref() {
-                return bridge.read_uri_bytes(path);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+        if is_saf_path(path) {
+            parse_saf_child_uri(path)?;
+            return self.saf_bridge(path)?.read_uri_bytes(path);
         }
         Ok(std::fs::read(resolve_os_path(path))?)
     }
 
     fn write_bytes_atomic(&self, path: &str, data: &[u8]) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
+        if is_saf_path(path) {
             // A SAF document has no pathname to rename onto, so the bridge
             // writes the bytes itself instead of stage-then-rename.
-            if let Some(bridge) = self.saf.as_deref() {
-                return saf_write_bytes(bridge, path, data);
-            }
-            return Err(PlatformError::UnsupportedUri(path.to_string()));
+            let bridge = self.saf_bridge(path)?;
+            let (parent_uri, name) = saf_destination(path)?;
+            bridge.write_uri_bytes(&parent_uri, &name, data)?;
+            return Ok(());
         }
         let target = Path::new(path);
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(resolve_os_path(&parent.to_string_lossy()))?;
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!(
-            ".{}.tmp.{}.{}",
-            target
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default(),
-            std::process::id(),
-            seq
-        );
-        let temp_path = parent.join(temp_name);
-        {
-            let mut f = std::fs::File::create(resolve_os_path(&temp_path.to_string_lossy()))?;
-            f.write_all(data)?;
-            f.sync_all()?;
-        }
-        if let Err(err) = sys::atomic_replace(&temp_path, target) {
-            let _ = std::fs::remove_file(resolve_os_path(&temp_path.to_string_lossy()));
-            return Err(err);
-        }
-        Ok(())
+        create_parent_dir(target)?;
+        replace_via_temp_file(target, |temp| write_and_sync(std::fs::File::create(temp)?, data))
     }
 
     fn set_mtime(&self, path: &str, mtime: i64) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
+        if is_saf_path(path) {
             // `DocumentsContract` has no last-modified column the caller can
             // write, so preserving a timestamp fails loudly instead of
             // reporting a transfer as complete when it was not preserved.
@@ -843,16 +823,11 @@ impl LocalFs for NativeLocalFs {
                 "Timestamps cannot be set on a granted Android folder.".to_string(),
             ));
         }
-        let target = resolve_os_path(path);
-        let file = terminal::open_path_for_set_times(&target)?;
-        let times = std::fs::FileTimes::new()
-            .set_modified(terminal::system_time_from_unix_secs(mtime));
-        file.set_times(times)?;
-        Ok(())
+        terminal::set_local_file_mtime(Path::new(path), mtime)
     }
 
     fn set_permissions_mode(&self, path: &str, mode: u32) -> Result<(), PlatformError> {
-        if path.starts_with("content://") {
+        if is_saf_path(path) {
             return Err(PlatformError::UnsupportedUri(
                 "POSIX permissions do not exist on a granted Android folder.".to_string(),
             ));
@@ -861,143 +836,49 @@ impl LocalFs for NativeLocalFs {
     }
 
     fn stage_to_file(&self, source: &str, dest_path: &Path) -> Result<u64, PlatformError> {
-        if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(resolve_os_path(&parent.to_string_lossy()))?;
-        }
-        if source.starts_with("content://") {
-            let parsed = parse_saf_document_uri(source)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(source.to_string()));
-            }
-            let Some(bridge) = self.saf.as_deref() else {
-                return Err(PlatformError::UnsupportedUri(source.to_string()));
-            };
-            let mut out = sys::open_private_temp_file(&resolve_os_path(&dest_path.to_string_lossy()))?;
-            let mut offset = 0u64;
-            loop {
-                let chunk = bridge.read_uri_chunk(source, offset, android::SAF_CHUNK_BYTES)?;
-                if chunk.is_empty() {
-                    break;
-                }
-                out.write_all(&chunk)?;
-                let len = chunk.len();
-                offset = offset.saturating_add(len as u64);
-                if len < android::SAF_CHUNK_BYTES {
-                    break;
-                }
-            }
+        create_parent_dir(dest_path)?;
+        let resolved_dest = resolve_os_path(dest_path);
+        if is_saf_path(source) {
+            parse_saf_child_uri(source)?;
+            let bridge = self.saf_bridge(source)?;
+            let mut out = sys::open_private_temp_file(&resolved_dest)?;
+            let written = android::for_each_saf_chunk(
+                |offset| bridge.read_uri_chunk(source, offset, android::SAF_CHUNK_BYTES),
+                |chunk| out.write_all(chunk).map_err(PlatformError::from),
+            )?;
             out.sync_all()?;
-            return Ok(offset);
+            return Ok(written);
         }
         let mut src = std::fs::File::open(resolve_os_path(source))?;
-        let mut out = sys::open_private_temp_file(&resolve_os_path(&dest_path.to_string_lossy()))?;
-        let written = std::io::copy(&mut src, &mut out)?;
-        out.sync_all()?;
-        Ok(written)
+        copy_and_sync(&mut src, sys::open_private_temp_file(&resolved_dest)?)
     }
 
     fn publish_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
-        if dest.starts_with("content://") {
-            let Some(bridge) = self.saf.as_deref() else {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            };
-            if !bridge.supports_chunked_write() {
-                let bytes = std::fs::read(resolve_os_path(&staged_path.to_string_lossy()))?;
-                saf_write_bytes(bridge, dest, &bytes)?;
-                return Ok(bytes.len() as u64);
-            }
-            let parsed = parse_saf_document_uri(dest)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            }
-            let name = parsed.leaf_name();
-            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            }
+        if is_saf_path(dest) {
+            let bridge = self.saf_bridge(dest)?;
+            let (parent_uri, name) = saf_destination(dest)?;
             // The stage is opened before the destination is created. Opening a
             // granted document for writing truncates it - that is what the
             // provider's `"wt"` output stream does - so a stage that is missing
             // or unreadable has to fail while the destination still holds the
             // bytes it held before this download was attempted.
-            let mut src = std::fs::File::open(resolve_os_path(&staged_path.to_string_lossy()))?;
-            let target_uri = bridge.begin_write_uri(&parsed.parent_uri(), &name)?;
-            let mut buf = vec![0u8; android::SAF_CHUNK_BYTES];
-            let mut total = 0u64;
-            loop {
-                use std::io::Read as _;
-                let n = src.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                bridge.append_uri_chunk(&target_uri, &buf[..n])?;
-                total = total.saturating_add(n as u64);
-            }
-            return Ok(total);
+            let mut src = std::fs::File::open(resolve_os_path(staged_path))?;
+            let target_uri = bridge.begin_write_uri(&parent_uri, &name)?;
+            return append_file_to_saf(bridge, &mut src, &target_uri);
         }
-        let mut src = std::fs::File::open(resolve_os_path(&staged_path.to_string_lossy()))?;
+        let mut src = std::fs::File::open(resolve_os_path(staged_path))?;
         let target = Path::new(dest);
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(resolve_os_path(&parent.to_string_lossy()))?;
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(
-            ".{}.tmp.{}.{}",
-            target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-            std::process::id(),
-            seq
-        ));
-        let written = {
-            let mut out = std::fs::File::create(resolve_os_path(&temp_path.to_string_lossy()))?;
-            let w = std::io::copy(&mut src, &mut out)?;
-            out.sync_all()?;
-            w
-        };
-        if let Err(err) = sys::atomic_replace(&temp_path, target) {
-            let _ = std::fs::remove_file(resolve_os_path(&temp_path.to_string_lossy()));
-            return Err(err);
-        }
-        Ok(written)
-    }
-
-    fn supports_saf_append(&self) -> bool {
-        self.saf
-            .as_deref()
-            .is_some_and(|bridge| bridge.supports_chunked_write())
+        create_parent_dir(target)?;
+        replace_via_temp_file(target, |temp| copy_and_sync(&mut src, std::fs::File::create(temp)?))
     }
 
     fn append_from_file(&self, staged_path: &Path, dest: &str) -> Result<u64, PlatformError> {
-        if dest.starts_with("content://") {
-            let Some(bridge) = self.saf.as_deref() else {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            };
-            if !bridge.supports_chunked_write() {
-                return Err(PlatformError::Unsupported(format!(
-                    "Chunked SAF append is not implemented by this bridge for '{dest}'"
-                )));
-            }
-            let parsed = parse_saf_document_uri(dest)?;
-            if parsed.documents.is_empty() {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            }
-            let name = parsed.leaf_name();
-            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-                return Err(PlatformError::UnsupportedUri(dest.to_string()));
-            }
-            // Open and inspect the stage before touching the provider so a
-            // missing or non-regular stage never creates an empty document.
-            let resolved_stage = resolve_os_path(&staged_path.to_string_lossy());
-            let stage_meta = std::fs::symlink_metadata(&resolved_stage)?;
-            if stage_meta.file_type().is_symlink() || !stage_meta.is_file() {
-                return Err(PlatformError::Unsupported(format!(
-                    "Cannot append non-regular staged file '{}'",
-                    staged_path.display()
-                )));
-            }
-            let src_len = stage_meta.len();
-            let mut src = std::fs::File::open(&resolved_stage)?;
-
+        // Open and inspect the stage before touching the destination so a
+        // missing or non-regular stage never creates an empty document.
+        let (mut src, src_len) = open_append_source(staged_path)?;
+        if is_saf_path(dest) {
+            let bridge = self.saf_bridge(dest)?;
+            let (parent_uri, name) = saf_destination(dest)?;
             let target_uri = match bridge.stat_uri(dest) {
                 Ok(existing) => {
                     if existing.is_dir || existing.is_symlink {
@@ -1019,7 +900,7 @@ impl LocalFs for NativeLocalFs {
                     // grant or an unreadable existing child by listing the
                     // parent first; never call `begin_write_uri` (`"wt"`) when
                     // the parent already lists `name`.
-                    let children = bridge.list_tree(&parsed.parent_uri())?;
+                    let children = bridge.list_tree(&parent_uri)?;
                     if children.iter().any(|entry| entry.name == name) {
                         return Err(stat_err);
                     }
@@ -1028,134 +909,59 @@ impl LocalFs for NativeLocalFs {
                             &name, src_len,
                         )));
                     }
-                    bridge.begin_write_uri(&parsed.parent_uri(), &name)?
+                    bridge.begin_write_uri(&parent_uri, &name)?
                 }
             };
-
-            let mut buf = vec![0u8; android::SAF_CHUNK_BYTES];
-            let mut total = 0u64;
-            loop {
-                use std::io::Read as _;
-                let n = src.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                bridge.append_uri_chunk(&target_uri, &buf[..n])?;
-                total = total.saturating_add(n as u64);
-            }
-            return Ok(total);
+            return append_file_to_saf(bridge, &mut src, &target_uri);
         }
 
-        let resolved_stage = resolve_os_path(&staged_path.to_string_lossy());
-        let stage_meta = std::fs::symlink_metadata(&resolved_stage)?;
-        if stage_meta.file_type().is_symlink() || !stage_meta.is_file() {
-            return Err(PlatformError::Unsupported(format!(
-                "Cannot append non-regular staged file '{}'",
-                staged_path.display()
-            )));
-        }
-        let mut src = std::fs::File::open(&resolved_stage)?;
         let resolved_dest = resolve_os_path(dest);
-        if let Ok(meta) = std::fs::symlink_metadata(&resolved_dest) {
-            if meta.file_type().is_symlink() || meta.is_dir() {
+        match std::fs::symlink_metadata(&resolved_dest) {
+            Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
                 return Err(PlatformError::Unsupported(format!(
                     "Cannot append to non-file '{dest}'"
                 )));
             }
-        } else if let Some(parent) = Path::new(&resolved_dest)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
+            Ok(_) => {}
+            Err(_) => create_parent_dir(&resolved_dest)?,
         }
-        let mut out = std::fs::OpenOptions::new()
+        let out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&resolved_dest)?;
-        let written = std::io::copy(&mut src, &mut out)?;
-        out.sync_all()?;
-        Ok(written)
+        copy_and_sync(&mut src, out)
     }
 
     fn copy_streamed(&self, source: &str, dest: &str) -> Result<u64, PlatformError> {
-        if !source.starts_with("content://") && !dest.starts_with("content://") {
+        if !is_saf_path(source) {
             return self.publish_from_file(Path::new(source), dest);
         }
-        let Some(bridge) = self.saf.as_deref() else {
-            return Err(PlatformError::UnsupportedUri(
-                if source.starts_with("content://") { source } else { dest }.to_string(),
-            ));
-        };
-        if dest.starts_with("content://") && !bridge.supports_chunked_write() {
-            let bytes = self.read_bytes(source)?;
-            self.write_bytes_atomic(dest, &bytes)?;
-            return Ok(bytes.len() as u64);
-        }
-        if source.starts_with("content://") && !dest.starts_with("content://") {
+        let bridge = self.saf_bridge(source)?;
+        parse_saf_child_uri(source)?;
+        if !is_saf_path(dest) {
             let target = Path::new(dest);
-            let parent = target
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            std::fs::create_dir_all(resolve_os_path(&parent.to_string_lossy()))?;
-            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let temp_path = parent.join(format!(
-                ".{}.tmp.{}.{}",
-                target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                std::process::id(),
-                seq
-            ));
-            let written = self.stage_to_file(source, &temp_path)?;
-            if let Err(err) = sys::atomic_replace(&temp_path, target) {
-                let _ = std::fs::remove_file(resolve_os_path(&temp_path.to_string_lossy()));
-                return Err(err);
-            }
-            return Ok(written);
+            create_parent_dir(target)?;
+            return replace_via_temp_file(target, |temp| self.stage_to_file(source, temp));
         }
-        if !source.starts_with("content://") && dest.starts_with("content://") {
-            return self.publish_from_file(Path::new(source), dest);
-        }
-        let parsed_src = parse_saf_document_uri(source)?;
-        if parsed_src.documents.is_empty() {
-            return Err(PlatformError::UnsupportedUri(source.to_string()));
-        }
-        let parsed = parse_saf_document_uri(dest)?;
-        if parsed.documents.is_empty() {
-            return Err(PlatformError::UnsupportedUri(dest.to_string()));
-        }
-        let name = parsed.leaf_name();
-        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            return Err(PlatformError::UnsupportedUri(dest.to_string()));
-        }
+        let (parent_uri, name) = saf_destination(dest)?;
         // The source's first chunk is read before the destination is created,
         // because opening a granted document for writing truncates it. A source
         // that was deleted, whose grant was revoked or whose provider simply
         // refuses the read therefore fails the copy while the destination still
         // holds the bytes it held before, instead of leaving an empty document
         // where the copy was meant to land.
-        let first = bridge.read_uri_chunk(source, 0, android::SAF_CHUNK_BYTES)?;
-        let target_uri = bridge.begin_write_uri(&parsed.parent_uri(), &name)?;
-        let mut offset = 0u64;
-        if !first.is_empty() {
-            bridge.append_uri_chunk(&target_uri, &first)?;
-            offset = first.len() as u64;
-        }
-        if first.len() < android::SAF_CHUNK_BYTES {
-            return Ok(offset);
-        }
-        loop {
-            let chunk = bridge.read_uri_chunk(source, offset, android::SAF_CHUNK_BYTES)?;
-            if chunk.is_empty() {
-                break;
-            }
-            bridge.append_uri_chunk(&target_uri, &chunk)?;
-            let len = chunk.len();
-            offset = offset.saturating_add(len as u64);
-            if len < android::SAF_CHUNK_BYTES {
-                break;
-            }
-        }
-        Ok(offset)
+        let mut first = bridge.read_uri_chunk(source, 0, android::SAF_CHUNK_BYTES)?;
+        let target_uri = bridge.begin_write_uri(&parent_uri, &name)?;
+        android::for_each_saf_chunk(
+            |offset| {
+                if offset == 0 {
+                    Ok(std::mem::take(&mut first))
+                } else {
+                    bridge.read_uri_chunk(source, offset, android::SAF_CHUNK_BYTES)
+                }
+            },
+            |chunk| bridge.append_uri_chunk(&target_uri, chunk),
+        )
     }
 }
 
@@ -1174,48 +980,25 @@ pub fn default_config_dir() -> PathBuf {
     sys::default_config_dir()
 }
 
-/// Alias used by `CommanderService` for the active per-user config directory.
-pub fn config_dir() -> PathBuf {
-    default_config_dir()
-}
-
 /// Whether a process identifier is still live; used to reap private per-process
 /// key material left behind by an unclean shutdown.
 pub fn process_is_running(pid: u32) -> bool {
     #[cfg(target_os = "windows")]
-    { return windows::process_is_running(pid); }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    { return Path::new("/proc").join(pid.to_string()).exists(); }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
-    { let _ = pid; true }
+    { windows::process_is_running(pid) }
+    #[cfg(unix)]
+    { Path::new("/proc").join(pid.to_string()).exists() }
 }
 
 /// Atomically writes a sensitive file with owner-only permissions.
 pub fn write_private_file_atomic(target: &Path, content: &[u8]) -> Result<(), PlatformError> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    sys::ensure_private_dir(parent)?;
+    sys::ensure_private_dir(parent_dir(target))?;
+    replace_with_private_file(target, content)
+}
 
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "sshboss".to_string());
-    let temp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    {
-        let mut file = sys::open_private_temp_file(&temp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-    }
-
-    if let Err(err) = sys::atomic_replace(&temp_path, target) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err);
-    }
-    Ok(())
+fn replace_with_private_file(target: &Path, content: &[u8]) -> Result<(), PlatformError> {
+    replace_via_temp_file(target, |temp| {
+        write_and_sync(sys::open_private_temp_file(temp)?, content)
+    })
 }
 
 /// Atomically writes a sensitive file (such as an encrypted backup export)
@@ -1223,30 +1006,8 @@ pub fn write_private_file_atomic(target: &Path, content: &[u8]) -> Result<(), Pl
 /// arbitrary user directory WITHOUT altering the parent directory's existing
 /// permissions or Windows DACL.
 pub fn write_owner_only_file_atomic(target: &Path, content: &[u8]) -> Result<(), PlatformError> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(resolve_os_path(&parent.to_string_lossy()))?;
-
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "sshboss".to_string());
-    let temp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    {
-        let mut file = sys::open_private_temp_file(&resolve_os_path(&temp_path.to_string_lossy()))?;
-        file.write_all(content)?;
-        file.sync_all()?;
-    }
-
-    if let Err(err) = sys::atomic_replace(&temp_path, target) {
-        let _ = std::fs::remove_file(resolve_os_path(&temp_path.to_string_lossy()));
-        return Err(err);
-    }
-    Ok(())
+    create_parent_dir(target)?;
+    replace_with_private_file(target, content)
 }
 
 /// Atomically replaces `target_path` with `temp_path` on the same filesystem
@@ -1266,10 +1027,9 @@ pub fn atomic_replace_file(temp_path: &Path, target_path: &Path) -> Result<(), P
 /// on filesystems that do not support them (FAT, some network shares) and on
 /// Android's own storage, where they are unavailable by policy, and the
 /// fallback that would replace the destination is exactly what must not
-/// happen. `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows,
-/// `renameat2(RENAME_NOREPLACE)` on Linux and Android, and `renamex_np` on
-/// macOS all answer `EEXIST`/`ERROR_ALREADY_EXISTS` for an occupied name and
-/// never replace it.
+/// happen. `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows and
+/// `renameat2(RENAME_NOREPLACE)` on Linux and Android both answer
+/// `EEXIST`/`ERROR_ALREADY_EXISTS` for an occupied name and never replace it.
 pub fn publish_no_replace(source: &Path, target: &Path) -> Result<(), PlatformError> {
     match gui_os::rename_no_replace(source, target) {
         Ok(()) => Ok(()),
@@ -1344,10 +1104,31 @@ pub fn create_private_file(target: &Path) -> Result<std::fs::File, PlatformError
     sys::create_private_file(target)
 }
 
+/// Opens the private file at `target` for locking, creating it empty first when
+/// there is none. Another cooperating process may create it at the same time.
+pub fn open_or_create_private_file(target: &Path) -> Result<std::fs::File, PlatformError> {
+    match create_private_file(target) {
+        Err(PlatformError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            open_private_file_no_follow(target)
+        }
+        created => created,
+    }
+}
+
+/// Everything `source` holds, or `None` when that is more than `limit` bytes.
+pub fn read_capped(
+    source: impl Read,
+    limit: usize,
+) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    source.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= limit).then_some(bytes))
+}
+
 /// An advisory, interprocess exclusive lock for one configuration directory.
 /// The persistent lock file must never be renamed or unlinked: all cooperating
 /// processes must lock the same file for the full duration of their access.
-/// This does not protect against older clients or arbitrary external writers.
+/// This does not protect against programs that do not take the lock.
 pub struct ConfigDirectoryLock {
     file: std::fs::File,
     root: PathBuf,
@@ -1367,18 +1148,7 @@ impl ConfigDirectoryLock {
     pub fn try_acquire(config_dir: &Path) -> Result<Self, PlatformError> {
         if !config_dir.is_dir() { create_private_dir(config_dir)?; }
         let path = config_dir.join(".configuration.lock");
-        let file = match std::fs::symlink_metadata(&path) {
-            Ok(_) => open_private_file_no_follow(&path)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match create_private_file(&path) {
-                    Ok(file) => file,
-                    // Another cooperating process may create it first.
-                    Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => open_private_file_no_follow(&path)?,
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(e) => return Err(PlatformError::Io(e)),
-        };
+        let file = open_or_create_private_file(&path)?;
         file.try_lock().map_err(|error| PlatformError::Io(std::io::Error::other(
             format!("Cannot acquire configuration directory lock: {error}"))))?;
         let root = std::fs::canonicalize(config_dir).map_err(PlatformError::Io)?;
@@ -1490,15 +1260,9 @@ impl SingleInstanceServer {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let addr = listener.local_addr()?;
         let mut raw_token = Zeroizing::new([0u8; 32]);
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut *raw_token)
-            .map_err(|error| PlatformError::SecretVault(format!("Secure randomness unavailable: {error}")))?;
-        let token_hex = Zeroizing::new(
-            raw_token
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-        );
+        sshboss_crypto::random::fill_secure(&mut *raw_token)
+            .map_err(|error| PlatformError::SecretVault(error.to_string()))?;
+        let token_hex = Zeroizing::new(sshboss_crypto::digests::hex_encode(&*raw_token));
         let endpoint_file = config_dir.join(INSTANCE_IPC_FILE);
         let record = Zeroizing::new(format!("{addr} {}\n", token_hex.as_str()));
         write_private_file_atomic(&endpoint_file, record.as_bytes())?;
@@ -1510,7 +1274,7 @@ impl SingleInstanceServer {
         std::thread::Builder::new()
             .name("sshboss-single-instance".to_string())
             .spawn(move || {
-                use std::io::{BufRead, BufReader, Read, Write as _};
+                use std::io::{BufRead, BufReader};
                 for incoming in listener.incoming() {
                     if stop_thread.load(Ordering::Acquire) {
                         break;
@@ -1601,7 +1365,6 @@ impl Drop for SingleInstanceServer {
 /// following a symlink and must already be owner-only, so a token another
 /// account planted is not a token this process will use.
 fn read_instance_endpoint(config_dir: &Path) -> Option<(std::net::SocketAddr, Zeroizing<String>)> {
-    use std::io::Read;
     let endpoint_file = config_dir.join(INSTANCE_IPC_FILE);
     let mut file = open_private_file_no_follow(&endpoint_file).ok()?;
     let mut contents = Zeroizing::new(String::new());

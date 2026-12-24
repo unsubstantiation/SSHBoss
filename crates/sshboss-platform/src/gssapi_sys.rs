@@ -66,10 +66,11 @@ pub fn try_create_system_gssapi_context(
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
-    use std::ffi::{c_void, CStr, CString};
+    use std::ffi::{c_void, CString};
     use std::sync::OnceLock;
 
     use super::{PlatformGssStep, SystemGssapiContext};
+    use crate::linux::dl_symbol;
 
     type OmUint32 = u32;
     type GssNameT = *mut c_void;
@@ -177,16 +178,6 @@ mod linux_impl {
 
     static GSS_API: OnceLock<Option<GssSymbols>> = OnceLock::new();
 
-    unsafe fn sym<T: Copy>(handle: *mut c_void, name: &CStr) -> Option<T> {
-        // SAFETY: `handle` is a valid `dlopen` handle and `name` is NUL-terminated.
-        let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: Caller specifies exact C function pointer signature `T`.
-        Some(unsafe { std::mem::transmute_copy(&ptr) })
-    }
-
     pub(super) fn load_gss_api() -> Option<&'static GssSymbols> {
         GSS_API
             .get_or_init(|| {
@@ -200,13 +191,13 @@ mod linux_impl {
                     // SAFETY: Resolving standard RFC 2744 C symbols from `libgssapi_krb5`.
                     unsafe {
                         return Some(GssSymbols {
-                            import_name: sym(handle, c"gss_import_name")?,
-                            init_sec_context: sym(handle, c"gss_init_sec_context")?,
-                            get_mic: sym(handle, c"gss_get_mic")?,
-                            release_buffer: sym(handle, c"gss_release_buffer")?,
-                            release_name: sym(handle, c"gss_release_name")?,
-                            delete_sec_context: sym(handle, c"gss_delete_sec_context")?,
-                            display_status: sym(handle, c"gss_display_status")?,
+                            import_name: dl_symbol(handle, c"gss_import_name")?,
+                            init_sec_context: dl_symbol(handle, c"gss_init_sec_context")?,
+                            get_mic: dl_symbol(handle, c"gss_get_mic")?,
+                            release_buffer: dl_symbol(handle, c"gss_release_buffer")?,
+                            release_name: dl_symbol(handle, c"gss_release_name")?,
+                            delete_sec_context: dl_symbol(handle, c"gss_delete_sec_context")?,
+                            display_status: dl_symbol(handle, c"gss_display_status")?,
                         });
                     }
                 }
@@ -491,6 +482,7 @@ mod windows_impl {
     use std::sync::OnceLock;
 
     use super::{PlatformGssStep, SystemGssapiContext};
+    use crate::windows::str_to_wide_null;
 
     type SecurityStatus = i32;
 
@@ -608,14 +600,10 @@ mod windows_impl {
     unsafe impl Send for SspiApi {}
     unsafe impl Sync for SspiApi {}
 
-    fn wide_nul(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     pub(super) fn load_sspi_api() -> Option<&'static SspiApi> {
         static API: OnceLock<Option<SspiApi>> = OnceLock::new();
         API.get_or_init(|| {
-            let dll = wide_nul("secur32.dll");
+            let dll = str_to_wide_null("secur32.dll");
             // SAFETY: Loads `secur32.dll` exclusively from `System32` and looks
             // up standard SSPI entry points.
             unsafe {
@@ -669,7 +657,7 @@ mod windows_impl {
             let api = load_sspi_api()?;
             Some(Self {
                 api,
-                target_spn: wide_nul(&format!("HOST/{host}")),
+                target_spn: str_to_wide_null(&format!("HOST/{host}")),
                 delegate_creds,
                 cred: None,
                 ctx: None,
@@ -680,7 +668,7 @@ mod windows_impl {
             if let Some(c) = self.cred {
                 return Ok(c);
             }
-            let pkg = wide_nul("Kerberos");
+            let pkg = str_to_wide_null("Kerberos");
             let mut cred = SecHandle::default();
             let mut expiry: i64 = 0;
             // SAFETY: Acquires outbound Kerberos SSPI handle for current logon session.

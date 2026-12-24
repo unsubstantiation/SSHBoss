@@ -230,6 +230,9 @@ impl android::SafBridge for MockSaf {
             .map(|(_, data)| data.clone())
             .ok_or_else(|| PlatformError::UnsupportedUri(uri.to_string()))
     }
+    fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
+        Ok(self.read_uri_bytes(uri)?.into_iter().skip(offset as usize).take(length).collect())
+    }
     fn write_uri_bytes(
         &self,
         parent_uri: &str,
@@ -258,9 +261,6 @@ impl android::SafBridge for MockSaf {
         };
         existing.extend_from_slice(data);
         Ok(())
-    }
-    fn supports_chunked_write(&self) -> bool {
-        true
     }
     fn mkdir_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
         if name.is_empty() || name.contains('/') {
@@ -986,9 +986,7 @@ impl android::SafBridge for ProviderSaf {
             .ok_or_else(|| PlatformError::Unsupported(format!("'{uri}' is not a document")))
     }
     /// Answers one chunk without materialising the document, which is what
-    /// the real adapter does with `openInputStream` and a skip: the default
-    /// implementation buffers the whole file to slice it, and that is the
-    /// difference between a copy that fits in memory and one that does not.
+    /// the real adapter does with `openInputStream` and a skip.
     fn read_uri_chunk(&self, uri: &str, offset: u64, length: usize) -> Result<Vec<u8>, PlatformError> {
         if length == 0 {
             return Ok(Vec::new());
@@ -1053,11 +1051,6 @@ impl android::SafBridge for ProviderSaf {
         // it - see `a_concurrent_creator_takes_the_name…`.
         Ok(Self::name_uri(parent_uri, name))
     }
-    fn begin_write_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
-        // Opening a granted document for writing truncates it, which is what
-        // the provider's "wt" output stream does.
-        self.write_uri_bytes(parent_uri, name, &[])
-    }
     fn append_uri_chunk(&self, uri: &str, data: &[u8]) -> Result<(), PlatformError> {
         let id = self.resolve(uri)?;
         if self.unreadable.lock().unwrap().contains(&id) {
@@ -1075,9 +1068,6 @@ impl android::SafBridge for ProviderSaf {
             .ok_or_else(|| PlatformError::Unsupported("cannot append to a folder".to_string()))?;
         bytes.extend_from_slice(data);
         Ok(())
-    }
-    fn supports_chunked_write(&self) -> bool {
-        true
     }
     fn mkdir_uri(&self, parent_uri: &str, name: &str) -> Result<String, PlatformError> {
         let parent = self.resolve(parent_uri)?;
@@ -1700,8 +1690,7 @@ fn a_uri_carrying_a_raw_character_the_parser_refuses_changes_nothing() {
 /// id) without truncating or whole-file reading, creates a missing
 /// document via `begin_write_uri` + `append_uri_chunk`, enforces the
 /// combined `MAX_SAF_DOCUMENT_BYTES` cap naming the display name, and
-/// fails closed on folders, unreadable documents, revoked grants and
-/// non-chunked bridges.
+/// fails closed on folders, unreadable documents and revoked grants.
 #[test]
 fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_reads() {
     use std::sync::atomic::Ordering;
@@ -1712,7 +1701,6 @@ fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_re
 
     let bridge = std::sync::Arc::new(ProviderSaf::new());
     let fs = NativeLocalFs::with_saf(bridge.clone());
-    assert!(fs.supports_saf_append());
 
     // 1. Multi-chunk append (> SAF_CHUNK_BYTES) onto an existing opaque-id
     // document preserves the prefix and performs zero whole-document reads.
@@ -1791,30 +1779,6 @@ fn saf_chunked_append_streams_onto_existing_and_creates_missing_without_whole_re
         revoked_err.contains("was taken away") || revoked_err.contains("No grant"),
         "{revoked_err}"
     );
-
-    // 6. A bridge without chunked write support fails closed.
-    struct NonChunkedSaf;
-    impl android::SafBridge for NonChunkedSaf {
-        fn request_tree(&self) -> Result<Option<String>, PlatformError> { Ok(None) }
-        fn granted_trees(&self) -> Result<Vec<LocalRootEntry>, PlatformError> { Ok(Vec::new()) }
-        fn list_tree(&self, _u: &str) -> Result<Vec<FileEntry>, PlatformError> { Ok(Vec::new()) }
-        fn stat_uri(&self, u: &str) -> Result<FileEntry, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
-        fn read_uri_bytes(&self, u: &str) -> Result<Vec<u8>, PlatformError> { Err(PlatformError::UnsupportedUri(u.into())) }
-        fn write_uri_bytes(&self, _p: &str, _n: &str, _d: &[u8]) -> Result<String, PlatformError> { Ok(String::new()) }
-        fn mkdir_uri(&self, _p: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
-        fn delete_uri(&self, _u: &str) -> Result<(), PlatformError> { Ok(()) }
-        fn rename_uri(&self, _u: &str, _n: &str) -> Result<String, PlatformError> { Ok(String::new()) }
-    }
-    let non_chunked = NativeLocalFs::with_saf(std::sync::Arc::new(NonChunkedSaf));
-    assert!(!non_chunked.supports_saf_append());
-    let unsupported = non_chunked
-        .append_from_file(
-            &small_stage,
-            "content://com.android.externalstorage.documents/tree/primary%3ADocuments/document/a.txt",
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(unsupported.contains("Chunked SAF append is not implemented"), "{unsupported}");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

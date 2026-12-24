@@ -14,7 +14,6 @@ sshboss-platform.workspace = true
 sshboss-proto.workspace = true
 sshboss-terminal.workspace = true
 sshboss-types.workspace = true
-rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

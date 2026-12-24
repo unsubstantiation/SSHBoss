@@ -1221,10 +1221,10 @@ export default async function runSuite(ctx: ClientHarness) {
     doc.getElementById('propertiesMode') !== null);
   doc.getElementById('propertiesMode').value = '640';
   await window.applyPropertiesRights('remote', ['keep.txt']);
-  const rightsCall = calls.filter(call => call.path === '/api/remote/rights').pop();
+  const rightsCall = calls.filter(call => call.path === '/api/remote/chmod').pop();
   const rightsPayload = rightsCall ? JSON.parse(rightsCall.options.body) : {};
   check('changing the rights posts the mode for the entry',
-    rightsPayload.mode === '640' &&
+    rightsPayload.permissions === '640' &&
       JSON.stringify(rightsPayload.names) === JSON.stringify(['keep.txt']),
     JSON.stringify(rightsPayload));
   window.closeModal('propertiesModal');

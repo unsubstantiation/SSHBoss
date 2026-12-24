@@ -150,7 +150,7 @@ impl CommanderService {
             }
         }
         samples.sort_by_key(|sample: &sshboss_types::MonitorSample| ids.iter().position(|id| *id == sample.tab).unwrap_or(usize::MAX));
-        monitors_registry.evaluate_alerts(&mut samples, &settings.settings, monitor::now_ms());
+        monitors_registry.evaluate_alerts(&mut samples, &settings.settings, sshboss_types::date::unix_now_ms());
         for sample in &samples {
             if sample.outage_started {
                 self.add_log(&format!("[Monitor] {} ({}) is offline after {} failed polls: {}",
@@ -258,9 +258,9 @@ impl CommanderService {
             }
         }
         let input_options = sshboss_proto::kdrive_input::KDriveInputOptions {
-            caps_lock: body.get("caps_lock").and_then(Value::as_bool).unwrap_or(false),
-            num_lock: body.get("num_lock").and_then(Value::as_bool).unwrap_or(false),
-            right_alt_is_alt_gr: body.get("right_alt_is_alt_gr").and_then(Value::as_bool).unwrap_or(false),
+            caps_lock: flag_field(&body, "caps_lock"),
+            num_lock: flag_field(&body, "num_lock"),
+            right_alt_is_alt_gr: flag_field(&body, "right_alt_is_alt_gr"),
         };
         let bridge = x2go_bridge::X2GoBridge::start(channel, allow_clipboard, input_options);
         let generation = match self.register_x2go_bridge(id, &ssh, bridge) {
@@ -332,7 +332,7 @@ impl CommanderService {
             ssh
         };
         match sshboss_proto::x2go_control::terminate_listed_session(ssh.as_ref(), session_id, std::time::Duration::from_secs(15)).await {
-            Ok(()) => ApiReply { status: 200, payload: json!({ "success": true }) },
+            Ok(()) => api_success(),
             Err(error) => api_error(400, error.to_string()),
         }
     }
@@ -383,7 +383,7 @@ impl CommanderService {
             };
             let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
             return match input.send_desktop_input(event).await {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Ok(()) => api_success(),
                 Err(error) => api_error(400, error),
             };
         }
@@ -400,7 +400,7 @@ impl CommanderService {
             };
             let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
             return match input.write(packet).await {
-                Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+                Ok(()) => api_success(),
                 Err(error) => api_error(400, error),
             };
         }
@@ -415,7 +415,7 @@ impl CommanderService {
             };
         let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
         match input.write(packet).await {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(error) => api_error(400, error),
         }
     }
@@ -437,7 +437,7 @@ impl CommanderService {
             }
         };
         match input.write_clipboard(selection, text).await {
-            Ok(()) => ApiReply { status: 200, payload: json!({"success": true}) },
+            Ok(()) => api_success(),
             Err(error) => api_error(400, error),
         }
     }
@@ -462,7 +462,7 @@ impl CommanderService {
         };
         let Some(bridge) = bridge else {
             return if suspend { api_error(400, "X2Go viewer is not open.") }
-                else { ApiReply { status: 200, payload: json!({"success": true}) } };
+                else { api_success() };
         };
         // Serialize a replacement viewer behind remote shutdown. The detached
         // task owns the reservation so cancellation of the API request cannot
@@ -503,7 +503,7 @@ impl CommanderService {
         let Some(canon) = sshboss_engine::install_script_target(target) else {
             return Err(api_error(400, format!("Unsupported installer script target '{target}'.")));
         };
-        let reset = body.get("reset").and_then(Value::as_bool).unwrap_or(false);
+        let reset = flag_field(body, "reset");
         let default_script =
             sshboss_engine::default_install_script_for_target(canon).expect("known target");
         let (cfg, mut prefs) = {
@@ -538,10 +538,7 @@ impl CommanderService {
             }
         }
         if let Err(err) = PreferencesStore::save(&cfg, self.secret_vault.as_ref(), &prefs) {
-            return Err(ApiReply {
-                status: 500,
-                payload: json!({ "success": false, "error": err }),
-            });
+            return Err(api_error(500, err));
         }
         {
             let mut g = self.state.lock().expect("state mutex");
@@ -636,7 +633,7 @@ impl CommanderService {
         };
         let cols = body.get("cols").and_then(Value::as_u64).unwrap_or(100) as u32;
         let rows = body.get("rows").and_then(Value::as_u64).unwrap_or(30) as u32;
-        let force_ssh = body.get("force_ssh").and_then(Value::as_bool).unwrap_or(false);
+        let force_ssh = flag_field(&body, "force_ssh");
         let tab_mosh = tab
             .spec
             .as_ref()
@@ -724,7 +721,7 @@ impl CommanderService {
     }
 
     pub(crate) fn terminal_write(&self, body: Value) -> ApiReply {
-        let terminal_id = body.get("terminal").and_then(Value::as_str).unwrap_or("");
+        let terminal_id = text_field(&body, "terminal");
         let terminal = match self.state.lock().expect("state mutex").terminals.get(terminal_id) {
             Some(terminal) => terminal, None => return api_error(400, "This terminal is no longer open."),
         };
@@ -733,7 +730,7 @@ impl CommanderService {
         let data = match body.get("data").and_then(Value::as_str) {
             Some(encoded) if !encoded.is_empty() => match BASE64_STD.decode(encoded) {
                 Ok(bytes) => bytes,
-                Err(_) => body.get("data").and_then(Value::as_str).unwrap_or("").as_bytes().to_vec(),
+                Err(_) => text_field(&body, "data").as_bytes().to_vec(),
             },
             // A resize arrives as the same call with empty data.
             _ => Vec::new(),
@@ -756,7 +753,7 @@ impl CommanderService {
         if !data.is_empty() && !terminal.write(&data) {
             return api_error(400, "The terminal session ended.");
         }
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     /// Scrolls a terminal's viewport through its own scrollback.
@@ -765,7 +762,7 @@ impl CommanderService {
     /// see the last screenful, and a program that does not implement its own
     /// paging has no way to show a line that has already gone by.
     pub(crate) fn terminal_scroll(&self, body: Value) -> ApiReply {
-        let terminal_id = body.get("terminal").and_then(Value::as_str).unwrap_or("");
+        let terminal_id = text_field(&body, "terminal");
         let lines = body.get("lines").and_then(Value::as_i64).unwrap_or(0);
         let lines = lines.clamp(-10_000, 10_000) as i32;
         let terminal = match self.state.lock().expect("state mutex").terminals.get(terminal_id) {
@@ -773,7 +770,7 @@ impl CommanderService {
             None => return api_error(400, "This terminal is no longer open."),
         };
         terminal.with_screen(|screen| screen.scroll(lines));
-        ApiReply { status: 200, payload: json!({ "success": true }) }
+        api_success()
     }
 
     /// Starts, extends or clears the terminal's selection.
@@ -783,13 +780,13 @@ impl CommanderService {
     /// A selection that is not on screen is still a selection - the person may
     /// scroll away from it - so nothing here bounds the coordinates.
     pub(crate) fn terminal_select(&self, body: Value) -> ApiReply {
-        let terminal_id = body.get("terminal").and_then(Value::as_str).unwrap_or("");
+        let terminal_id = text_field(&body, "terminal");
         let terminal = match self.state.lock().expect("state mutex").terminals.get(terminal_id) {
             Some(terminal) => terminal,
             None => return api_error(400, "This terminal is no longer open."),
         };
         let cell = |name: &str| body.get(name).and_then(Value::as_u64).map(|value| value as usize);
-        match body.get("action").and_then(Value::as_str).unwrap_or("") {
+        match text_field(&body, "action") {
             "start" => match (cell("row"), cell("column")) {
                 (Some(row), Some(column)) => {
                     terminal.with_screen(|screen| screen.select_start(row, column));
@@ -807,7 +804,7 @@ impl CommanderService {
             }
             _ => return api_error(400, "A selection action is start, extend or clear."),
         }
-        ApiReply { status: 200, payload: json!({ "success": true }) }
+        api_success()
     }
 
     /// The text the selection covers.
@@ -902,12 +899,12 @@ impl CommanderService {
     }
 
     pub(crate) fn terminal_close(&self, body: Value) -> ApiReply {
-        let terminal_id = body.get("terminal").and_then(Value::as_str).unwrap_or("");
+        let terminal_id = text_field(&body, "terminal");
         // Closing twice is not an error: the window can be closed while a poll
         // already reported the end of the session, so the answer is the same
         // whether or not there was anything left to close.
         self.state.lock().expect("state mutex").terminals.close(terminal_id);
-        ApiReply { status: 200, payload: json!({"success": true}) }
+        api_success()
     }
 
     /// Queues the files a file manager handed over. Nothing is uploaded until
@@ -1035,7 +1032,7 @@ impl CommanderService {
             // accepting either a single leaf name or the full path the editor
             // opened inside `tab.other_local_dir`. Remove `"tab"` afterwards so
             // `handle_local_save` does not re-resolve against `tab.local_dir`.
-            let raw_path = body.get("path").and_then(Value::as_str).unwrap_or("");
+            let raw_path = text_field(&body, "path");
             let resolved = match resolve_editor_local_path(&tab.other_local_dir, raw_path) {
                 Ok(resolved) => resolved,
                 Err(error) => return api_error(400, error),
@@ -1048,14 +1045,14 @@ impl CommanderService {
             return self.handle_local_save(local_body);
         }
         let session = match tab.remote { Some(session) => session, None => return api_error(400, "Not connected") };
-        let path = match validate_remote_absolute_path(body.get("path").and_then(Value::as_str).unwrap_or("")) {
+        let path = match validate_remote_absolute_path(text_field(&body, "path")) {
             Ok(path) => path, Err(error) => return api_error(400, error),
         };
-        let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+        let content = text_field(&body, "content");
         if content.len() as u64 > ops::MAX_GUI_EDIT_BYTES {
             return api_error(400, "Edited content is too large for the built-in editor.");
         }
-        let create_only = body.get("create_only").and_then(Value::as_bool).unwrap_or(false);
+        let create_only = flag_field(&body, "create_only");
         let existing = match session.stat(&path).await {
             Ok(entry) => entry,
             Err(error) => return api_error(400, error.to_string()),
@@ -1180,7 +1177,7 @@ impl CommanderService {
     /// Runs one script-interpreter command in the GUI's CLI panel, adopting
     /// the active tab's session as the first slot.
     pub(crate) async fn exec_cli_command_async(&self, body: Value) -> ApiReply {
-        let line = body.get("command").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let line = text_field(&body, "command").trim().to_string();
         if line.is_empty() { return api_error(400, "Type a command.") }
         if line.len() > 4096 { return api_error(400, "The command is too long.") }
         // A line with a newline would run a second command nobody typed.
@@ -1257,7 +1254,7 @@ impl CommanderService {
             return self.handle_custom_commands(body);
         }
         let config_root = self.state.lock().expect("state mutex").config_root.clone();
-        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let name = text_field(&body, "name").trim().to_string();
         if name.is_empty() {
             return api_error(400, "A command name is required.");
         }
@@ -1268,26 +1265,8 @@ impl CommanderService {
             Some(template) => template,
             None => return api_error(404, format!("There is no command '{name}'.")),
         };
-        let filenames: Vec<String> = body
-            .get("filenames")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let prompt_values: Vec<String> = body
-            .get("prompt_values")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let filenames: Vec<String> = text_list(&body, "filenames");
+        let prompt_values: Vec<String> = text_list(&body, "prompt_values");
         // A template that names the file needs a selection to name. One that
         // does not (`terminal`, `presets`) runs once with nothing selected.
         if filenames.is_empty() && ops::template_names_a_file(&template) {
@@ -1304,7 +1283,7 @@ impl CommanderService {
         // The page sends the panel the selection came from; a template saved for
         // the other side would otherwise act on a same-named file that is not the
         // one the user selected.
-        let pane = body.get("pane").and_then(Value::as_str).unwrap_or("");
+        let pane = text_field(&body, "pane");
         if let Err(error) = ops::resolve_command_target(&scope, pane, &tab) {
             return api_error(400, error);
         }
@@ -1364,14 +1343,14 @@ impl CommanderService {
         // dialogue names a file. Both become the interpreter's one argument, and
         // `copyid` resolves a `vaultkey://` reference through the vault itself,
         // so a key the user never decrypted to disk installs like any other.
-        let reference = body.get("reference").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let reference = text_field(&body, "reference").trim().to_string();
         let keyfile = if reference.is_empty() {
-            body.get("keyfile").and_then(Value::as_str).unwrap_or("").trim().to_string()
+            text_field(&body, "keyfile").trim().to_string()
         } else {
-            match reference.strip_prefix(LOCAL_VAULT_KEY_PREFIX).filter(|id| valid_vault_key_id(id)) {
-                Some(id) => format!("{LOCAL_VAULT_KEY_PREFIX}{id}"),
-                None => return api_error(400, "Invalid encrypted SSH key reference."),
+            if let Err(refusal) = vault::ssh_key_id(&reference) {
+                return refusal;
             }
+            reference
         };
         // `copyid` works in the console only on an SSH session whose site
         // names a private key; it installs the matching public key, and with
@@ -1418,7 +1397,8 @@ impl CommanderService {
     ) -> Result<(), String> {
         let _activity = self.begin_config_activity()?;
         use tokio::io::AsyncWriteExt;
-        use share_export::{LimitedWriter, MAX_EXPORT_BYTES, MAX_EXPORT_FILES};
+        use share_export::LimitedWriter;
+        use sshboss_platform::android::host::{MAX_EXPORT_FILES, MAX_SHARED_BYTES};
         if names.is_empty() || names.len() > MAX_EXPORT_FILES {
             return Err("Select between 1 and 32 files to share.".to_string());
         }
@@ -1443,7 +1423,7 @@ impl CommanderService {
                 .ok_or_else(|| format!("File not found: {name}"))?;
             if entry.is_dir || entry.is_symlink { return Err("Only regular files can be shared.".to_string()); }
             expected_total = expected_total.checked_add(entry.size).ok_or("Shared files exceed the 512 MiB limit.")?;
-            if expected_total > MAX_EXPORT_BYTES { return Err("Shared files exceed the 512 MiB limit.".to_string()); }
+            if expected_total > MAX_SHARED_BYTES { return Err("Shared files exceed the 512 MiB limit.".to_string()); }
             items.push((remote, name, entry.size));
         }
         let files_total = items.len();
@@ -1488,7 +1468,7 @@ impl CommanderService {
                     .map_err(|e| format!("Cannot create private share copy: {e}"))?;
                 let mut sink = LimitedWriter::with_tracking(
                     file,
-                    MAX_EXPORT_BYTES - used,
+                    MAX_SHARED_BYTES - used,
                     Arc::clone(&self.share_export_cancel),
                     Arc::clone(&progress_bytes),
                 );
@@ -1607,7 +1587,7 @@ impl CommanderService {
         use sshboss_proto::remote_desktop::{server_description, server_package_name, probe_command_for_kind, RemoteDesktopKind};
         let kind_str = body.get("kind").and_then(|v| v.as_str());
         let kind_explicit = kind_str.is_some_and(|s| !s.trim().is_empty());
-        let host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let host = text_field(&body, "host").trim().to_string();
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
         let mut target_host = host.clone();
@@ -1738,7 +1718,7 @@ impl CommanderService {
             return api_error(400, "Connect an SSH session to this server to check X2Go before installing.");
         }
         // A direct probe would leak the target when an SSH route was requested.
-        if configured_jump || body.get("tunnel_via_ssh").and_then(Value::as_bool).unwrap_or(false) {
+        if configured_jump || flag_field(&body, "tunnel_via_ssh") {
             return api_error(400, "Cannot probe the desktop directly when an SSH tunnel is requested. Connect an SSH session first.");
         }
         if configured_proxy {
@@ -1810,7 +1790,7 @@ impl CommanderService {
             None
         };
         let via_tab = tabs::parse_tab_id_value(body.get("tab"));
-        let mut target_host = body.get("host").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut target_host = text_field(&body, "host").to_string();
         let Some(vid) = via_tab else {
             return api_error(400, "Select the SSH session for the server before installing.");
         };

@@ -1,10 +1,9 @@
 //! Low-level KDrive 41-byte client wire event encoders and the XKB evdev
 //! physical keycode / modifier / lock state machine (`KDriveInputTranslator`).
 //!
-//! Ported from the retired frontend TypeScript modules (`kdrive-events.ts` and
-//! `kdrive-input.ts`) so the browser sends only structured `DesktopInputEvent`
-//! records over IPC while wire packet construction and server-barrier tracking
-//! stay inside the Rust protocol and service layers.
+//! The browser sends only structured `DesktopInputEvent` records over IPC; wire
+//! packet construction and server-barrier tracking stay inside the Rust protocol
+//! and service layers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -698,10 +697,7 @@ mod tests {
     fn fields(bytes: &[u8; CLIENT_EVENT_SIZE], count: usize) -> Vec<u32> {
         assert!(bytes[count * 4..].iter().all(|&b| b == 0));
         (0..count)
-            .map(|i| {
-                let off = i * 4;
-                u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-            })
+            .map(|i| crate::kdrive_wire::u32le(bytes, i * 4))
             .collect()
     }
 

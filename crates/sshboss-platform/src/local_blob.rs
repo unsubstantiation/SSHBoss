@@ -1,7 +1,6 @@
 //! Small device-local files sealed with the vault's own key, such as upload
 //! recovery records. They hold nothing once the vault that owns the key is gone.
 
-use rand::TryRng;
 use sshboss_crypto::kdf_aead::{aes256gcm_open, aes256gcm_seal};
 use zeroize::Zeroizing;
 
@@ -16,9 +15,7 @@ fn error(message: &str) -> PlatformError { PlatformError::SecretVault(message.to
 
 pub fn seal(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, PlatformError> {
     let mut nonce = [0u8; NONCE_LEN];
-    rand::rngs::SysRng
-        .try_fill_bytes(&mut nonce)
-        .map_err(|e| error(&format!("Secure randomness unavailable: {e}")))?;
+    sshboss_crypto::random::fill_secure(&mut nonce).map_err(|e| error(&e.to_string()))?;
     let ciphertext = aes256gcm_seal(key, &nonce, plaintext, MAGIC)
         .map_err(|_| error("Could not encrypt local vault data"))?;
     let mut output = Vec::with_capacity(HEADER_LEN + ciphertext.len());
