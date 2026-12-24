@@ -663,7 +663,7 @@ async fn saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_th
     // out, and a mirror run would empty the peer to match.
     bridge.revoke();
     assert!(fs.list_dir(SAF_GRANTED_DIR).is_err(), "a revoked grant must not list as an empty folder");
-    let revoked = svc.dispatch_async(preview(request("time;size", true))).await;
+    let revoked = svc.dispatch_async(preview(request("time,size", true))).await;
     assert_ne!(revoked.status, 200, "{}", revoked.payload);
     assert!(
         revoked.payload["error"].as_str().unwrap_or("").contains("taken away"),
@@ -732,7 +732,7 @@ async fn saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone() {
     // Adding the size criterion sees it, and with no previous
     // synchronization to attribute the change to either side, the pair is
     // reported as the conflict it is rather than resolved by an unknown.
-    let sized = svc.dispatch_async(preview(request("time;size"))).await;
+    let sized = svc.dispatch_async(preview(request("time,size"))).await;
     assert_eq!(sized.status, 200, "{}", sized.payload);
     assert_eq!(small_of(&sized.payload)["action"], "conflict", "{}", sized.payload);
     assert_eq!(session.bytes_of("/small.txt").as_deref(), Some(b"a different length".as_slice()));
