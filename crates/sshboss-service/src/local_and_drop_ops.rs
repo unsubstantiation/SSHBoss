@@ -103,7 +103,7 @@ impl CommanderService {
         if old.is_empty() || new.is_empty() { return api_error(400, "Both names are required"); }
         let src = match resolve_contained(base, old) { Ok(path) => path, Err(error) => return api_error(400, error) };
         let dst = match resolve_contained(base, new) { Ok(path) => path, Err(error) => return api_error(400, error) };
-        if is_saf_path(src) || is_saf_path(dst) {
+        if is_saf_path(&src) || is_saf_path(&dst) {
             return self.rename_granted_document(base, old, new, &src, &dst, overwrite);
         }
         match Self::rename_local_path(Path::new(&src), Path::new(&dst), overwrite) {
@@ -1447,7 +1447,7 @@ impl CommanderService {
         let verified = async {
             let tag = editor_etag(session.as_ref(), &edit.target_path).await?;
             let observed = ops::download_bounded_if_match(session.as_ref(), &edit.target_path, &tag, 16 * 1024 * 1024).await?;
-            if observed != bytes { return Err("Remote content changed after the upload.".to_string()); }
+            if observed != *bytes { return Err("Remote content changed after the upload.".to_string()); }
             Ok::<_, String>(tag)
         }.await;
         let new_etag = match verified {
