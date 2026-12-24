@@ -351,11 +351,6 @@ impl NativeLocalFs {
     pub fn with_saf(saf: std::sync::Arc<dyn android::SafBridge>) -> Self {
         Self { saf: Some(saf) }
     }
-
-    /// The registered SAF bridge, if the shell installed one.
-    pub fn saf_bridge(&self) -> Option<&std::sync::Arc<dyn android::SafBridge>> {
-        self.saf.as_ref()
-    }
 }
 
 /// A `content://` tree or document URI split into the pieces `DocumentsContract`
