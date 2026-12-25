@@ -59,17 +59,17 @@ pub type BiometricUiDispatch = Arc<
 /// lifetime. No foreground-window lookup is involved.
 #[derive(Clone, Default)]
 pub struct BiometricPromptContext {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "desktop-biometrics"))]
     pub(crate) hwnd: Option<usize>,
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "desktop-biometrics"))]
     pub(crate) dispatch: Option<BiometricUiDispatch>,
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "desktop-biometrics"))]
     pub(crate) window_guard: Option<Arc<dyn Send + Sync>>,
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "desktop-biometrics"))]
     pub(crate) alive: Option<Arc<AtomicBool>>,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "desktop-biometrics"))]
 impl BiometricPromptContext {
     pub fn new(
         hwnd: usize,
