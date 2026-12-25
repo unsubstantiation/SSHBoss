@@ -920,7 +920,7 @@ pub fn parse_gui_session_spec(
             obj.insert("tunnel".into(), json!(spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty())));
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
-            for key in ["rdp_domain", "rdp_width", "rdp_height"] {
+            for key in ["rdp_domain", "rdp_security", "rdp_width", "rdp_height"] {
                 if let Some(value) = spec.raw_fields.get(key) {
                     obj.insert(key.to_string(), json!(value));
                 } else {
@@ -1553,6 +1553,7 @@ mod tests {
         });
         let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         assert_eq!(clean["rdp_domain"], "CORP");
+        assert_eq!(clean["rdp_security"], "nla");
         assert_eq!(clean["rdp_width"], "1920");
         assert_eq!(clean["rdp_height"], "1080");
         assert!(clean.get("password").is_none());
@@ -1582,6 +1583,7 @@ mod tests {
         store.save_to_dir(&dir, &vault).unwrap();
         let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
         assert_eq!(saved_view["rdp_domain"], "CORP");
+        assert_eq!(saved_view["rdp_security"], "nla");
         assert_eq!(saved_view["rdp_width"], "1920");
         assert_eq!(saved_view["rdp_height"], "1080");
         assert!(saved_view.get("password").is_none());

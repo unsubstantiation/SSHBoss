@@ -13,8 +13,10 @@ Both viewers run inside SSHBoss and are **experimental**.
    over SSH. For a private authority, paste its certificate under **Additional
    CA certificate** after verifying it.
 4. Network Level Authentication is the default. If the server does not support
-   it, as with ordinary xrdp, select **Use TLS-only compatibility mode**. This is
-   never chosen for you.
+   it, as with ordinary xrdp, select **Use TLS-only compatibility mode**. A site
+   saved with TLS security pre-selects it here; SSHBoss never switches to it
+   automatically after a failed NLA attempt. Standard RDP security is not
+   supported by the built-in viewer.
 
 Close the viewer or its tab to disconnect.
 

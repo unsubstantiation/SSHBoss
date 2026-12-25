@@ -144,16 +144,18 @@ test('RDP dimension policy is delegated to the service', async () => {
   s.dom.window.close();
 });
 
-test('saved RDP identity and bounded dimensions are used only for their own target', () => {
+test('saved RDP identity, security mode and bounded dimensions are used only for their own target', () => {
   const api: RdpServiceApi = {async post() { throw new Error('unexpected'); }, async get() { throw new Error('unexpected'); }};
-  const saved = {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice', rdp_domain: 'CORP', rdp_width: '1920', rdp_height: '1080'};
+  const saved = {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice', rdp_domain: 'CORP', rdp_security: 'tls', rdp_width: '1920', rdp_height: '1080'};
   const s = setup(api, saved); s.controller.openBuiltinRdp();
   assert.equal(s.$('rdpUsername').value, 'alice'); assert.equal(s.$('rdpDomain').value, 'CORP');
   assert.equal(s.$('rdpWidth').value, '1920'); assert.equal(s.$('rdpHeight').value, '1080');
+  assert.equal(s.$('rdpTlsOnly').checked, true);
   assert.equal(s.$('rdpPassword').value, ''); s.controller.closeBuiltinRdp();
   s.$('remoteDesktopHost').value = 'other.example'; s.controller.openBuiltinRdp();
   assert.equal(s.$('rdpUsername').value, ''); assert.equal(s.$('rdpDomain').value, '');
   assert.equal(s.$('rdpWidth').value, '1024'); assert.equal(s.$('rdpHeight').value, '768');
+  assert.equal(s.$('rdpTlsOnly').checked, false);
   s.controller.closeBuiltinRdp();
   s.$('remoteDesktopHost').value = ''; s.$('remoteDesktopPort').value = '3390'; s.controller.openBuiltinRdp();
   assert.equal(s.$('rdpUsername').value, ''); assert.equal(s.$('rdpDomain').value, '');

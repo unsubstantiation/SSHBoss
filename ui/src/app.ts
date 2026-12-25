@@ -269,11 +269,53 @@ function cycleUiScale() {
 }
 applyUiScale(readUiScale());
 
+/* A dropdown is anchored to its menu group, and the groups wrap across rows
+ * as the interface scale grows, so a group can open near the right edge - or
+ * a right-anchored menu (Options, Help) can be wider than the space left of
+ * it. At larger scales the labels are wider still, and the options ended up
+ * outside the window, unreachable. Shift the opened dropdown back inside the
+ * viewport and cap its height to the space below its group (a wrapped row
+ * starts lower, so the stylesheet's `100vh - 38px` cap can still overflow
+ * the bottom). A transform shift keeps the stylesheet anchor - including
+ * `right: 0` for Options/Help - intact underneath. */
+function positionOpenMenu(): void {
+  const group = document.querySelector('.menu-group.open');
+  const dropdown = group ? group.querySelector('.menu-dropdown') as HTMLElement | null : null;
+  if (!dropdown) return;
+  // Measure the unshifted, uncapped box, whatever a previous opening left.
+  dropdown.style.transform = '';
+  dropdown.style.maxHeight = '';
+  const rect = dropdown.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+  if (!viewportWidth || !viewportHeight) return;
+  const margin = 8;
+  let shiftX = 0;
+  if (rect.right > viewportWidth - margin) shiftX = viewportWidth - margin - rect.right;
+  if (rect.left + shiftX < margin) shiftX = margin - rect.left;
+  if (shiftX) dropdown.style.transform = 'translateX(' + shiftX + 'px)';
+  const availableHeight = viewportHeight - margin - rect.top;
+  if (availableHeight > 0 && rect.height > availableHeight) {
+    dropdown.style.maxHeight = Math.floor(availableHeight) + 'px';
+  }
+}
+window.addEventListener('resize', positionOpenMenu);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', positionOpenMenu);
+  window.visualViewport.addEventListener('scroll', positionOpenMenu);
+}
+
 function closeMenus() {
   document.querySelectorAll('.menu-group.open').forEach(group => {
     group.classList.remove('open');
     const trigger = group.querySelector('.menu-item');
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    const dropdown = group.querySelector('.menu-dropdown') as HTMLElement | null;
+    if (dropdown) {
+      dropdown.style.transform = '';
+      dropdown.style.maxHeight = '';
+    }
   });
 }
 
@@ -285,6 +327,7 @@ function toggleMenu(id: string, trigger?: any): void {
   if (group && target && !wasOpen) {
     group.classList.add('open');
     trigger.setAttribute('aria-expanded', 'true');
+    positionOpenMenu();
   }
 }
 

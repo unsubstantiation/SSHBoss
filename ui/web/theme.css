@@ -317,7 +317,13 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   left: 0;
   z-index: 50;
   display: none;
-  min-width: 224px;
+  /* At larger interface scales the labels grow but the window does not: cap
+   * the dropdown at the viewport width so a long label wraps inside the
+   * window instead of pushing the options outside it. The cap alone cannot
+   * help a menu that opens near the right edge - `positionOpenMenu` in app.ts
+   * shifts an opened dropdown the rest of the way in. */
+  min-width: min(224px, calc(100vw - var(--space-3) - var(--space-3)));
+  max-width: calc(100vw - var(--space-3) - var(--space-3));
   max-height: calc(100vh - 38px);
   overflow-y: auto;
   padding: var(--space-2);
@@ -353,6 +359,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   text-align: left;
   font-size: var(--fs-sm);
   cursor: pointer;
+  /* Let a long label wrap within the viewport-capped dropdown instead of
+   * forcing the dropdown wider than the window. */
+  overflow-wrap: anywhere;
 }
 .menu-dropdown button[hidden] { display: none; }
 .menu-dropdown button:hover { background: var(--surface-hover); }
@@ -1044,6 +1053,12 @@ table.file-table tr.selected td { color: var(--selection-text); }
   position: fixed;
   z-index: 1000;
   min-width: 120px;
+  /* Same viewport cap as the menu-bar dropdowns: scaled labels must wrap and
+   * scroll inside the window, never hang off its edge. The opening code
+   * clamps left/top from the measured size, which this cap bounds. */
+  max-width: calc(100vw - var(--space-3) - var(--space-3));
+  max-height: calc(100vh - var(--space-3) - var(--space-3));
+  overflow-y: auto;
   padding: var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);

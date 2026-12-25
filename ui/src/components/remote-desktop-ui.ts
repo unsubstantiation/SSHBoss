@@ -57,6 +57,7 @@ export interface RemoteDesktopTabLike {
     port?: number | string;
     username?: string;
     rdp_domain?: string;
+    rdp_security?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
     tunnel?: boolean;
@@ -827,6 +828,16 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (saved?.protocol?.toLowerCase() === 'rdp' && saved.host?.trim().toLowerCase() === host.toLowerCase() && savedPort === port) {
       const username = $('rdpUsername'); if (username && typeof saved.username === 'string') username.value = saved.username;
       const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
+      // A site saved with TLS security pre-selects TLS-only mode. The viewer
+      // never falls back to it automatically after an NLA failure, and
+      // standard RDP security (`rdp`/`ext`) cannot be offered at all.
+      if (tlsOnly && typeof saved.rdp_security === 'string') {
+        const security = saved.rdp_security.toLowerCase();
+        tlsOnly.checked = security === 'tls';
+        if (security === 'rdp' || security === 'ext') {
+          toast(t('This site\'s saved RDP security mode is not supported by the built-in viewer; NLA will be tried instead.'), true);
+        }
+      }
       const savedWidth = String(saved.rdp_width || '1024');
       const savedHeight = String(saved.rdp_height || '768');
       const w = Number(savedWidth), h = Number(savedHeight);
