@@ -318,7 +318,7 @@ async function api(url: string, options?: Record<string, any>): Promise<any> {
       return Object.assign({}, error.payload, { success: false });
     }
     if (error && (error.status === 401 || error.status === 403)) {
-      toast(errorMessage(error.message, t("The backend refused this request.")), true);
+      toastError(error.message, t("The backend refused this request."));
       return { success: false, error: error.message || 'refused' };
     }
     toast(t("Cannot reach the SSHBoss backend: {error}", {error: String(error)}), true);
@@ -351,6 +351,11 @@ function toast(message: any, isError: any = false): void {
   box.className = 'toast show';
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.className = 'toast'; }, 4000);
+}
+
+/** Toasts an error detail, falling back to `fallback` when it carries none. */
+function toastError(detail: any, fallback: string): void {
+  toastError(detail, fallback);
 }
 
 function formatBytes(bytes: any): string {
@@ -585,7 +590,7 @@ async function pinHostKey() {
     toast(t("The host key is now pinned for \"{name}\".", {name}));
     loadSessions();
   } else {
-    toast(errorMessage(result.error, t("Cannot save the session.")), true);
+    toastError(result.error, t("Cannot save the session."));
   }
 }
 
@@ -605,7 +610,7 @@ async function selectTab(id: any) {
 
 async function closeTab(id: any): Promise<any> {
   const result = await apiPost('/api/tabs/close', { tab: id });
-  if (!result.success) { toast(errorMessage(result.error, t('Cannot close the session.')), true); return; }
+  if (!result.success) { toastError(result.error, t('Cannot close the session.')); return; }
   await refreshStatus();
   await loadLocal(state.local.path);
   await loadRemote(state.remote.path);
@@ -633,7 +638,7 @@ async function openNewLocalTabPrompt() {
     other_local_dir: otherDir,
   });
   if (!result || !result.success) {
-    toast(errorMessage(result && result.error, t('Cannot open local tab.')), true);
+    toastError(result && result.error, t('Cannot open local tab.'));
     return;
   }
   await refreshStatus();
@@ -706,7 +711,7 @@ async function acceptHostKey() {
   } else {
     // A verified host key is not the user's private key: authentication or
     // key loading can fail after verification, so do not blame the host key.
-    toast(errorMessage(result.error, t("Connection failed after host-key verification.")), true);
+    toastError(result.error, t("Connection failed after host-key verification."));
     if (completion) completion(null);
   }
   showNextAutomaticChallenge();
@@ -720,7 +725,7 @@ async function cancelHostKey() {
   closeModal('hostKeyModal');
   if (challenge) {
     const result = await apiPost('/api/tabs/close', { tab: challenge.tab });
-    if (!result.success) { showHostKeyChallenge(challenge); toast(errorMessage(result.error, t('Cannot close the session.')), true); return; }
+    if (!result.success) { showHostKeyChallenge(challenge); toastError(result.error, t('Cannot close the session.')); return; }
     addClientLog(t('Connection abandoned.'), 'info');
     toast(t("Connection abandoned."), true);
   }
@@ -738,7 +743,7 @@ async function reconnectTab() {
     if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
     else await loadRemote(state.remote.path);
   } else {
-    toast(errorMessage(result.error, t("Cannot reconnect.")), true);
+    toastError(result.error, t("Cannot reconnect."));
     if (result.challenge) showHostKeyChallenge(result.challenge);
     await refreshStatus();
   }
@@ -795,7 +800,7 @@ async function loadPaneListing(side: PaneSide, path: any, options: Record<string
     pane.entries = previousEntries;
     void refreshPaneFilter(side);
     renderPane(side);
-    if (data && data.error) toast(errorMessage(data.error, t('Cannot read the directory.')), true);
+    if (data && data.error) toastError(data.error, t('Cannot read the directory.'));
     return false;
   }
   pane.path = data.path;
@@ -924,7 +929,7 @@ function initLocalRootSwitcher() {
       ? () => window.SSHBossCore.requestAndroidFolder()
       : undefined,
     translate: t,
-    onError: message => toast(errorMessage(message, t('Cannot read the directory.')), true),
+    onError: message => toastError(message, t('Cannot read the directory.')),
   });
   void localRootSwitcher.refreshRoots(state.local.path);
 }
@@ -1127,7 +1132,7 @@ async function requestPaneFilterMatches(filter: string, entries: any[]): Promise
     entries: entries.map(entry => ({ name: String(entry?.name || ''), is_dir: Boolean(entry?.is_dir) })),
   });
   if (!result || !result.success || !Array.isArray(result.matches) || result.matches.length !== entries.length) {
-    toast(errorMessage(result?.error, t('Cannot apply the file filter.')), true);
+    toastError(result?.error, t('Cannot apply the file filter.'));
     return null;
   }
   const matches = new Set<number>();
@@ -2516,7 +2521,7 @@ async function compareDirectories(criteriaOverride?: any, includeDirsOverride?: 
     remote_entries: state.remote.entries || [],
   });
   if (!compared || !compared.success) {
-    toast(errorMessage(compared && compared.error, t('Not connected.')), true);
+    toastError(compared && compared.error, t('Not connected.'));
     return;
   }
   state.local.selection.clear();
@@ -2608,7 +2613,7 @@ async function shareSelectedFiles() {
     await window.SSHBossCore.shareFiles(source as any);
     opened = true;
   } catch (error: any) {
-    toast(errorMessage(String(error), t("Could not share the selected files.")), true);
+    toastError(String(error), t("Could not share the selected files."));
   } finally {
     if (androidSharePollTimer) { clearInterval(androidSharePollTimer); androidSharePollTimer = null; }
     if (source.side === 'remote') closeModal('androidShareModal');
@@ -2679,7 +2684,7 @@ async function moveToOtherPane() {
     switchTab('queue');
     refreshQueue();
   } else {
-    toast(errorMessage(result.error, t("Cannot queue the move.")), true);
+    toastError(result.error, t("Cannot queue the move."));
   }
 }
 
@@ -2723,7 +2728,7 @@ async function transfer(direction: any, namesOverride?: any) {
     switchTab('queue');
     refreshQueue();
   } else {
-    toast(errorMessage(result.error, t("Cannot queue the transfer.")), true);
+    toastError(result.error, t("Cannot queue the transfer."));
   }
 }
 
@@ -2757,7 +2762,7 @@ async function newFolderPrompt(side: any) {
   if (!name) return;
   const endpoint = target === 'remote' ? '/api/remote/mkdir' : '/api/local/mkdir';
   const result = await apiPost(endpoint, { tab: tabId(), name: name });
-  if (!result.success) toast(errorMessage(result.error, t("Cannot create the folder.")), true);
+  if (!result.success) toastError(result.error, t("Cannot create the folder."));
   await refreshPanes(target);
 }
 
@@ -2778,7 +2783,7 @@ async function renamePrompt(side: any) {
   if (result.directory_move_risk && confirm(t("The server's directory ETag may not cover all children. Files added or changed concurrently may be moved too. Continue?"))) {
     result = await apiPost(endpoint, { tab: tabId(), old_name: names[0], new_name: newName, accept_directory_move_risk: true });
   }
-  if (!result.success) toast(errorMessage(result.error, t("Cannot rename.")), true);
+  if (!result.success) toastError(result.error, t("Cannot rename."));
   await refreshPanes(target);
 }
 
@@ -2797,7 +2802,7 @@ async function permissionsPrompt(side: any) {
   if (!value) return;
   const endpoint = target === 'remote' ? '/api/remote/chmod' : '/api/local/chmod';
   const result = await apiPost(endpoint, { tab: tabId(), names: names, permissions: value });
-  if (!result.success) toast(errorMessage(result.error, t("Cannot change the permissions.")), true);
+  if (!result.success) toastError(result.error, t("Cannot change the permissions."));
   await refreshPanes(target);
 }
 
@@ -2827,7 +2832,7 @@ async function deletePrompt(side: any) {
     return;
   }
   if (!result.success) {
-    toast(errorMessage(result.error, t("Cannot delete.")), true);
+    toastError(result.error, t("Cannot delete."));
   } else if (Array.isArray(result.failed) && result.failed.length) {
     // A mixed response may have deleted some names but left another tree
     // partially intact. Do not silently treat the whole request as success.
@@ -3261,7 +3266,7 @@ function renderPendingConflicts() {
 async function decideConflict(operationId: any, decision: any) {
   const result = await apiPost('/api/transfer/conflict-decision', {operation_id: operationId, decision: decision});
   if (!result || !result.success) {
-    toast(errorMessage(result && result.error, t("Cannot apply the overwrite decision.")), true);
+    toastError(result && result.error, t("Cannot apply the overwrite decision."));
   } else if (result.cancelled) {
     toast(t("Overwrite decision cancelled."));
   } else {
@@ -3270,11 +3275,11 @@ async function decideConflict(operationId: any, decision: any) {
   await refreshQueue();
 }
 
-async function cancelTask(id: any) { const result = await apiPost('/api/queue/cancel', { task_id: id }); if (!result.success) toast(errorMessage(result.error, t('Cannot cancel the task.')), true); await refreshQueue(); }
+async function cancelTask(id: any) { const result = await apiPost('/api/queue/cancel', { task_id: id }); if (!result.success) toastError(result.error, t('Cannot cancel the task.')); await refreshQueue(); }
 async function retryTask(id: any) {
   const result = await apiPost('/api/queue/retry', { task_id: id });
   if (!result || !result.success) {
-    toast(errorMessage(result && result.error, t('Cannot retry failed transfers.')), true);
+    toastError(result && result.error, t('Cannot retry failed transfers.'));
   }
   // A snapshot can become stale between rendering Retry and this request.
   // Refresh after a refusal as well, without automatically retrying it.
@@ -3285,7 +3290,7 @@ async function togglePause() {
   await apiPost(state.paused ? '/api/queue/resume' : '/api/queue/pause', {});
   refreshQueue();
 }
-async function clearFinished() { const result = await apiPost('/api/queue/clear', {}); if (!result || !result.success) toast(errorMessage(result && result.error, t('Error')), true); await refreshQueue(); }
+async function clearFinished() { const result = await apiPost('/api/queue/clear', {}); if (!result || !result.success) toastError(result && result.error, t('Error')); await refreshQueue(); }
 async function cancelAllTasks() {
   // A pending overwrite decision is a transfer the user already asked for,
   // so "Cancel all" abandons those too instead of leaving them behind. The
@@ -3305,7 +3310,7 @@ async function cancelAllTasks() {
 async function retryAllFailedTasks() {
   const res = await apiPost('/api/queue/retry', { all: true });
   if (!res || !res.success) {
-    toast(errorMessage(res && res.error, t('Cannot retry failed transfers.')), true);
+    toastError(res && res.error, t('Cannot retry failed transfers.'));
     return;
   }
   await refreshQueue();
@@ -3739,12 +3744,9 @@ function getScriptEditorValue(id: any) {
 function updateMoshScriptToolbarState() {
   const toolbar = SSHBossCore.installerScriptToolbarState(
     getScriptEditorValue('moshScript'), moshSetupState, t);
-  const stateEl = $('moshScriptState');
-  const saveBtn = $('moshSaveScriptBtn');
-  const resetBtn = $('moshResetScriptBtn');
-  if (stateEl) stateEl.textContent = toolbar.message;
-  if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
-  if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
+  SSHBossCore.applyInstallerScriptToolbar(toolbar, $, {
+    state: 'moshScriptState', save: 'moshSaveScriptBtn', reset: 'moshResetScriptBtn',
+  });
 }
 
 function onMoshScriptInput() {
@@ -3986,7 +3988,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
       await presentMoshSetupModal(tab, result, returnToMonitor, initialCommand, opts);
       return false;
     }
-    toast(errorMessage(result.error, t("Cannot open a terminal.")), true);
+    toastError(result.error, t("Cannot open a terminal."));
     return false;
   }
   const isMosh = result.transport === 'mosh';
@@ -3994,7 +3996,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
   const sendInitialCommand = async () => {
     if (!initialCommand) return true;
     const sent = await apiPost('/api/terminal/input', { terminal: result.terminal, data: utf8ToBase64(initialCommand + '\n') });
-    if (!sent.success) toast(errorMessage(sent.error, t("The terminal session ended.")), true);
+    if (!sent.success) toastError(sent.error, t("The terminal session ended."));
     return !!sent.success;
   };
   if (terminalTouchExtras()) {
@@ -4026,7 +4028,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
     // desktop launch, including missing bridge and malformed host response.
     const closed = await apiPost('/api/terminal/close', { terminal: result.terminal });
     const detail = String(error) + (!closed.success ? '\n' + errorMessage(closed.error, t("Cannot close the terminal session.")) : '');
-    toast(errorMessage(detail, t("Cannot open a separate terminal window.")), true);
+    toastError(detail, t("Cannot open a separate terminal window."));
     return false;
   }
   if (appShell) appShell.setTerminalFocused(false);
@@ -4377,7 +4379,7 @@ function mountServerMonitor() {
           hostKeyCompletion = resolve;
         });
       }
-      toast(errorMessage(result.error, t('Cannot connect.')), true);
+      toastError(result.error, t('Cannot connect.'));
       return null;
     },
     openTerminal: async tab => {
@@ -4388,7 +4390,7 @@ function mountServerMonitor() {
       closeModal('serverMonitorModal');
       $('serverMonitorToolbarBtn').focus();
     },
-    onError: message => toast(errorMessage(message, t('The monitoring request failed.')), true),
+    onError: message => toastError(message, t('The monitoring request failed.')),
     onNotice: (message, tone) => toast(message, tone === 'warn'),
     playAlert: playMonitorAlert,
   });
@@ -5161,7 +5163,7 @@ async function pollAutoReconnect() {
   try {
     const response = await apiPost('/api/auto-reconnect/tick', {});
     if (!response.success) {
-      toast(errorMessage(response.error, t('Auto reconnect could not be checked.')), true);
+      toastError(response.error, t('Auto reconnect could not be checked.'));
       return;
     }
     if (!response.attempted) return;
@@ -5179,7 +5181,7 @@ async function pollAutoReconnect() {
         else await loadRemote(state.remote.path);
       }
     } else {
-      toast(errorMessage(result.error, t('Automatic reconnection failed for {name}.', {name: response.attempted})), true);
+      toastError(result.error, t('Automatic reconnection failed for {name}.', {name: response.attempted}));
     }
   } finally { autoReconnectRequests--; }
 }

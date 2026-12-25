@@ -668,6 +668,57 @@ impl ScriptInterpreter {
         Ok((flags, paths))
     }
 
+    /// Scans the switch list shared by `synchronize` and `keepuptodate`:
+    /// bare words collect as positional arguments, and each `-switch` is
+    /// offered to `on_switch` (which returns whether it handled the switch)
+    /// before the shared unsupported-switch refusal.
+    fn scan_transfer_switches(
+        &self,
+        command: &str,
+        args: &[String],
+        mut on_switch: impl FnMut(&Self, &str, &str) -> Result<bool, String>,
+    ) -> Result<Vec<String>, String> {
+        let mut positional = Vec::new();
+        for a in args {
+            if !a.starts_with('-') && !is_slash_switch(a) {
+                positional.push(a.clone());
+                continue;
+            }
+            let norm = normalize_switch_prefix(a);
+            let low = norm.to_ascii_lowercase();
+            if on_switch(self, &low, &norm)? {
+                continue;
+            }
+            let h = self.trp(
+                "Unsupported switch '{switch}'; it will not be ignored.",
+                &[("switch", a)],
+            );
+            return Err(self.wrong_args(command, &h));
+        }
+        Ok(positional)
+    }
+
+    /// Resolves the local and remote roots a sync command runs against:
+    /// each side falls back to the active slot's current directory.
+    fn sync_roots(
+        &self,
+        local: Option<&String>,
+        remote: Option<&String>,
+    ) -> Result<(PathBuf, String), String> {
+        let local_root = if let Some(ld) = local {
+            resolve_local_against(&self.local_cwd, &expand_tilde(ld))
+        } else {
+            self.local_cwd.clone()
+        };
+        let remote_cwd = self.active_slot()?.remote_cwd.clone();
+        let remote_root = if let Some(rd) = remote {
+            resolve_remote_path(&remote_cwd, rd)
+        } else {
+            remote_cwd
+        };
+        Ok((local_root, remote_root))
+    }
+
     pub(super) async fn cmd_synchronize(&mut self, args: &[String]) -> Result<(), String> {
         let base_tflags = self.base_transfer_flags(None)?;
         let mut opts = SyncOptions {
@@ -682,15 +733,8 @@ impl ScriptInterpreter {
             ..SyncOptions::default()
         };
 
-        let mut positional = Vec::new();
-        for a in args {
-            if !a.starts_with('-') && !is_slash_switch(a) {
-                positional.push(a.clone());
-                continue;
-            }
-            let norm = normalize_switch_prefix(a);
-            let low = norm.to_ascii_lowercase();
-            match low.as_str() {
+        let positional = self.scan_transfer_switches("synchronize", args, |me, low, norm| {
+            match low {
                 "-delete" => opts.delete_obsolete = true,
                 "-nodelete" => opts.delete_obsolete = false,
                 "-mirror" => opts.mirror = true,
@@ -702,42 +746,37 @@ impl ScriptInterpreter {
                 "-nopermissions" => opts.permissions = PresetPermissions::Off,
                 _ if low.starts_with("-permissions=") => {
                     let mode = parse_permissions_expr(&norm["-permissions=".len()..], 0o644, false)
-                        .map_err(|e| self.wrong_args("synchronize", &e))?;
+                        .map_err(|e| me.wrong_args("synchronize", &e))?;
                     opts.permissions = PresetPermissions::Mode(mode);
                 }
                 _ if low.starts_with("-criteria=") => {
                     opts.criteria = SyncCriteria::parse(&norm["-criteria=".len()..])
-                        .map_err(|e| self.wrong_args("synchronize", &e))?;
+                        .map_err(|e| me.wrong_args("synchronize", &e))?;
                 }
                 _ if low.starts_with("-conflict=") => {
                     opts.conflict_policy = SyncConflictPolicy::parse(&norm["-conflict=".len()..])
-                        .map_err(|e| self.wrong_args("synchronize", &e))?;
+                        .map_err(|e| me.wrong_args("synchronize", &e))?;
                 }
                 _ if low.starts_with("-filemask=") => {
                     opts.file_mask = FileMask::parse(&norm["-filemask=".len()..])
-                        .map_err(|e| self.wrong_args("synchronize", &e))?;
+                        .map_err(|e| me.wrong_args("synchronize", &e))?;
                 }
                 _ if low.starts_with("-transfer=") => {
                     let v = &norm["-transfer=".len()..];
                     opts.transfer_mode = parse_transfer_mode(v).ok_or_else(|| {
-                        self.wrong_args("synchronize", &format!("Invalid '-transfer' mode '{v}'."))
+                        me.wrong_args("synchronize", &format!("Invalid '-transfer' mode '{v}'."))
                     })?;
                 }
                 _ if low.starts_with("-speed=") => {
                     let kb: u64 = norm["-speed=".len()..]
                         .parse()
-                        .map_err(|_| self.wrong_args("synchronize", "Invalid '-speed' value."))?;
+                        .map_err(|_| me.wrong_args("synchronize", "Invalid '-speed' value."))?;
                     opts.speed_kbytes_per_sec = if kb == 0 { None } else { Some(kb) };
                 }
-                _ => {
-                    let h = self.trp(
-                        "Unsupported switch '{switch}'; it will not be ignored.",
-                        &[("switch", a)],
-                    );
-                    return Err(self.wrong_args("synchronize", &h));
-                }
+                _ => return Ok(false),
             }
-        }
+            Ok(true)
+        })?;
 
         if positional.is_empty() || positional.len() > 3 {
             return Err(self.wrong_args(
@@ -781,17 +820,7 @@ impl ScriptInterpreter {
             }
         }
 
-        let local_root = if let Some(ld) = positional.get(1) {
-            resolve_local_against(&self.local_cwd, &expand_tilde(ld))
-        } else {
-            self.local_cwd.clone()
-        };
-        let remote_cwd = self.active_slot()?.remote_cwd.clone();
-        let remote_root = if let Some(rd) = positional.get(2) {
-            resolve_remote_path(&remote_cwd, rd)
-        } else {
-            remote_cwd
-        };
+        let (local_root, remote_root) = self.sync_roots(positional.get(1), positional.get(2))?;
         let hostport = {
             let s = &self.active_slot()?.spec.session;
             format!("{}:{}", s.host, s.port)
@@ -931,15 +960,8 @@ impl ScriptInterpreter {
             ftp_risky_publish: self.ftp_risky_publish,
             ..KeepUpToDateOptions::default()
         };
-        let mut positional = Vec::new();
-        for a in args {
-            if !a.starts_with('-') && !is_slash_switch(a) {
-                positional.push(a.clone());
-                continue;
-            }
-            let norm = normalize_switch_prefix(a);
-            let low = norm.to_ascii_lowercase();
-            match low.as_str() {
+        let positional = self.scan_transfer_switches("keepuptodate", args, |me, low, norm| {
+            match low {
                 "-delete" => opts.delete_obsolete = true,
                 "-continue" => opts.continue_on_error = true,
                 "-once" => opts.max_passes = 1,
@@ -950,7 +972,7 @@ impl ScriptInterpreter {
                         .ok()
                         .filter(|&v: &f64| v > 0.0 && v <= 86_400.0)
                         .ok_or_else(|| {
-                            self.wrong_args(
+                            me.wrong_args(
                                 "keepuptodate",
                                 "The value of '-interval' must be between 1 and 86400 seconds.",
                             )
@@ -963,7 +985,7 @@ impl ScriptInterpreter {
                         .ok()
                         .filter(|&n| n > 0)
                         .ok_or_else(|| {
-                            self.wrong_args(
+                            me.wrong_args(
                                 "keepuptodate",
                                 "The value of '-count' must be a positive number of passes.",
                             )
@@ -972,40 +994,25 @@ impl ScriptInterpreter {
                 }
                 _ if low.starts_with("-filemask=") => {
                     opts.file_mask = FileMask::parse(&norm["-filemask=".len()..])
-                        .map_err(|e| self.wrong_args("keepuptodate", &e))?;
+                        .map_err(|e| me.wrong_args("keepuptodate", &e))?;
                 }
                 _ if low.starts_with("-transfer=") => {
                     let v = &norm["-transfer=".len()..];
                     opts.transfer_mode = parse_transfer_mode(v).ok_or_else(|| {
-                        self.wrong_args("keepuptodate", &format!("Invalid '-transfer' mode '{v}'."))
+                        me.wrong_args("keepuptodate", &format!("Invalid '-transfer' mode '{v}'."))
                     })?;
                 }
-                _ => {
-                    let h = self.trp(
-                        "Unsupported switch '{switch}'; it will not be ignored.",
-                        &[("switch", a)],
-                    );
-                    return Err(self.wrong_args("keepuptodate", &h));
-                }
+                _ => return Ok(false),
             }
-        }
+            Ok(true)
+        })?;
         if positional.len() > 2 {
             return Err(self.wrong_args(
                 "keepuptodate",
                 "Syntax: keepuptodate [ <localdir> [ <remotedir> ] ] [ switches ]",
             ));
         }
-        let local_root = if let Some(ld) = positional.first() {
-            resolve_local_against(&self.local_cwd, &expand_tilde(ld))
-        } else {
-            self.local_cwd.clone()
-        };
-        let remote_cwd = self.active_slot()?.remote_cwd.clone();
-        let remote_root = if let Some(rd) = positional.get(1) {
-            resolve_remote_path(&remote_cwd, rd)
-        } else {
-            remote_cwd
-        };
+        let (local_root, remote_root) = self.sync_roots(positional.first(), positional.get(1))?;
         let console = self.console.clone();
         run_keep_up_to_date(
             self.slots[self.active_slot].session.as_ref(),

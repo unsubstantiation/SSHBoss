@@ -10,6 +10,7 @@ import {
   hostDocument,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { escapeHtml, syncModePermissionsRow } from '../platform/html.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 
@@ -85,6 +86,7 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
     openModal, closeModal, switchTab, refreshQueue,
     toast, errorMessage, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getDoc = (): Document => hostDocument(deps.doc);
   const askConfirm = hostConfirm(deps.confirmDialog);
 
@@ -251,7 +253,7 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
     const settings = syncSettings();
     const result = await apiPost<SyncPreviewResponse>('/api/sync/preview', settings);
     if (!result.success || !result.plan) {
-      toast(errorMessage(result.error, t("Cannot read the plan.")), true);
+      toastError(result.error, t("Cannot read the plan."));
       return;
     }
     state.syncPlan = result.plan;
@@ -369,7 +371,7 @@ export function createSynchronizationController(deps: SynchronizationDeps) {
       refreshQueue();
       toast(t("Synchronization queued."));
     } else {
-      toast(errorMessage(result.error, t("Cannot queue the synchronization.")), true);
+      toastError(result.error, t("Cannot queue the synchronization."));
     }
   }
 

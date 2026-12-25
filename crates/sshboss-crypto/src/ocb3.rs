@@ -223,6 +223,12 @@ impl Aes128Ocb3 {
         }
     }
 
+    /// Advances `offset` to the GCTR offset for the 1-based `block_index`.
+    fn advance_offset(&self, offset: &mut u128, block_index: u64) {
+        let ntz = (block_index.trailing_zeros() as usize).min(L_TABLE_LEN - 1);
+        *offset ^= self.l_table[ntz];
+    }
+
     fn hash_aad(&self, aad: &[u8]) -> u128 {
         if aad.is_empty() {
             return 0;
@@ -233,8 +239,7 @@ impl Aes128Ocb3 {
         let mut block_index = 0u64;
         for chunk in &mut chunks {
             block_index += 1;
-            let ntz = (block_index.trailing_zeros() as usize).min(L_TABLE_LEN - 1);
-            offset ^= self.l_table[ntz];
+            self.advance_offset(&mut offset, block_index);
             let mut arr = [0u8; 16];
             arr.copy_from_slice(chunk);
             let a_i = u128::from_be_bytes(arr);
@@ -262,8 +267,7 @@ impl Aes128Ocb3 {
         let mut block_index = 0u64;
         for chunk in &mut chunks {
             block_index += 1;
-            let ntz = (block_index.trailing_zeros() as usize).min(L_TABLE_LEN - 1);
-            offset ^= self.l_table[ntz];
+            self.advance_offset(&mut offset, block_index);
             let mut arr = [0u8; 16];
             arr.copy_from_slice(chunk);
             let p_i = u128::from_be_bytes(arr);
@@ -315,8 +319,7 @@ impl Aes128Ocb3 {
         let mut block_index = 0u64;
         for chunk in &mut chunks {
             block_index += 1;
-            let ntz = (block_index.trailing_zeros() as usize).min(L_TABLE_LEN - 1);
-            offset ^= self.l_table[ntz];
+            self.advance_offset(&mut offset, block_index);
             let mut arr = [0u8; 16];
             arr.copy_from_slice(chunk);
             let c_i = u128::from_be_bytes(arr);

@@ -23,14 +23,13 @@ async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"name": "drop", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
     let id = open.payload["challenge"]["tab"].as_u64().unwrap();
     let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
-    let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+    let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
-    let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
+    let reply = svc.dispatch_async(post("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
     assert_eq!(reply.status, 200, "{}", reply.payload);
     assert_eq!(reply.payload["queued"], json!(["tree"]), "{}", reply.payload);
     let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
@@ -49,7 +48,7 @@ async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
     // The tab's connection died with the server's. The reconnect re-binds
     // the tab's queued deletes to the new session, so the retry runs on a
     // live connection and finishes the job.
-    let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let reconnected = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
     assert!(svc.queue.retry(task_id));
     let done = wait_for_task(&svc, "Completed").await;
@@ -91,13 +90,12 @@ async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local.to_string_lossy(), "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local.to_string_lossy(), "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
-    let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
+    let reply = svc.dispatch_async(post("/api/remote/delete", json!({"tab": id, "names": ["tree"], "recursive": true}))).await;
     assert_eq!(reply.status, 200, "{}", reply.payload);
     assert_eq!(reply.payload["queued"], json!(["tree"]), "{}", reply.payload);
     let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
@@ -117,7 +115,7 @@ async fn live_ftp_queued_delete_survives_a_server_dropping_mid_delete() {
     assert!(svc.queue.retry(task_id));
     wait_for_task(&svc, "Failed").await;
     assert_eq!(["a.txt", "b.txt", "c.txt"].iter().filter(|name| tree.join(name).exists()).count(), 1, "the retry on the dead connection removed nothing");
-    let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let reconnected = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
     assert!(svc.queue.retry(task_id));
     let done = wait_for_task(&svc, "Completed").await;
@@ -151,8 +149,7 @@ async fn live_webdav_queued_delete_retries_on_the_same_session() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -161,7 +158,7 @@ async fn live_webdav_queued_delete_retries_on_the_same_session() {
     for (path, data) in [("/partial/a.txt", b"a".as_slice()), ("/partial/b.txt", b"b".as_slice()), ("/partial/sub/d.txt", b"d".as_slice())] {
         sshboss_proto::upload_bytes(session.as_ref(), path, data, Default::default()).await.unwrap();
     }
-    let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "names": ["partial"], "recursive": true}))).await;
+    let reply = svc.dispatch_async(post("/api/remote/delete", json!({"tab": id, "names": ["partial"], "recursive": true}))).await;
     assert_eq!(reply.status, 200, "{}", reply.payload);
     assert_eq!(reply.payload["queued"], json!(["partial"]), "{}", reply.payload);
     let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");
@@ -209,8 +206,7 @@ async fn live_s3_queued_delete_retries_on_the_same_session() {
     let port = _server.port();
     let ca_file = _server.write_ca_cert(tmp.path());
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local.to_string_lossy(), "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -218,7 +214,7 @@ async fn live_s3_queued_delete_retries_on_the_same_session() {
     for (path, data) in [("/photos/partial/a.txt", b"a".as_slice()), ("/photos/partial/b.txt", b"b".as_slice()), ("/photos/partial/c.txt", b"c".as_slice())] {
         sshboss_proto::upload_bytes(session.as_ref(), path, data, Default::default()).await.unwrap();
     }
-    let reply = svc.dispatch_async(request("/api/remote/delete", json!({"tab": id, "remote_dir": "/photos", "names": ["partial"], "recursive": true}))).await;
+    let reply = svc.dispatch_async(post("/api/remote/delete", json!({"tab": id, "remote_dir": "/photos", "names": ["partial"], "recursive": true}))).await;
     assert_eq!(reply.status, 200, "{}", reply.payload);
     assert_eq!(reply.payload["queued"], json!(["partial"]), "{}", reply.payload);
     let task_id = reply.payload["task_ids"][0].as_u64().expect("the queued delete names its row");

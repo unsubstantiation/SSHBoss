@@ -8,6 +8,7 @@
 
 import { delegateEvent } from '../platform/delegated-events.js';
 import { hostDocument } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { activateTabPane, escapeHtml } from '../platform/html.js';
 import { readFileAsText } from '../platform/files.js';
 import { formatUtcTimestamp } from '../platform/format.js';
@@ -185,6 +186,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     loadRemote, loadTransferPresets, openRemoteDesktop,
     showHostKeyChallenge, apiGet, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getDoc = (): Document => hostDocument(deps.doc);
 
   let sshKeyPickerTargetId = 'siteKey';
@@ -223,7 +225,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         { name: file.name || '', private_key: contents },
       );
       if (!result || !result.success || !result.reference) {
-        toast(errorMessage(result && result.error, t('Could not import SSH key.')), true);
+        toastError(result && result.error, t('Could not import SSH key.'));
         return;
       }
       target.value = result.reference;
@@ -317,7 +319,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
             }
           }
           if (delRes && delRes.success) toast(t('Deleted the SSH key from the vault.'));
-          else toast(errorMessage(delRes && delRes.error, t('Could not delete the SSH key from the vault.')), true);
+          else toastError(delRes && delRes.error, t('Could not delete the SSH key from the vault.'));
           if ($('sshKeyVaultModal')?.classList.contains('open')) await refreshSshKeyVaultPicker();
         } catch {
           toast(t('Could not delete the SSH key from the vault.'), true);
@@ -361,7 +363,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       { tab: tab.id, reference },
     );
     if (!installed || !installed.success) {
-      toast(errorMessage(installed && installed.error, t('Cannot upload the public key.')), true);
+      toastError(installed && installed.error, t('Cannot upload the public key.'));
       return;
     }
     if (installed.output) addClientLog(installed.output, 'cmd');
@@ -371,8 +373,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         { site, reference },
       );
       if (!saved || !saved.success) {
-        toast(errorMessage(saved && saved.error,
-          t('The key is installed, but the stored session could not be changed.')), true);
+        toastError(saved && saved.error, t('The key is installed, but the stored session could not be changed.'));
         return;
       }
       toast(t('Installed "{name}"; the session "{site}" uses it from its next connection.', { name: label, site }));
@@ -391,8 +392,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       : Object.assign({}, tab.session, { keyfile: reference });
     const saved = await apiPost<{ success?: boolean; error?: unknown }>('/api/sessions/save', { name, session });
     if (!saved || !saved.success) {
-      toast(errorMessage(saved && saved.error,
-        t('The key is installed, but the new session could not be saved.')), true);
+      toastError(saved && saved.error, t('The key is installed, but the new session could not be saved.'));
       return;
     }
     toast(t('Installed "{name}" and saved the session "{site}".', { name: label, site: name }));
@@ -503,7 +503,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if (!folder) return;
     if (!confirm(t('Remove all stored sessions in folder "{folder}"?', { folder }))) return;
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/sessions/delete', { name: folder, folder: true });
-    if (!result.success) { toast(errorMessage(result.error, t('Cannot remove the folder.')), true); return; }
+    if (!result.success) { toastError(result.error, t('Cannot remove the folder.')); return; }
     if (state.selectedSite && state.selectedSite.startsWith(folder + '/')) {
       state.selectedSite = null;
     }
@@ -523,7 +523,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       folder: true,
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot rename the folder.')), true);
+      toastError(result.error, t('Cannot rename the folder.'));
       return;
     }
     if (state.selectedSite && state.selectedSite.startsWith(folder + '/')) {
@@ -960,7 +960,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       }
     }
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/sessions/save', { name, session });
-    if (!result.success) { toast(errorMessage(result.error, t('Cannot save the site.')), true); return; }
+    if (!result.success) { toastError(result.error, t('Cannot save the site.')); return; }
     toast(t('Saved "{name}".', { name }));
     await loadSessions();
     state.selectedSite = name;
@@ -976,7 +976,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     const name = answer.trim();
     if (!name) { toast(t('A site name is required.'), true); return; }
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/sessions/copy', { source, name });
-    if (!result.success) { toast(errorMessage(result.error, t('Cannot copy the site.')), true); return; }
+    if (!result.success) { toastError(result.error, t('Cannot copy the site.')); return; }
     await loadSessions();
     const copied = state.sessions.find(site => site.name === name);
     if (copied) fillSiteForm(copied);
@@ -996,7 +996,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       new_name: next,
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot rename the site.')), true);
+      toastError(result.error, t('Cannot rename the site.'));
       return;
     }
     const targetName = result.name || next;
@@ -1012,7 +1012,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if (!state.selectedSite) { toast(t('Select a site first.'), true); return; }
     if (!confirm(t('Remove the stored session "{name}"?', { name: state.selectedSite }))) return;
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/sessions/delete', { name: state.selectedSite });
-    if (!result.success) { toast(errorMessage(result.error, t('Cannot remove the site.')), true); return; }
+    if (!result.success) { toastError(result.error, t('Cannot remove the site.')); return; }
     state.selectedSite = null;
     await loadSessions();
     newSite();
@@ -1114,7 +1114,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       showHostKeyChallenge(result.challenge);
       return;
     }
-    toast(errorMessage(result.error, t('Cannot connect.')), true);
+    toastError(result.error, t('Cannot connect.'));
     await refreshStatus();
   }
 

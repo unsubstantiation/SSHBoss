@@ -463,7 +463,6 @@ fn build_ssh_configs(
             Arc::clone(challenge),
         )),
         try_agent: spec.session.keyfile.is_none() && spec.session.password.is_none(),
-        allow_unbound_ssh_agent: false,
         agent_connector: None,
         try_gssapi,
         request_gssapi: false,
@@ -540,7 +539,6 @@ fn build_ssh_configs(
                     Arc::clone(challenge),
                 )),
                 try_agent: t.keyfile.is_none() && t.password.is_none(),
-                allow_unbound_ssh_agent: false,
                 agent_connector: None,
                 try_gssapi: tunnel_gssapi,
                 request_gssapi: false,
@@ -845,6 +843,30 @@ pub struct GuiHostKeyChallenge {
 /// Where a host-key callback leaves the key it refused.
 type HostKeyCapture = Arc<std::sync::Mutex<Option<GuiHostKeyChallenge>>>;
 
+/// Leaves the host-key challenge this callback refused in `capture`, so the
+/// GUI can present it.
+fn capture_host_key_challenge(
+    capture: &HostKeyCapture,
+    role: &str,
+    changed: bool,
+    obs: &ObservedServerHostKey,
+    display_fp: &str,
+    error: &str,
+) {
+    if let Ok(mut guard) = capture.lock() {
+        *guard = Some(GuiHostKeyChallenge {
+            role: role.to_string(),
+            changed,
+            host: obs.host.clone(),
+            port: obs.port,
+            key_type: obs.key_type.clone(),
+            sha256_fingerprint: obs.sha256_fingerprint.clone(),
+            display_fingerprint: display_fp.to_string(),
+            error: error.to_string(),
+        });
+    }
+}
+
 #[derive(Debug)]
 pub enum GuiConnectError {
     HostKeyChallenge(GuiHostKeyChallenge),
@@ -908,18 +930,7 @@ pub(super) fn make_ssh_host_key_callback(
                     ("expected", pin),
                 ],
             );
-            if let Ok(mut guard) = capture.lock() {
-                *guard = Some(GuiHostKeyChallenge {
-                    role: role.to_string(),
-                    changed: true,
-                    host: obs.host.clone(),
-                    port: obs.port,
-                    key_type: obs.key_type.clone(),
-                    sha256_fingerprint: obs.sha256_fingerprint.clone(),
-                    display_fingerprint: display_fp,
-                    error: msg.clone(),
-                });
-            }
+            capture_host_key_challenge(&capture, role, true, obs, &display_fp, &msg);
             return Err(ProtoError::Transport(msg));
         }
 
@@ -938,18 +949,7 @@ pub(super) fn make_ssh_host_key_callback(
                         ("fingerprint", &obs.sha256_fingerprint),
                     ],
                 );
-                if let Ok(mut guard) = capture.lock() {
-                    *guard = Some(GuiHostKeyChallenge {
-                        role: role.to_string(),
-                        changed: true,
-                        host: obs.host.clone(),
-                        port: obs.port,
-                        key_type: obs.key_type.clone(),
-                        sha256_fingerprint: obs.sha256_fingerprint.clone(),
-                        display_fingerprint: display_fp,
-                        error: msg.clone(),
-                    });
-                }
+                capture_host_key_challenge(&capture, role, true, obs, &display_fp, &msg);
                 Err(ProtoError::Transport(msg))
             }
             None => {
@@ -963,18 +963,7 @@ pub(super) fn make_ssh_host_key_callback(
                         "The server's host key is not cached ({display_fp}). Verify the fingerprint before connecting."
                     )
                 };
-                if let Ok(mut guard) = capture.lock() {
-                    *guard = Some(GuiHostKeyChallenge {
-                        role: role.to_string(),
-                        changed: false,
-                        host: obs.host.clone(),
-                        port: obs.port,
-                        key_type: obs.key_type.clone(),
-                        sha256_fingerprint: obs.sha256_fingerprint.clone(),
-                        display_fingerprint: display_fp,
-                        error: msg.clone(),
-                    });
-                }
+                capture_host_key_challenge(&capture, role, false, obs, &display_fp, &msg);
                 Err(ProtoError::Transport(msg))
             }
         }

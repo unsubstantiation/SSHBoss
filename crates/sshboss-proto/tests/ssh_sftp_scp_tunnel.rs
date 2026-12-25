@@ -43,18 +43,90 @@ impl russh::keys::agent::server::Agent for DummyAgentPolicy {
 struct DuplexAgentConnector {
     user_key: PrivateKey,
     reject_sign: bool,
+    /// Whether the agent accepts `session-bind@openssh.com`. russh's
+    /// in-process agent has no handler for the extension, so the stream
+    /// below supplies the reply a real agent would give.
+    bind_supported: bool,
+}
+
+/// Answers the session-bind extension between the client and an agent that
+/// does not implement it: success when the bind is supported, failure when
+/// it is not, in both cases as a correctly framed one-byte reply.
+fn spawn_bind_shim(
+    client_end: tokio::io::DuplexStream,
+    serve_end: tokio::io::DuplexStream,
+    bind_supported: bool,
+) {
+    tokio::spawn(async move {
+        let (mut from_client, mut to_client) = tokio::io::split(client_end);
+        let (mut to_serve, mut from_serve) = tokio::io::split(serve_end);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        let to_client_tx = tx.clone();
+        let writer = tokio::spawn(async move {
+            while let Some(bytes) = rx.recv().await {
+                if to_client.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let backer = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                match from_serve.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if to_client_tx.send(buf[..n].to_vec()).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut len_buf = [0u8; 4];
+        loop {
+            if from_client.read_exact(&mut len_buf).await.is_err() {
+                break;
+            }
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut frame = vec![0u8; len];
+            if from_client.read_exact(&mut frame).await.is_err() {
+                break;
+            }
+            if frame.first() == Some(&27) {
+                let mut reply = 1u32.to_be_bytes().to_vec();
+                reply.push(if bind_supported { 6 } else { 5 });
+                if tx.send(reply).await.is_err() {
+                    break;
+                }
+            } else {
+                let mut wire = Vec::with_capacity(4 + len);
+                wire.extend_from_slice(&len_buf);
+                wire.extend_from_slice(&frame);
+                if to_serve.write_all(&wire).await.is_err() {
+                    break;
+                }
+            }
+        }
+        // The client is gone: stop the reverse pump so the writer exits too.
+        backer.abort();
+        drop(tx);
+        let _ = writer.await;
+    });
 }
 
 #[async_trait]
 impl SshAgentConnector for DuplexAgentConnector {
     async fn connect(&self) -> Result<Option<Box<dyn AsyncStream>>, ProtoError> {
-        let (client_side, server_side) = tokio::io::duplex(64 * 1024);
+        let (client_side, client_end) = tokio::io::duplex(64 * 1024);
+        let (serve_end, serve_view) = tokio::io::duplex(64 * 1024);
         let (agent_conn, agent_client_setup) = tokio::io::duplex(64 * 1024);
 
-        // Minimal two-connection stream yielding `agent_conn` (to preload key) then `server_side`
+        spawn_bind_shim(client_end, serve_end, self.bind_supported);
+
+        // Minimal two-connection stream yielding `agent_conn` (to preload key) then `serve_view`
         let key = self.user_key.clone();
         let reject_sign = self.reject_sign;
-        let stream_items = vec![Ok::<_, std::io::Error>(agent_conn), Ok(server_side)];
+        let stream_items = vec![Ok::<_, std::io::Error>(agent_conn), Ok(serve_view)];
         tokio::spawn(async move {
             let incoming = TestVecStream {
                 items: std::collections::VecDeque::from(stream_items),
@@ -134,24 +206,24 @@ async fn sftp_agent_absence_names_its_reason() {
 }
 
 #[tokio::test]
-async fn legacy_agent_requires_explicit_unbound_opt_in() {
-    let user = common::generate_ed25519_ssh_key(0x57, "legacy-agent");
+async fn refused_agent_session_binding_blocks_authentication() {
+    let user = common::generate_ed25519_ssh_key(0x57, "unbound-agent");
     let (port, pin, _, _) = start_mock_ssh_server(0x58, user.private_key.public_key().clone(), false).await;
     let cfg = SshConnectConfig {
         host: "127.0.0.1".into(), port, username: "tester".into(),
         pinned_host_key: Some(pin), try_agent: true,
-        agent_connector: Some(Arc::new(DuplexAgentConnector { user_key: user.private_key, reject_sign: false })),
+        agent_connector: Some(Arc::new(DuplexAgentConnector {
+            user_key: user.private_key,
+            reject_sign: false,
+            bind_supported: false,
+        })),
         ..Default::default()
     };
     let error = match SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await {
-        Ok(_) => panic!("unbound agent must be refused by default"),
+        Ok(_) => panic!("an agent that refused session binding must not authenticate"),
         Err(error) => error,
     };
     assert!(error.to_string().contains("session binding"), "{error}");
-    let legacy = SshConnectConfig { allow_unbound_ssh_agent: true, ..cfg };
-    let session = SftpClientSession::connect(ProtocolScheme::Sftp, &legacy, None, 0)
-        .await.expect("explicit legacy-agent opt-in");
-    session.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -160,8 +232,8 @@ async fn agent_signing_refusal_is_not_reported_as_server_rejection() {
     let (port, pin, _, _) = start_mock_ssh_server(0x5a, user.private_key.public_key().clone(), false).await;
     let cfg = SshConnectConfig {
         host: "127.0.0.1".into(), port, username: "tester".into(),
-        pinned_host_key: Some(pin), try_agent: true, allow_unbound_ssh_agent: true,
-        agent_connector: Some(Arc::new(DuplexAgentConnector { user_key: user.private_key, reject_sign: true })),
+        pinned_host_key: Some(pin), try_agent: true,
+        agent_connector: Some(Arc::new(DuplexAgentConnector { user_key: user.private_key, reject_sign: true, bind_supported: true })),
         ..Default::default()
     };
     let error = match SftpClientSession::connect(ProtocolScheme::Sftp, &cfg, None, 0).await {
@@ -233,11 +305,10 @@ async fn sftp_full_lifecycle_auth_modes_and_extensions_succeed() {
         username: "tester".to_string(),
         pinned_host_key: Some(host_md5),
         try_agent: true,
-        // The in-process test agent predates session binding.
-        allow_unbound_ssh_agent: true,
         agent_connector: Some(Arc::new(DuplexAgentConnector {
             user_key: user_key.private_key.clone(),
             reject_sign: false,
+            bind_supported: true,
         })),
         ..Default::default()
     };
@@ -1104,11 +1175,10 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         username: "tester".to_string(),
         pinned_host_key: Some(host_sha256),
         try_agent: true,
-        // The in-process test agent predates session binding.
-        allow_unbound_ssh_agent: true,
         agent_connector: Some(Arc::new(DuplexAgentConnector {
             user_key: user_key.private_key.clone(),
             reject_sign: false,
+            bind_supported: true,
         })),
         ..Default::default()
     };

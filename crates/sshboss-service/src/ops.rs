@@ -659,6 +659,141 @@ pub async fn search_remote_bounded(
     Ok(stats)
 }
 
+/// Depth/truncated guard shared by the search walkers: `Ok(false)` means
+/// the walk stops without error.
+fn search_walk_begun(depth: usize, stats: &mut SearchStats) -> Result<bool, String> {
+    if depth > MAX_SEARCH_DEPTH || stats.truncated {
+        stats.truncated = true;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// A listing failure is fatal at the root and a counted skip deeper in.
+fn search_walk_list_failed(
+    depth: usize,
+    stats: &mut SearchStats,
+    error: String,
+) -> Result<(), String> {
+    if depth == 0 {
+        return Err(error);
+    }
+    stats.skipped += 1;
+    Ok(())
+}
+
+/// The walk body shared by the remote and SAF search walkers: the depth and
+/// result limits, the listing-error policy, the per-entry filters, the
+/// `SearchItem` construction, and the visit dispatch. `$source` lists a
+/// directory, `$child` joins a child path, `$descend` recurses, `$read`
+/// fetches a file's bytes for `SearchStep::Read`, `$sorted` sorts listing
+/// names, and the trailing tokens append `.await` in the async form.
+macro_rules! search_walk_body {
+    ($source:ident, $dir:expr, $rel_prefix:expr, $depth:expr, $request:expr, $stats:expr,
+     $sorted:expr, $child:expr, $descend:expr, $read:expr, $($await:tt)*) => {{
+        if !search_walk_begun($depth, $stats)? {
+            return Ok(());
+        }
+        let mut entries = match ($source).list_dir($dir) $($await)* {
+            Ok(list) => list,
+            Err(e) => {
+                search_walk_list_failed($depth, $stats, e.to_string())?;
+                return Ok(());
+            }
+        };
+        if $sorted {
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        for entry in entries {
+            if entry.name == "." || entry.name == ".." {
+                continue;
+            }
+            if !is_remote_listing_component(&entry.name) {
+                $stats.skipped += 1;
+                continue;
+            }
+            if $stats.matches.len() >= $request.limit {
+                $stats.truncated = true;
+                return Ok(());
+            }
+            if entry.is_symlink {
+                $stats.skipped += 1;
+                continue;
+            }
+            let path = ($child)($dir, &entry.name);
+            let rel_path = child_rel_path($rel_prefix, &entry.name);
+            let item = SearchItem {
+                path: &path, name: &entry.name, rel_path: &rel_path, is_dir: entry.is_dir,
+                size: entry.size, mtime: entry.mtime, permissions: &entry.permissions,
+            };
+            match $request.visit(&item, $depth, $stats) {
+                SearchStep::Next => {}
+                SearchStep::Stop => return Ok(()),
+                SearchStep::Descend => {
+                    ($descend)(&path, &rel_path, $depth + 1, $request, $stats) $($await)*?;
+                }
+                SearchStep::Read(budget) => {
+                    let (content, consumed) = ($read)(&path, budget) $($await)*;
+                    if !$request.scan(&item, content.as_deref(), consumed, $stats) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }};
+}
+
+/// The truncated directory-size walk shared by the remote and SAF size
+/// scanners: depth and entry caps, `./..`/symlink skipping, and the
+/// size/dir/file counters. `$root` is the starting directory, `$list`
+/// lists one directory, `$join` builds a child path, and the trailing
+/// tokens append `.await` in the async (remote) form. The plain-`std::fs`
+/// local scanner walks `DirEntry`s instead of listings, so it stays
+/// standalone beside this macro's SAF call site.
+macro_rules! scan_size_body {
+    ($root:expr, $list:expr, $join:expr, $($await:tt)*) => {{
+        const MAX_DEPTH: usize = 64;
+        const MAX_ENTRIES: usize = 25_000;
+        let mut total_size = 0u64;
+        let mut file_count = 0u64;
+        let mut dir_count = 0u64;
+        let mut scanned = 0usize;
+        let mut truncated = false;
+        let mut stack: Vec<(String, usize)> = vec![($root.to_string(), 0)];
+        while let Some((dir_path, depth)) = stack.pop() {
+            if depth > MAX_DEPTH {
+                truncated = true;
+                continue;
+            }
+            let Ok(children) = ($list)(&dir_path) $($await)* else {
+                truncated = true;
+                continue;
+            };
+            for child in children {
+                if child.name == "." || child.name == ".." || child.is_symlink {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > MAX_ENTRIES {
+                    truncated = true;
+                    return (total_size, file_count, dir_count, truncated);
+                }
+                if child.is_dir {
+                    dir_count = dir_count.saturating_add(1);
+                    let sub = ($join)(&dir_path, &child.name);
+                    stack.push((sub, depth + 1));
+                } else {
+                    file_count = file_count.saturating_add(1);
+                    total_size = total_size.saturating_add(child.size);
+                }
+            }
+        }
+        (total_size, file_count, dir_count, truncated)
+    }};
+}
+pub(crate) use scan_size_body;
+
 async fn search_remote_walk(
     session: &dyn RemoteSession,
     dir: &str,
@@ -667,55 +802,19 @@ async fn search_remote_walk(
     request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
-    if depth > MAX_SEARCH_DEPTH || stats.truncated {
-        stats.truncated = true;
-        return Ok(());
-    }
-    let entries = match session.list_dir(dir).await {
-        Ok(list) => list,
-        Err(e) if depth == 0 => return Err(e.to_string()),
-        Err(_) => {
-            stats.skipped += 1;
-            return Ok(());
-        }
-    };
-    for entry in entries {
-        if entry.name == "." || entry.name == ".." {
-            continue;
-        }
-        if !is_remote_listing_component(&entry.name) {
-            stats.skipped += 1;
-            continue;
-        }
-        if stats.matches.len() >= request.limit {
-            stats.truncated = true;
-            return Ok(());
-        }
-        if entry.is_symlink {
-            stats.skipped += 1;
-            continue;
-        }
-        let path = join_remote_path(dir, &entry.name);
-        let rel_path = child_rel_path(rel_prefix, &entry.name);
-        let item = SearchItem {
-            path: &path, name: &entry.name, rel_path: &rel_path, is_dir: entry.is_dir,
-            size: entry.size, mtime: entry.mtime, permissions: &entry.permissions,
-        };
-        match request.visit(&item, depth, stats) {
-            SearchStep::Next => {}
-            SearchStep::Stop => return Ok(()),
-            SearchStep::Descend => {
-                Box::pin(search_remote_walk(session, &path, &rel_path, depth + 1, request, stats)).await?;
-            }
-            SearchStep::Read(budget) => {
-                let (result, consumed) = download_bounded_counted(session, &path, budget as usize).await;
-                if !request.scan(&item, result.as_deref().ok(), consumed as u64, stats) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Ok(())
+    search_walk_body!(
+        session, dir, rel_prefix, depth, request, stats,
+        false,
+        join_remote_path,
+        |path, rel, next, req, sink: &mut SearchStats| async move {
+            Box::pin(search_remote_walk(session, path, rel, next, req, sink)).await
+        },
+        |path: &str, budget: u64| async move {
+            let (result, consumed) = download_bounded_counted(session, path, budget as usize).await;
+            (result.ok(), consumed as u64)
+        },
+        .await
+    )
 }
 
 pub fn search_local_bounded(
@@ -739,15 +838,13 @@ fn search_local_walk(
     request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
-    if depth > MAX_SEARCH_DEPTH || stats.truncated {
-        stats.truncated = true;
+    if !search_walk_begun(depth, stats)? {
         return Ok(());
     }
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
-        Err(e) if depth == 0 => return Err(e.to_string()),
-        Err(_) => {
-            stats.skipped += 1;
+        Err(e) => {
+            search_walk_list_failed(depth, stats, e.to_string())?;
             return Ok(());
         }
     };
@@ -817,59 +914,19 @@ fn search_saf_walk(
     request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
-    if depth > MAX_SEARCH_DEPTH || stats.truncated {
-        stats.truncated = true;
-        return Ok(());
-    }
-    let mut entries = match fs.list_dir(dir_uri) {
-        Ok(list) => list,
-        Err(e) if depth == 0 => return Err(e.to_string()),
-        Err(_) => {
-            stats.skipped += 1;
-            return Ok(());
+    search_walk_body!(
+        fs, dir_uri, rel_prefix, depth, request, stats,
+        true,
+        |dir: &str, name: &str| sshboss_platform::append_saf_child_uri(dir, name),
+        |path, rel, next, req, sink: &mut SearchStats| search_saf_walk(fs, path, rel, next, req, sink),
+        |path: &str, budget: u64| {
+            // The bridge reads a whole document (and has its own larger cap).
+            // Charge oversized or underreported documents to the search budget.
+            let bytes = fs.read_bytes(path).ok();
+            let length = bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
+            (bytes.filter(|_| length <= budget), length.min(budget))
         }
-    };
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-
-    for entry in entries {
-        if entry.name == "." || entry.name == ".." {
-            continue;
-        }
-        if !is_remote_listing_component(&entry.name) {
-            stats.skipped += 1;
-            continue;
-        }
-        if stats.matches.len() >= request.limit {
-            stats.truncated = true;
-            return Ok(());
-        }
-        if entry.is_symlink {
-            stats.skipped += 1;
-            continue;
-        }
-        let uri = sshboss_platform::append_saf_child_uri(dir_uri, &entry.name);
-        let rel_path = child_rel_path(rel_prefix, &entry.name);
-        let item = SearchItem {
-            path: &uri, name: &entry.name, rel_path: &rel_path, is_dir: entry.is_dir,
-            size: entry.size, mtime: entry.mtime, permissions: &entry.permissions,
-        };
-        match request.visit(&item, depth, stats) {
-            SearchStep::Next => {}
-            SearchStep::Stop => return Ok(()),
-            SearchStep::Descend => search_saf_walk(fs, &uri, &rel_path, depth + 1, request, stats)?,
-            SearchStep::Read(budget) => {
-                // The bridge reads a whole document (and has its own larger cap).
-                // Charge oversized or underreported documents to the search budget.
-                let bytes = fs.read_bytes(&uri).ok();
-                let length = bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
-                let content = bytes.as_deref().filter(|_| length <= budget);
-                if !request.scan(&item, content, length.min(budget), stats) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Ok(())
+    )
 }
 
 // ---------------------------------------------------------------------------

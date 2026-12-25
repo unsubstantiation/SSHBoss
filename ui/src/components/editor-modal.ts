@@ -14,6 +14,7 @@ import {
   type ConfirmDialog,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { encodePath, isSafPath, joinPath, localParentPath, parentPath } from '../platform/paths.js';
 
 export type EditorPaneSide = 'local' | 'remote';
@@ -163,6 +164,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
     loadLocal, loadRemote, refreshPanes, openModal, closeModal,
     toast, errorMessage, apiGet, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getWin = (): Window & { SSHBossEditor?: EditorBundleGlobal } =>
     hostWindow<Window & { SSHBossEditor?: EditorBundleGlobal }>(deps.win);
   const getDoc = (): Document => hostDocument(deps.doc);
@@ -325,7 +327,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
     if (!state.editor || !state.editor.externalId) return;
     const result = await apiPost<ExternalSessionsResponse>('/api/editor/external/sync', { id: state.editor.externalId });
     if (!result || !result.success) {
-      toast(errorMessage(result && result.error, t('Cannot sync external editor changes.')), true);
+      toastError(result && result.error, t('Cannot sync external editor changes.'));
       return;
     }
     await pollExternalEditorSessions();
@@ -349,7 +351,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       path: state.editor.path,
     });
     if (!result || !result.success || !result.id || !state.editor) {
-      toast(errorMessage(result && result.error, t('Cannot launch the external editor.')), true);
+      toastError(result && result.error, t('Cannot launch the external editor.'));
       return;
     }
     state.editor.externalId = result.id;
@@ -479,7 +481,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
         selectEncoding('editorRetryEncoding', requestedEncoding || 'utf-8');
         openModal('editorEncodingRetryModal');
       } else {
-        toast(errorMessage(error, t("Cannot open the file.")), true);
+        toastError(error, t("Cannot open the file."));
       }
       return;
     }
@@ -681,7 +683,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       result = await apiPost<EditorSaveResponse>(endpoint, payload);
     }
     if (result.success) return result;
-    toast(errorMessage(result.error, t("Cannot save.")), true);
+    toastError(result.error, t("Cannot save."));
     return null;
   }
 
@@ -784,7 +786,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
     if (state.editor && state.editor.externalId) {
       const result = await apiPost<ExternalSessionsResponse>('/api/editor/external/close', { id: state.editor.externalId });
       if (!result || !result.success) {
-        toast(errorMessage(result && result.error, t('Cannot sync external editor changes.')), true);
+        toastError(result && result.error, t('Cannot sync external editor changes.'));
         return;
       }
       state.editor.externalId = null;

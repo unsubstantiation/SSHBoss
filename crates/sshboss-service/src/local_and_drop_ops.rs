@@ -3,7 +3,27 @@
 use sshboss_crypto::random::unique_hex;
 
 use super::*;
-use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
+use crate::ops::scan_size_body;
+
+use super::recursive_touch::collect_touch_targets_sync;
+
+/// Raw-filesystem children for the local postorder touch walk.
+fn list_local_touch_children(path: &PathBuf) -> Result<Vec<(PathBuf, bool)>, (u16, String)> {
+    let rd = std::fs::read_dir(path).map_err(|e| (400, e.to_string()))?;
+    let mut children = Vec::new();
+    for child_res in rd {
+        let child = child_res.map_err(|e| (400, e.to_string()))?;
+        let child_path = child.path();
+        let Ok(meta) = std::fs::symlink_metadata(&child_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        children.push((child_path, meta.is_dir()));
+    }
+    Ok(children)
+}
 
 fn external_edit_id() -> String {
     format!("ext-{}", unique_hex(16))
@@ -402,57 +422,12 @@ impl CommanderService {
                 );
             }
             if recursive && meta.is_dir() {
-                let mut stack: Vec<(PathBuf, usize, bool)> =
-                    vec![(PathBuf::from(&target), 0, false)];
-                while let Some((cur_path, depth, visited_children)) = stack.pop() {
-                    if postorder_targets.len() >= MAX_TOUCH_ITEMS {
-                        return api_error(
-                            400,
-                            format!("Recursive timestamp limit ({MAX_TOUCH_ITEMS} entries) reached."),
-                        );
-                    }
-                    if visited_children {
-                        postorder_targets.push(cur_path);
-                        continue;
-                    }
-                    if depth >= MAX_TOUCH_DEPTH {
-                        return api_error(
-                            400,
-                            format!("Directory nesting limit ({MAX_TOUCH_DEPTH}) exceeded."),
-                        );
-                    }
-                    let rd = match std::fs::read_dir(&cur_path) {
-                        Ok(rd) => rd,
-                        Err(e) => return api_error(400, e.to_string()),
+                let walked =
+                    match collect_touch_targets_sync(PathBuf::from(&target), list_local_touch_children) {
+                        Ok(walked) => walked,
+                        Err((status, message)) => return api_error(status, message),
                     };
-                    stack.push((cur_path.clone(), depth, true));
-                    for child_res in rd {
-                        let child = match child_res {
-                            Ok(c) => c,
-                            Err(e) => return api_error(400, e.to_string()),
-                        };
-                        let child_path = child.path();
-                        let Ok(child_meta) = std::fs::symlink_metadata(&child_path) else {
-                            continue;
-                        };
-                        if child_meta.file_type().is_symlink() {
-                            continue;
-                        }
-                        if child_meta.is_dir() {
-                            stack.push((child_path, depth + 1, false));
-                        } else {
-                            if postorder_targets.len() >= MAX_TOUCH_ITEMS {
-                                return api_error(
-                                    400,
-                                    format!(
-                                        "Recursive timestamp limit ({MAX_TOUCH_ITEMS} entries) reached."
-                                    ),
-                                );
-                            }
-                            postorder_targets.push(child_path);
-                        }
-                    }
-                }
+                postorder_targets.extend(walked);
             } else {
                 postorder_targets.push(PathBuf::from(&target));
             }
@@ -554,36 +529,11 @@ impl CommanderService {
         let mut scanned = 0usize;
         let mut truncated = false;
         if is_saf_path(root) {
-            let mut stack: Vec<(String, usize)> = vec![(root.to_string(), 0)];
-            while let Some((dir_uri, depth)) = stack.pop() {
-                if depth > MAX_DEPTH {
-                    truncated = true;
-                    continue;
-                }
-                let Ok(children) = self.local_fs.list_dir(&dir_uri) else {
-                    truncated = true;
-                    continue;
-                };
-                for child in children {
-                    if child.name == "." || child.name == ".." || child.is_symlink {
-                        continue;
-                    }
-                    scanned += 1;
-                    if scanned > MAX_ENTRIES {
-                        truncated = true;
-                        return (total_size, file_count, dir_count, truncated);
-                    }
-                    if child.is_dir {
-                        dir_count = dir_count.saturating_add(1);
-                        let sub = sshboss_platform::append_saf_child_uri(&dir_uri, &child.name);
-                        stack.push((sub, depth + 1));
-                    } else {
-                        file_count = file_count.saturating_add(1);
-                        total_size = total_size.saturating_add(child.size);
-                    }
-                }
-            }
-            return (total_size, file_count, dir_count, truncated);
+            return scan_size_body!(
+                root,
+                |dir: &str| self.local_fs.list_dir(dir),
+                sshboss_platform::append_saf_child_uri
+            );
         }
         let mut stack: Vec<(PathBuf, usize)> = vec![(PathBuf::from(root), 0)];
         while let Some((dir_path, depth)) = stack.pop() {

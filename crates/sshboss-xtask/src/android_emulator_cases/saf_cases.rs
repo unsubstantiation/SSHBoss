@@ -167,9 +167,7 @@ pub fn verifyAndroidGrantedSafEditing(
             &format!("/api/local/edit?tab={tab}&path=marker.txt"),
             json!({}),
         )?;
-        if edited.get("content").and_then(Value::as_str) != Some("saf-edited") {
-            return Err("SAF edited bytes differ".to_string());
-        }
+        require_str(&edited, "content", "saf-edited", "SAF edited bytes differ")?;
 
         invoke_ok(
             cdp,
@@ -183,9 +181,7 @@ pub fn verifyAndroidGrantedSafEditing(
             &format!("/api/local/edit?tab={tab}&path=created.txt"),
             json!({}),
         )?;
-        if created.get("content").and_then(Value::as_str) != Some("created via SAF") {
-            return Err("SAF created bytes differ".to_string());
-        }
+        require_str(&created, "content", "created via SAF", "SAF created bytes differ")?;
 
         let props = invoke_ok(
             cdp,
@@ -252,9 +248,7 @@ pub fn verifyAndroidSafEditorBoundary(
         ),
         json!({}),
     )?;
-    if read.get("content").and_then(Value::as_str) != Some("inside") {
-        return Err("SAF pane cannot open its direct child".to_string());
-    }
+    require_str(&read, "content", "inside", "SAF pane cannot open its direct child")?;
 
     // A literal name equal to the URI separator is still a name.
     invoke_ok(
@@ -284,9 +278,7 @@ pub fn verifyAndroidSafEditorBoundary(
         &format!("/api/local/edit?tab={doc_tab}&path=document"),
         json!({}),
     )?;
-    if literal.get("content").and_then(Value::as_str) != Some("literal document") {
-        return Err("SAF literal document name did not resolve".to_string());
-    }
+    require_str(&literal, "content", "literal document", "SAF literal document name did not resolve")?;
 
     let sibling = format!("{tree}/document/marker.txt");
     let read_sibling = invoke_err(
@@ -329,9 +321,7 @@ pub fn verifyAndroidSafEditorBoundary(
         ),
         json!({}),
     )?;
-    if marker.get("content").and_then(Value::as_str) != Some("saf-edited") {
-        return Err("Direct child provider ID did not resolve".to_string());
-    }
+    require_str(&marker, "content", "saf-edited", "Direct child provider ID did not resolve")?;
 
     let descendant_alias = format!(
         "{tree}/document/{}",
@@ -355,9 +345,7 @@ pub fn verifyAndroidSafEditorBoundary(
         &format!("/api/local/edit?tab={tab}&path=marker.txt"),
         json!({}),
     )?;
-    if unchanged.get("content").and_then(Value::as_str) != Some("saf-edited") {
-        return Err("Refused sibling save changed provider bytes".to_string());
-    }
+    require_str(&unchanged, "content", "saf-edited", "Refused sibling save changed provider bytes")?;
     Ok(())
 }
 
@@ -417,9 +405,7 @@ pub fn verifyAndroidGrantedSafTransfers(
         ),
         json!({}),
     )?;
-    if remote.get("content").and_then(Value::as_str) != Some("created via SAF") {
-        return Err("SAF upload bytes differ on WebDAV".to_string());
-    }
+    require_str(&remote, "content", "created via SAF", "SAF upload bytes differ on WebDAV")?;
 
     invoke_ok(
         cdp,
@@ -487,9 +473,7 @@ pub fn verifyAndroidGrantedSafTransfers(
         &format!("/api/local/edit?tab={local_tab}&path=saf-down.txt"),
         json!({}),
     )?;
-    if downloaded.get("content").and_then(Value::as_str) != Some("download into SAF") {
-        return Err("SAF download bytes differ".to_string());
-    }
+    require_str(&downloaded, "content", "download into SAF", "SAF download bytes differ")?;
 
     // Existing provider documents are retained as a pending conflict operation
     // (`pending_conflict_operation`) and cancelled via `/api/transfer/conflict-decision`
@@ -719,9 +703,7 @@ pub fn verifyAndroidRemoteEditingAndInterruptedDelete(
         ),
         json!({}),
     )?;
-    if saved.get("content").and_then(Value::as_str) != Some("naïve\r\n") {
-        return Err("Remote legacy text save failed".to_string());
-    }
+    require_str(&saved, "content", "naïve\r\n", "Remote legacy text save failed")?;
 
     invoke_ok(
         cdp,
@@ -1001,9 +983,7 @@ pub fn verifyAndroidGrantedSafDocumentCap(
         ),
         json!({}),
     )?;
-    if remote.get("content").and_then(Value::as_str) != Some("small remote fixture") {
-        return Err("Cap refusal changed remote file".to_string());
-    }
+    require_str(&remote, "content", "small remote fixture", "Cap refusal changed remote file")?;
     let after = invoke_ok(
         cdp,
         "GET",
@@ -1307,9 +1287,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
         "/api/transfer/download",
         merge_json_objects(merge, json!({ "merge_directories": ["transfer-merge"] })),
     )?;
-    if reply.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("SAF conflicting tree merge was not queued".to_string());
-    }
+    require_success(&reply, "SAF conflicting tree merge was not queued")?;
     let mut dl_failed = false;
     for _ in 0..120 {
         let listed = invoke_ok(cdp, "GET", "/api/transfers", json!({}))?;
@@ -1451,9 +1429,7 @@ pub fn verifyAndroidGrantedSafTreeTransfers(
             json!({ "merge_directories": ["transfer-merge-up"] }),
         ),
     )?;
-    if conflict_up.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("Conflicting SAF upload merge was not queued".to_string());
-    }
+    require_success(&conflict_up, "Conflicting SAF upload merge was not queued")?;
     let mut up_failed = false;
     for _ in 0..120 {
         let listed = invoke_ok(cdp, "GET", "/api/transfers", json!({}))?;
@@ -2009,9 +1985,7 @@ pub fn verifyAndroidGrantedSafNestedSync(
         "/api/queue/cancel",
         json!({ "task_id": watch_id }),
     )?;
-    if cancelled.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("Provider polling cancellation was refused".to_string());
-    }
+    require_success(&cancelled, "Provider polling cancellation was refused")?;
     let mut stopped = false;
     for _ in 0..40 {
         let transfers = invoke_ok(cdp, "GET", "/api/transfers", json!({}))?;

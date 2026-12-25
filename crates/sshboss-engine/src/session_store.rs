@@ -24,6 +24,15 @@ pub fn escape_ini_value(raw: &str) -> String {
     out
 }
 
+/// Writes one `key=value` line, escaping the value so it stays on its own
+/// line. Keys are written verbatim.
+fn push_ini_field(out: &mut String, key: &str, value: &str) {
+    out.push_str(key);
+    out.push('=');
+    out.push_str(&escape_ini_value(value));
+    out.push('\n');
+}
+
 /// Replaces each backslash pair `decode` knows; any other backslash stays.
 pub(crate) fn unescape_backslashes(text: &str, decode: impl Fn(char) -> Option<char>) -> String {
     let mut out = String::with_capacity(text.len());
@@ -535,161 +544,119 @@ impl SessionStore {
             out.push('[');
             out.push_str(&escape_ini_value(&site.name));
             out.push_str("]\n");
-            out.push_str(&format!("protocol={}\n", site.protocol.as_str()));
+            push_ini_field(&mut out, "protocol", site.protocol.as_str());
             if !site.host.is_empty() {
-                out.push_str(&format!("host={}\n", escape_ini_value(&site.host)));
+                push_ini_field(&mut out, "host", &site.host);
             }
             if site.port != 0 {
-                out.push_str(&format!("port={}\n", site.port));
+                push_ini_field(&mut out, "port", &site.port.to_string());
             }
             if !site.username.is_empty() {
-                out.push_str(&format!("username={}\n", escape_ini_value(&site.username)));
+                push_ini_field(&mut out, "username", &site.username);
             }
             if let Some(enc_pw) = encode_secret_field(
                 site.password.as_deref(),
                 site.password_raw.as_deref(),
                 master_key,
             )? {
-                out.push_str(&format!("password={}\n", escape_ini_value(&enc_pw)));
+                push_ini_field(&mut out, "password", &enc_pw);
             }
             if let Some(enc_kp) = encode_secret_field(
                 site.key_passphrase.as_deref(),
                 site.key_passphrase_raw.as_deref(),
                 master_key,
             )? {
-                out.push_str(&format!("key_passphrase={}\n", escape_ini_value(&enc_kp)));
+                push_ini_field(&mut out, "key_passphrase", &enc_kp);
             }
             if let Some(pk) = site.private_key.as_deref().filter(|s| !s.is_empty()) {
-                out.push_str(&format!("private_key={}\n", escape_ini_value(pk)));
+                push_ini_field(&mut out, "private_key", pk);
             }
             if let Some(hk) = site.hostkey.as_deref().filter(|s| !s.is_empty()) {
-                out.push_str(&format!("hostkey={}\n", escape_ini_value(hk)));
+                push_ini_field(&mut out, "hostkey", hk);
             }
             if !site.remote_directory.is_empty() {
-                out.push_str(&format!(
-                    "remote_directory={}\n",
-                    escape_ini_value(&site.remote_directory)
-                ));
+                push_ini_field(&mut out, "remote_directory", &site.remote_directory);
             }
             if !site.local_directory.is_empty() {
-                out.push_str(&format!(
-                    "local_directory={}\n",
-                    escape_ini_value(&site.local_directory)
-                ));
+                push_ini_field(&mut out, "local_directory", &site.local_directory);
             }
             if !site.preset.is_empty() {
-                out.push_str(&format!("preset={}\n", escape_ini_value(&site.preset)));
+                push_ini_field(&mut out, "preset", &site.preset);
             }
             if let Some(ts) = site.last_used {
-                out.push_str(&format!("last_used={ts}\n"));
+                push_ini_field(&mut out, "last_used", &ts.to_string());
             }
 
             if !site.proxy_method.is_empty() {
-                out.push_str(&format!(
-                    "proxy_method={}\n",
-                    escape_ini_value(&site.proxy_method)
-                ));
+                push_ini_field(&mut out, "proxy_method", &site.proxy_method);
             }
             if !site.proxy_host.is_empty() {
-                out.push_str(&format!(
-                    "proxy_host={}\n",
-                    escape_ini_value(&site.proxy_host)
-                ));
+                push_ini_field(&mut out, "proxy_host", &site.proxy_host);
             }
             if site.proxy_port != 0 {
-                out.push_str(&format!("proxy_port={}\n", site.proxy_port));
+                push_ini_field(&mut out, "proxy_port", &site.proxy_port.to_string());
             }
             if !site.proxy_username.is_empty() {
-                out.push_str(&format!(
-                    "proxy_username={}\n",
-                    escape_ini_value(&site.proxy_username)
-                ));
+                push_ini_field(&mut out, "proxy_username", &site.proxy_username);
             }
             if let Some(enc_ppw) = encode_secret_field(
                 site.proxy_password.as_deref(),
                 site.proxy_password_raw.as_deref(),
                 master_key,
             )? {
-                out.push_str(&format!(
-                    "proxy_password={}\n",
-                    escape_ini_value(&enc_ppw)
-                ));
+                push_ini_field(&mut out, "proxy_password", &enc_ppw);
             }
             if !site.proxy_command.is_empty() {
-                out.push_str(&format!(
-                    "proxy_command={}\n",
-                    escape_ini_value(&site.proxy_command)
-                ));
+                push_ini_field(&mut out, "proxy_command", &site.proxy_command);
             }
             if !site.proxy_exclude.is_empty() {
-                out.push_str(&format!(
-                    "proxy_exclude={}\n",
-                    escape_ini_value(&site.proxy_exclude)
-                ));
+                push_ini_field(&mut out, "proxy_exclude", &site.proxy_exclude);
             }
             if !site.proxy_dns.is_empty() {
-                out.push_str(&format!(
-                    "proxy_dns={}\n",
-                    escape_ini_value(&site.proxy_dns)
-                ));
+                push_ini_field(&mut out, "proxy_dns", &site.proxy_dns);
             }
             if site.proxy_localhost {
-                out.push_str("proxy_localhost=1\n");
+                push_ini_field(&mut out, "proxy_localhost", "1");
             }
 
             if site.tunnel.enabled {
-                out.push_str("tunnel=1\n");
+                push_ini_field(&mut out, "tunnel", "1");
                 if !site.tunnel.host.is_empty() {
-                    out.push_str(&format!(
-                        "tunnel_host={}\n",
-                        escape_ini_value(&site.tunnel.host)
-                    ));
+                    push_ini_field(&mut out, "tunnel_host", &site.tunnel.host);
                 }
                 if site.tunnel.port != 0 {
-                    out.push_str(&format!("tunnel_port={}\n", site.tunnel.port));
+                    push_ini_field(&mut out, "tunnel_port", &site.tunnel.port.to_string());
                 }
                 if !site.tunnel.username.is_empty() {
-                    out.push_str(&format!(
-                        "tunnel_username={}\n",
-                        escape_ini_value(&site.tunnel.username)
-                    ));
+                    push_ini_field(&mut out, "tunnel_username", &site.tunnel.username);
                 }
                 if let Some(enc_tpw) = encode_secret_field(
                     site.tunnel.password.as_deref(),
                     site.tunnel_password_raw.as_deref(),
                     master_key,
                 )? {
-                    out.push_str(&format!(
-                        "tunnel_password={}\n",
-                        escape_ini_value(&enc_tpw)
-                    ));
+                    push_ini_field(&mut out, "tunnel_password", &enc_tpw);
                 }
                 if let Some(tpk) = site.tunnel.keyfile.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(&format!("tunnel_private_key={}\n", escape_ini_value(tpk)));
+                    push_ini_field(&mut out, "tunnel_private_key", tpk);
                 }
                 if let Some(enc_tpass) = encode_secret_field(
                     site.tunnel_passphrase.as_deref(),
                     site.tunnel_passphrase_raw.as_deref(),
                     master_key,
                 )? {
-                    out.push_str(&format!(
-                        "tunnel_passphrase={}\n",
-                        escape_ini_value(&enc_tpass)
-                    ));
+                    push_ini_field(&mut out, "tunnel_passphrase", &enc_tpass);
                 }
                 if !site.tunnel.hostkey.is_empty() {
-                    out.push_str(&format!(
-                        "tunnel_hostkey={}\n",
-                        escape_ini_value(&site.tunnel.hostkey)
-                    ));
+                    push_ini_field(&mut out, "tunnel_hostkey", &site.tunnel.hostkey);
                 }
                 if site.tunnel.local_port != 0 {
-                    out.push_str(&format!("tunnel_local_port={}\n", site.tunnel.local_port));
+                    push_ini_field(&mut out, "tunnel_local_port", &site.tunnel.local_port.to_string());
                 }
             }
 
             for (extra_k, extra_v) in &site.extra_fields {
-                out.push_str(&format!("{extra_k}={}\n", escape_ini_value(extra_v)));
+                push_ini_field(&mut out, extra_k, extra_v);
             }
             out.push('\n');
         }

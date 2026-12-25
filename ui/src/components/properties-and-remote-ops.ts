@@ -8,6 +8,7 @@
  */
 
 import { hostDocument, hostWindow } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { nativeInvoker } from '../transport/index.js';
 import { escapeHtml } from '../platform/html.js';
 
@@ -93,6 +94,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     toast, errorMessage, addClientLog, switchTab, refreshQueue,
     refreshPanes, apiGet, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getDoc = (): Document => hostDocument(deps.doc);
   const getWin = (): unknown => hostWindow<unknown>(deps.win);
 
@@ -180,7 +182,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       const item = res && res.success && Array.isArray(res.properties) ? res.properties[0] : null;
       if (!item || item.error || item.total_size === undefined) {
         text.textContent = '\u2013';
-        toast(errorMessage((item && item.error) || (res && res.error), t('Cannot calculate directory size.')), true);
+        toastError((item && item.error) || (res && res.error), t('Cannot calculate directory size.'));
         return;
       }
       const summary = t('{size} ({files} files, {dirs} folders)', {
@@ -398,7 +400,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     const endpoint = side === 'local' ? '/api/local/touch' : '/api/remote/touch';
     const result = await apiPost<{ success?: boolean; error?: unknown }>(endpoint, payload);
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot change the modification timestamp.')), true);
+      toastError(result.error, t('Cannot change the modification timestamp.'));
       return;
     }
     toast(t('Updated the modification timestamp.'));
@@ -417,7 +419,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     if (recursive) payload.recursive = true;
     const endpoint = side === 'local' ? '/api/local/chmod' : '/api/remote/chmod';
     const result = await apiPost<{ success?: boolean; error?: unknown }>(endpoint, payload);
-    if (!result.success) toast(errorMessage(result.error, t('Cannot change the permissions.')), true);
+    if (!result.success) toastError(result.error, t('Cannot change the permissions.'));
     else toast(t('Changed the rights.'));
     await refreshPanes(side);
   }
@@ -493,8 +495,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       { tab: tab.id, names },
     );
     if (!result.success) {
-      toast(errorMessage(result.error,
-        t('The server did not report the attributes.')), true);
+      toastError(result.error, t('The server did not report the attributes.'));
       return;
     }
     let hasDirectory = false;
@@ -579,7 +580,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       tab: tab.id, source: names[0], destination: destination.trim(),
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot copy on the server.')), true);
+      toastError(result.error, t('Cannot copy on the server.'));
       return;
     }
     toast(t('Copied on the server.'));
@@ -609,7 +610,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       : { tab: tab!.id, source: names[0], destination: destination.trim() };
     const result = await apiPost<{ success?: boolean; error?: unknown }>(endpoint, payload);
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot duplicate the file.')), true);
+      toastError(result.error, t('Cannot duplicate the file.'));
       return;
     }
     toast(t('Duplicated "{name}".', { name: names[0] }));
@@ -638,7 +639,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       tab: tabId(), target: names[0], name: linkName.trim(),
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot create the symbolic link.')), true);
+      toastError(result.error, t('Cannot create the symbolic link.'));
       return;
     }
     toast(t('Created the symbolic link.'));
@@ -656,7 +657,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       { tab: tab.id, keyfile: keyfile.trim() },
     );
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot upload the public key.')), true);
+      toastError(result.error, t('Cannot upload the public key.'));
       return;
     }
     toast(t('The public key was uploaded.'));
@@ -741,7 +742,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
     if ($('shellUploadModal')!.classList.contains('open')) return;
     const data = await apiGet<{ success?: boolean; error?: unknown; pending?: ShellOfferItem[] }>('/api/shell/pending');
     if (!data || !data.success) {
-      if (!shellPendingError) toast(errorMessage(data && data.error, t('Cannot queue the transfer.')), true);
+      if (!shellPendingError) toastError(data && data.error, t('Cannot queue the transfer.'));
       shellPendingError = true;
       return;
     }
@@ -782,7 +783,7 @@ export function createPropertiesAndRemoteOpsController(deps: PropertiesAndRemote
       refused?: Array<{ name: string; error: string }>;
     }>('/api/shell/consume', { id: offer.id, tab: tab.id });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot queue the transfer.')), true);
+      toastError(result.error, t('Cannot queue the transfer.'));
       return;
     }
     shellOffer = null;

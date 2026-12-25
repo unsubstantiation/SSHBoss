@@ -50,6 +50,24 @@ pub(crate) fn header_text<'a>(response: &'a reqwest::Response, name: &str) -> Op
     response.headers().get(name)?.to_str().ok()
 }
 
+/// Writes `bytes` and flushes the stream, one transport error per step,
+/// phrased `"{what} write failed"` and `"{what} flush failed"`. Every
+/// protocol handshake that pushes a frame and drains it goes through here.
+pub(crate) async fn write_flush<S>(stream: &mut S, bytes: &[u8], what: &str) -> Result<(), ProtoError>
+where
+    S: AsyncWrite + Unpin + ?Sized,
+{
+    stream
+        .write_all(bytes)
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{what} write failed: {e}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{what} flush failed: {e}")))?;
+    Ok(())
+}
+
 /// A strong HTTP entity tag: one quoted opaque value, no weak prefix and no
 /// embedded quote or control character. Protocol-specific error text belongs to
 /// the caller.

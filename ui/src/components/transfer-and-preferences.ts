@@ -12,7 +12,8 @@ import {
   optionalHostDocument,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
-import { installerScriptToolbarState } from '../platform/installer-script.js';
+import { makeToastError } from '../platform/host-deps.js';
+import { applyInstallerScriptToolbar, installerScriptToolbarState } from '../platform/installer-script.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 import type { UserPreferences } from '../types/api.js';
 
@@ -175,6 +176,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     getScriptEditorValue, setScriptEditorValue, normalizeScriptText,
     apiGet, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getDoc = (): Document | undefined => optionalHostDocument(deps.doc);
   const askConfirm = hostConfirm(deps.confirmDialog);
 
@@ -277,7 +279,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       { action: 'save', preferences: settingsToPreferences(curSettings()) },
     );
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot store the transfer settings.')), true);
+      toastError(result.error, t('Cannot store the transfer settings.'));
       return false;
     }
     setSettingsAndPrefs(curSettings(), result.preferences ?? null);
@@ -562,7 +564,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     };
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/presets/save', payload);
     if (!result || !result.success) {
-      toast(errorMessage(result && result.error, t('Cannot save the transfer preset.')), true);
+      toastError(result && result.error, t('Cannot save the transfer preset.'));
       return;
     }
     curSettings().preset = name;
@@ -583,7 +585,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     if (!name) { toast(t('Select a preset first.'), true); return; }
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/presets/delete', { name });
     if (!result || !result.success) {
-      toast(errorMessage(result && result.error, t('Cannot delete the transfer preset.')), true);
+      toastError(result && result.error, t('Cannot delete the transfer preset.'));
       return;
     }
     if (curSettings().preset === name) curSettings().preset = '';
@@ -773,7 +775,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       content?: string;
     }>('/api/logs/xml');
     if (!data || !data.success) {
-      toast(errorMessage(data && data.error, t('Cannot read the XML action log.')), true);
+      toastError(data && data.error, t('Cannot read the XML action log.'));
       return;
     }
     if ($('xmlLogMeta')) {
@@ -799,7 +801,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     if (!askConfirm(t('Clear the XML action log file?'))) return;
     const result = await apiPost<{ success?: boolean; error?: unknown }>('/api/logs/xml/clear', {});
     if (!result || !result.success) {
-      toast(errorMessage(result && result.error, t('Error')), true);
+      toastError(result && result.error, t('Error'));
       return;
     }
     await refreshXmlLogViewer();
@@ -816,12 +818,9 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   function updatePrefInstallScriptToolbarState(): void {
     const current = getScriptEditorValue('prefInstallScriptEditor');
     const toolbar = installerScriptToolbarState(current, prefInstallScriptMeta, t);
-    const stateEl = $('prefInstallScriptState');
-    const saveBtn = $('prefSaveInstallScriptBtn');
-    const resetBtn = $('prefResetInstallScriptBtn');
-    if (stateEl) stateEl.textContent = toolbar.message;
-    if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
-    if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
+    applyInstallerScriptToolbar(toolbar, $, {
+      state: 'prefInstallScriptState', save: 'prefSaveInstallScriptBtn', reset: 'prefResetInstallScriptBtn',
+    });
   }
 
   function onPrefInstallScriptInput(): void {
@@ -993,7 +992,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
   async function openCleanup(): Promise<void> {
     const result = await apiGet<{ success?: boolean; error?: unknown; locations?: CleanupLocation[]; any?: boolean }>('/api/cleanup');
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot read the stored data.')), true);
+      toastError(result.error, t('Cannot read the stored data.'));
       return;
     }
     cleanupLocations = result.locations || [];
@@ -1073,7 +1072,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       '/api/remote/transfer/targets?tab=' + encodeURIComponent(String(tab.id)),
     );
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot list the copy targets.')), true);
+      toastError(result.error, t('Cannot list the copy targets.'));
       return;
     }
     remoteTransferState = { tab: tab.id, names, targets: result.targets || [] };

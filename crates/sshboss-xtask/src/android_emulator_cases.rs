@@ -114,6 +114,26 @@ fn invoke_err(
     }
 }
 
+/// Errors unless `subject[field]` is the string `expected`, naming the
+/// field and the actual value when it is not.
+fn require_str(subject: &Value, field: &str, expected: &str, context: &str) -> Result<(), String> {
+    if subject.get(field).and_then(Value::as_str) != Some(expected) {
+        return Err(format!(
+            "{context}: expected {field} = {expected:?}, got {}",
+            subject.get(field).map_or("missing".to_string(), Value::to_string)
+        ));
+    }
+    Ok(())
+}
+
+/// Errors unless `subject.success` is `true`.
+fn require_success(subject: &Value, context: &str) -> Result<(), String> {
+    if subject.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(format!("{context}: got {subject}"));
+    }
+    Ok(())
+}
+
 fn status_local_dir(cdp: &mut CdpSession) -> Result<String, String> {
     let st = invoke_ok(cdp, "GET", "/api/status", json!({}))?;
     st.get("local_dir")

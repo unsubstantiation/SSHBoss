@@ -3,11 +3,12 @@
 //! keeping all platform `#[cfg]` branches inside `sshboss-platform`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use sshboss_types::date::{unix_now, MONTHS};
 
 use crate::terminal::local_ymdhms_wday;
+use crate::{detach_spawn, DetachStdio};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::write_owner_only_file_atomic;
 use crate::{followed_kind, modified_since_epoch, resolve_os_path, sys, PlatformError};
@@ -461,14 +462,10 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
                 let parts: Vec<&str> = first.split_whitespace().collect();
                 if let Some((prog, args)) = parts.split_first() {
                     if let Some(resolved) = find_program_on_path(prog) {
-                        Command::new(resolved)
-                            .args(args)
-                            .arg(url)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                            .map_err(|e| format!("failed to launch BROWSER '{prog}': {e}"))?;
+                        detach_spawn(
+                            Command::new(resolved).args(args).arg(url),
+                            &format!("failed to launch BROWSER '{prog}'"),
+                        )?;
                         return Ok(());
                     }
                 }
@@ -481,14 +478,10 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
         ];
         for (prog, prefix_args, _backend) in openers {
             if let Some(resolved) = find_program_on_path(prog) {
-                Command::new(resolved)
-                    .args(*prefix_args)
-                    .arg(url)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("failed to launch '{prog}': {e}"))?;
+                detach_spawn(
+                    Command::new(resolved).args(*prefix_args).arg(url),
+                    &format!("failed to launch '{prog}'"),
+                )?;
                 return Ok(());
             }
         }
@@ -497,38 +490,29 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to open URL in Windows default browser: {e}"))?;
+        detach_spawn(
+            Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]),
+            "failed to open URL in Windows default browser",
+        )?;
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to open URL in the default browser: {e}"))?;
+        detach_spawn(
+            Command::new("open").arg(url),
+            "failed to open URL in the default browser",
+        )?;
         Ok(())
     }
 
     #[cfg(target_os = "android")]
     {
         if let Some(opener) = find_program_on_path("termux-open-url") {
-            Command::new(opener)
-                .arg(url)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("failed to run termux-open-url: {e}"))?;
+            detach_spawn(
+                Command::new(opener).arg(url),
+                "failed to run termux-open-url",
+            )?;
             return Ok(());
         }
         Err("no browser launcher (termux-open-url) found on PATH".to_string())
@@ -879,7 +863,6 @@ pub fn supports_external_desktop_editor() -> bool {
 /// Safely launches an external desktop editor on `file_path` via direct `Command::new(prog)`
 /// argument vectors (never invoking `/bin/sh -c` or `cmd /C`).
 pub fn spawn_safe_external_editor(file_path: &Path) -> Result<String, String> {
-    use std::process::{Command, Stdio};
     if let Ok(raw_vis) = std::env::var("SSHBOSS_EDITOR").or_else(|_| std::env::var("VISUAL")) {
         let trimmed = raw_vis.trim();
         if !trimmed.is_empty() && !trimmed.chars().any(char::is_control) {
@@ -888,9 +871,7 @@ pub fn spawn_safe_external_editor(file_path: &Path) -> Result<String, String> {
                 if Command::new(prog)
                     .args(rest)
                     .arg(file_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .detach_stdio()
                     .spawn()
                     .is_ok()
                 {
@@ -903,9 +884,7 @@ pub fn spawn_safe_external_editor(file_path: &Path) -> Result<String, String> {
     {
         Command::new("notepad.exe")
             .arg(file_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .detach_stdio()
             .spawn()
             .map(|_| "notepad.exe".to_string())
             .map_err(|e| format!("Failed to launch external editor: {e}"))
@@ -915,9 +894,7 @@ pub fn spawn_safe_external_editor(file_path: &Path) -> Result<String, String> {
         Command::new("open")
             .arg("-t")
             .arg(file_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .detach_stdio()
             .spawn()
             .map(|_| "open -t".to_string())
             .map_err(|e| format!("Failed to launch external editor: {e}"))
@@ -946,9 +923,7 @@ pub fn spawn_safe_external_editor(file_path: &Path) -> Result<String, String> {
         for candidate in ["xdg-open", "gedit", "kate", "mousepad", "code"] {
             if Command::new(candidate)
                 .arg(file_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .detach_stdio()
                 .spawn()
                 .is_ok()
             {
