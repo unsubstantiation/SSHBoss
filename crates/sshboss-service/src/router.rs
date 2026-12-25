@@ -291,34 +291,22 @@ impl CommanderService {
         Ok(())
     }
 
-    /// Stamp API activity for vault idle auto-lock, lock the vault when the
-    /// configured idle limit has already passed (checked against the
-    /// *previous* stamp, so this request does not mask its own lateness),
-    /// and arm the background watcher on first use where a runtime exists.
-    /// Without a runtime the lazy per-request check still applies.
+    /// Stamp API activity for vault idle auto-lock and lock the vault when
+    /// the configured idle limit has already passed — checked against the
+    /// *previous* stamp, so this request does not mask its own lateness.
+    /// The check runs on the next request after the limit passes rather
+    /// than from a background task: a watcher holding a service clone
+    /// would keep the configuration directory lock alive past the
+    /// service's own lifetime and block a restart from reopening it.
     fn note_activity(&self) {
         let now = sshboss_types::date::unix_now_ms();
-        let (previous_activity, arm_watcher) = {
+        let previous_activity = {
             let mut state = self.state.lock().expect("state mutex");
             let previous = state.last_activity_ms;
-            let arm = !state.auto_lock_watcher_armed;
-            if arm {
-                state.auto_lock_watcher_armed = true;
-            }
             state.last_activity_ms = now;
-            (previous, arm)
+            previous
         };
         self.maybe_auto_lock_vault(previous_activity, now);
-        if arm_watcher && tokio::runtime::Handle::try_current().is_ok() {
-            let service = self.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                    let last_activity = service.state.lock().expect("state mutex").last_activity_ms;
-                    service.maybe_auto_lock_vault(last_activity, sshboss_types::date::unix_now_ms());
-                }
-            });
-        }
     }
 
     /// Lock the vault when it has sat unlocked past the configured idle

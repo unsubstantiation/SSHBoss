@@ -1339,7 +1339,7 @@ fn session_import_scans_without_secrets_checks_source_and_saves_selected_entries
 }
 
 #[test]
-fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key() {
+fn openssh_import_applies_global_wildcard_defaults_and_protects_selected_private_key() {
     let tmp = tempfile::tempdir().unwrap();
     let service = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&service);
@@ -1350,12 +1350,16 @@ fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key()
     let path = config.to_string_lossy().into_owned();
     let scan = service.dispatch(ApiEnvelope { method:"GET".into(), path:format!("/api/sessions/import?source=openssh&path={path}"), body:json!({}) });
     assert_eq!(scan.status, 200, "{}", scan.payload);
-    assert_eq!(scan.payload["sources"][0]["skipped"].as_array().unwrap().len(), 1);
+    // The global `Host *` block is applied (first-value-wins), not skipped.
+    assert_eq!(scan.payload["sources"][0]["skipped"].as_array().unwrap().len(), 0);
     let fingerprint = scan.payload["sources"][0]["fingerprint"].as_str().unwrap();
     let imported = service.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/sessions/import".into(), body:json!({"source":"openssh", "path":path, "names":["prod"], "fingerprint":fingerprint}) });
     assert_eq!(imported.status, 200, "{}", imported.payload);
     let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
-    let reference = store.find("prod").unwrap().private_key.as_deref().unwrap();
+    let prod = store.find("prod").unwrap();
+    // OpenSSH first-value-wins: the leading `Host *` User precedes Host prod.
+    assert_eq!(prod.username, "ignored");
+    let reference = prod.private_key.as_deref().unwrap();
     assert!(reference.starts_with(SSH_KEY_SCHEME));
     assert_eq!(std::fs::read_to_string(key).unwrap(), "private fixture");
 }

@@ -445,7 +445,7 @@ pub fn parse_script(lines: &[String]) -> Result<Vec<Statement>, String> {
     let mut pos = 0usize;
     let (statements, terminator) = parse_block(lines, &mut pos, 0)?;
     if let Some((kind, line)) = terminator {
-        return Err(format!("line {line}: '{kind}' without a matching opener"));
+        return Err(format!("Line {line}: '{kind}' without a matching opener"));
     }
     Ok(statements)
 }
@@ -463,47 +463,47 @@ fn parse_block(
         let raw = &lines[*pos];
         *pos += 1;
         if raw.len() > MAX_LINE_LEN {
-            return Err(format!("line {line_no}: a line may be at most {MAX_LINE_LEN} bytes, and this one is {}", raw.len()));
+            return Err(format!("Line {line_no}: a line may be at most {MAX_LINE_LEN} bytes, and this one is {}", raw.len()));
         }
         let tokens = sshboss_engine::script_params::tokenize_script_line(raw.trim())
-            .map_err(|reason| format!("line {line_no}: the line could not be read: {reason}"))?;
+            .map_err(|reason| format!("Line {line_no}: the line could not be read: {reason}"))?;
         let Some(first) = tokens.first() else { continue };
         let keyword = first.to_ascii_lowercase();
-        let at_line = |error: ScriptError| format!("line {line_no}: {error}");
+        let at_line = |error: ScriptError| format!("Line {line_no}: {error}");
         match keyword.as_str() {
             "else" => {
                 if tokens.len() != 1 {
-                    return Err(format!("line {line_no}: 'else' takes no arguments"));
+                    return Err(format!("Line {line_no}: 'else' takes no arguments"));
                 }
                 return Ok((statements, Some(("else".to_string(), line_no))));
             }
             "end" => {
                 if tokens.len() != 1 {
-                    return Err(format!("line {line_no}: 'end' takes no arguments"));
+                    return Err(format!("Line {line_no}: 'end' takes no arguments"));
                 }
                 return Ok((statements, Some(("end".to_string(), line_no))));
             }
             "set" => {
                 let Some(token) = tokens.get(1) else {
-                    return Err(format!("line {line_no}: 'set' needs a name=value"));
+                    return Err(format!("Line {line_no}: 'set' needs a name=value"));
                 };
                 if tokens.len() != 2 {
-                    return Err(format!("line {line_no}: 'set' takes exactly one name=value; quote a value containing spaces"));
+                    return Err(format!("Line {line_no}: 'set' takes exactly one name=value; quote a value containing spaces"));
                 }
                 let Some((name, raw_value)) = token.split_once('=') else {
-                    return Err(format!("line {line_no}: 'set' needs a name=value"));
+                    return Err(format!("Line {line_no}: 'set' needs a name=value"));
                 };
                 if !is_variable_name(name) {
-                    return Err(format!("line {line_no}: '{name}' is not a variable name"));
+                    return Err(format!("Line {line_no}: '{name}' is not a variable name"));
                 }
                 statements.push(Statement::Set { line: line_no, name: name.to_string(), raw_value: raw_value.to_string() });
             }
             "capture" => {
                 let (Some(name), Some(action_name)) = (tokens.get(1), tokens.get(2)) else {
-                    return Err(format!("line {line_no}: 'capture' needs a variable name and an action"));
+                    return Err(format!("Line {line_no}: 'capture' needs a variable name and an action"));
                 };
                 if !is_variable_name(name) {
-                    return Err(format!("line {line_no}: '{name}' is not a variable name"));
+                    return Err(format!("Line {line_no}: '{name}' is not a variable name"));
                 }
                 let action = lookup(action_name).ok_or_else(|| at_line(ScriptError::UnknownAction(action_name.clone())))?;
                 let args: Vec<String> = tokens[3..].to_vec();
@@ -512,50 +512,50 @@ fn parse_block(
             }
             "if" => {
                 if depth >= MAX_SCRIPT_DEPTH {
-                    return Err(format!("line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
+                    return Err(format!("Line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
                 }
-                let condition = parse_condition(&tokens[1..]).map_err(|reason| format!("line {line_no}: {reason}"))?;
+                let condition = parse_condition(&tokens[1..]).map_err(|reason| format!("Line {line_no}: {reason}"))?;
                 let (then_body, terminator) = parse_block(lines, pos, depth + 1)?;
                 let mut else_body = Vec::new();
                 match terminator {
                     Some((kind, _)) if kind == "else" => {
                         let (body, terminator) = parse_block(lines, pos, depth + 1)?;
                         if !matches!(&terminator, Some((kind, _)) if kind == "end") {
-                            return Err(format!("line {line_no}: this 'if' is missing its 'end'"));
+                            return Err(format!("Line {line_no}: this 'if' is missing its 'end'"));
                         }
                         else_body = body;
                     }
                     Some((kind, _)) if kind == "end" => {}
-                    _ => return Err(format!("line {line_no}: this 'if' is missing its 'end'")),
+                    _ => return Err(format!("Line {line_no}: this 'if' is missing its 'end'")),
                 }
                 statements.push(Statement::If { line: line_no, condition, then_body, else_body });
             }
             "repeat" => {
                 if depth >= MAX_SCRIPT_DEPTH {
-                    return Err(format!("line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
+                    return Err(format!("Line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
                 }
                 if tokens.len() != 2 {
-                    return Err(format!("line {line_no}: 'repeat' takes exactly one count"));
+                    return Err(format!("Line {line_no}: 'repeat' takes exactly one count"));
                 }
                 let (body, terminator) = parse_block(lines, pos, depth + 1)?;
                 if !matches!(&terminator, Some((kind, _)) if kind == "end") {
-                    return Err(format!("line {line_no}: this 'repeat' is missing its 'end'"));
+                    return Err(format!("Line {line_no}: this 'repeat' is missing its 'end'"));
                 }
                 statements.push(Statement::Repeat { line: line_no, count_raw: tokens[1].clone(), body });
             }
             "foreach" => {
                 if depth >= MAX_SCRIPT_DEPTH {
-                    return Err(format!("line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
+                    return Err(format!("Line {line_no}: blocks may nest at most {MAX_SCRIPT_DEPTH} deep"));
                 }
                 if tokens.len() != 4 || !tokens[2].eq_ignore_ascii_case("in") {
-                    return Err(format!("line {line_no}: 'foreach' takes a variable name, 'in', and a list"));
+                    return Err(format!("Line {line_no}: 'foreach' takes a variable name, 'in', and a list"));
                 }
                 if !is_variable_name(&tokens[1]) {
-                    return Err(format!("line {line_no}: '{}' is not a variable name", tokens[1]));
+                    return Err(format!("Line {line_no}: '{}' is not a variable name", tokens[1]));
                 }
                 let (body, terminator) = parse_block(lines, pos, depth + 1)?;
                 if !matches!(&terminator, Some((kind, _)) if kind == "end") {
-                    return Err(format!("line {line_no}: this 'foreach' is missing its 'end'"));
+                    return Err(format!("Line {line_no}: this 'foreach' is missing its 'end'"));
                 }
                 statements.push(Statement::Foreach { line: line_no, name: tokens[1].clone(), list_raw: tokens[3].clone(), body });
             }

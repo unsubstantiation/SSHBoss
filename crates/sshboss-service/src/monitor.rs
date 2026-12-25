@@ -1372,10 +1372,13 @@ mod tests {
             record_snapshot_history(&mut state, &snap, 1000 + tick * 1000);
         }
         // 65 samples inside the retention window: all are kept, timestamped.
+        // CPU has no delta on the first sample (no previous counters), so
+        // its series starts one tick later than the others.
         assert_eq!(state.history["mem"].len(), 65);
-        assert_eq!(state.history["cpu"].len(), 65);
+        assert_eq!(state.history["cpu"].len(), 64);
         assert_eq!(state.history["custom:sessions"].len(), 65);
-        assert_eq!(state.history["cpu"].first().map(|p| p.t), Some(1000));
+        assert_eq!(state.history["mem"].first().map(|p| p.t), Some(1000));
+        assert_eq!(state.history["cpu"].first().map(|p| p.t), Some(2000));
         assert_eq!(state.history["cpu"].last().map(|p| p.t), Some(65_000));
         assert!(state.history["cpu"].iter().all(|p| p.v.is_finite()));
         assert_eq!(

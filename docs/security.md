@@ -21,9 +21,10 @@ Three rules apply everywhere:
 
 The vault password is never stored. The vault's key is derived from it and held
 in memory only until you lock the vault or exit. Optionally, preferences can
-lock the vault automatically after a number of idle minutes (0 = never): like
-locking by hand, that disconnects every session, and while transfers or a
-remote external-editor upload are pending the lock waits until they finish.
+lock the vault automatically after a number of idle minutes (0 = never): the
+lock applies on the next request once the limit has passed, and like locking
+by hand it disconnects every session; while transfers or a remote
+external-editor upload are pending it waits until they finish.
 See [vault and backup](vault-and-backup.md) for formats and recovery.
 
 | Risk | What limits it | What remains |
