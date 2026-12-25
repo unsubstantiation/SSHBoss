@@ -687,6 +687,12 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
   }
   assert.equal(android.backgroundTransfers, true);
 
+  // Every supported host registers a biometric bridge: Android Keystore,
+  // Windows Hello, or fprintd. Whether a biometric is enrolled is the
+  // runtime status, not this capability.
+  assert.equal(linux.biometrics, true, 'biometrics is registered by the Linux host');
+  assert.equal(windows.biometrics, true, 'biometrics is registered by the Windows host');
+
   const missingAndroidBridge = hostCapabilities({
     ...fixture.profiles.android,
     safTrees: false,

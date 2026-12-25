@@ -236,6 +236,71 @@ mod tests {
     }
 
     #[test]
+    fn portable_backup_excludes_and_preserves_desktop_biometric_files() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let source_vault = unlocked(source.path());
+        let target_vault = unlocked(target.path());
+        let source_envelope = source.path().join("biometric-vault-v1");
+        let source_key = source.path().join("biometric-vault-v1.key");
+        let target_envelope = target.path().join("biometric-vault-v1");
+        let target_key = target.path().join("biometric-vault-v1.key");
+        std::fs::write(&source_envelope, b"source envelope sentinel").unwrap();
+        std::fs::write(&source_key, b"source key sentinel").unwrap();
+        std::fs::write(&target_envelope, b"target envelope sentinel").unwrap();
+        std::fs::write(&target_key, b"target key sentinel").unwrap();
+
+        let backup = export_portable_document(
+            source.path(),
+            &source_vault,
+            "backup password",
+            None,
+        )
+        .unwrap();
+        let document = crate::portable_backup_document::open(&backup, "backup password").unwrap();
+        let serialized = serde_json::to_string(document.categories()).unwrap();
+        assert!(!serialized.contains("source envelope sentinel"));
+        assert!(!serialized.contains("source key sentinel"));
+        assert_eq!(std::fs::read(&source_envelope).unwrap(), b"source envelope sentinel");
+        assert_eq!(std::fs::read(&source_key).unwrap(), b"source key sentinel");
+
+        let review = review_portable_document(
+            target.path(),
+            &target_vault,
+            &backup,
+            "backup password",
+        )
+        .unwrap();
+        let choices = review
+            .categories
+            .iter()
+            .filter(|category| category.included)
+            .map(|category| {
+                (
+                    category.name.clone(),
+                    crate::backup_comparison::CategoryChoice::Replace,
+                )
+            })
+            .collect();
+        let decisions = PortableBackupDecisions {
+            revision: review.revision,
+            choices,
+        };
+        let lock = sshboss_platform::ConfigDirectoryLock::try_acquire(target.path()).unwrap();
+        publish_reviewed_portable_document(
+            target.path(),
+            &target_vault,
+            &backup,
+            "backup password",
+            &decisions,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&target_envelope).unwrap(), b"target envelope sentinel");
+        assert_eq!(std::fs::read(&target_key).unwrap(), b"target key sentinel");
+    }
+
+    #[test]
     fn backup_password_policy_is_shared_for_open_and_seal() {
         assert!(crate::portable_backup_envelope::seal(b"test", "1234567", 1024).is_err());
         assert!(crate::portable_backup_envelope::seal(b"test", "12345678", 1024).is_ok());

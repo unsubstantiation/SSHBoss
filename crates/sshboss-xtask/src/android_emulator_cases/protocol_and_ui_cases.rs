@@ -1485,8 +1485,12 @@ fn verifyNavigationGuard(
             "packaged WebView left the application document: {after}"
         ));
     }
-    require_str(&after, "transport", "tauri", &("the application document lost its Tauri transport after a refused navigation"
-                .to_string(),))?;
+    require_str(
+        &after,
+        "transport",
+        "tauri",
+        "the application document lost its Tauri transport after a refused navigation",
+    )?;
     require_str(&after, "ready", "complete", &format!("WebView document after the navigation probe: {after}"))?;
     let targets = page_targets()?;
     if targets.len() != 1 {

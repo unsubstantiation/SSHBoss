@@ -6,6 +6,13 @@ rust-version.workspace = true
 license-file.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Enabled by the native desktop shell. Host-only tools and Android builds do
+# not acquire desktop D-Bus/WinRT dependencies merely by depending on this
+# crate; CI enables it explicitly for the desktop implementation tests.
+desktop-biometrics = ["dep:dbus", "dep:windows", "dep:windows-future"]
+
 [dependencies]
 base64.workspace = true
 sshboss-crypto = { path = "../sshboss-crypto" }
@@ -21,6 +28,12 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# fprintd fingerprint verification for desktop biometric unlock. This uses the
+# same system libdbus as Tauri's existing Linux backend; native package builds
+# declare the development package explicitly.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
@@ -34,6 +47,19 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Console",
     "Win32_System_Threading",
 ] }
+# Windows Hello consent and DPAPI for desktop biometric unlock. The interop
+# interface parents the prompt to an SSHBoss HWND; `windows-future` names the
+# async operation returned by that interface in the locked 0.62/0.3 APIs.
+windows = { version = "0.62", optional = true, features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

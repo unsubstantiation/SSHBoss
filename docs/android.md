@@ -27,6 +27,12 @@ Android 11 or later requires a strong biometric.
 - If the prompt is cancelled or locked out, or your enrolled biometrics change,
   use the password.
 
+This Keystore guarantee is Android-only. Linux uses an owner-readable wrapping
+key behind an fprintd prompt, and Windows uses Windows Hello behind user-scope
+DPAPI; neither desktop mechanism is hardware-bound key release. See
+[Security](security.md#biometric-unlock-is-an-application-gate) and
+[vault recovery](vault-and-backup.md#biometric-unlock-and-recovery).
+
 ## Links and sharing
 
 SSHBoss offers to open `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`,

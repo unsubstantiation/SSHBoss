@@ -802,19 +802,67 @@ async fn search_remote_walk(
     request: &SearchRequest<'_>,
     stats: &mut SearchStats,
 ) -> Result<(), String> {
-    search_walk_body!(
-        session, dir, rel_prefix, depth, request, stats,
-        false,
-        join_remote_path,
-        |path, rel, next, req, sink: &mut SearchStats| async move {
-            Box::pin(search_remote_walk(session, path, rel, next, req, sink)).await
-        },
-        |path: &str, budget: u64| async move {
-            let (result, consumed) = download_bounded_counted(session, path, budget as usize).await;
-            (result.ok(), consumed as u64)
-        },
-        .await
-    )
+    if !search_walk_begun(depth, stats)? {
+        return Ok(());
+    }
+    let entries = match session.list_dir(dir).await {
+        Ok(list) => list,
+        Err(error) => {
+            search_walk_list_failed(depth, stats, error.to_string())?;
+            return Ok(());
+        }
+    };
+    for entry in entries {
+        if entry.name == "." || entry.name == ".." {
+            continue;
+        }
+        if !is_remote_listing_component(&entry.name) {
+            stats.skipped += 1;
+            continue;
+        }
+        if stats.matches.len() >= request.limit {
+            stats.truncated = true;
+            return Ok(());
+        }
+        if entry.is_symlink {
+            stats.skipped += 1;
+            continue;
+        }
+        let path = join_remote_path(dir, &entry.name);
+        let rel_path = child_rel_path(rel_prefix, &entry.name);
+        let item = SearchItem {
+            path: &path,
+            name: &entry.name,
+            rel_path: &rel_path,
+            is_dir: entry.is_dir,
+            size: entry.size,
+            mtime: entry.mtime,
+            permissions: &entry.permissions,
+        };
+        match request.visit(&item, depth, stats) {
+            SearchStep::Next => {}
+            SearchStep::Stop => return Ok(()),
+            SearchStep::Descend => {
+                Box::pin(search_remote_walk(
+                    session,
+                    &path,
+                    &rel_path,
+                    depth + 1,
+                    request,
+                    stats,
+                ))
+                .await?;
+            }
+            SearchStep::Read(budget) => {
+                let (result, consumed) =
+                    download_bounded_counted(session, &path, budget as usize).await;
+                if !request.scan(&item, result.ok().as_deref(), consumed as u64, stats) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn search_local_bounded(
@@ -925,7 +973,7 @@ fn search_saf_walk(
             let bytes = fs.read_bytes(path).ok();
             let length = bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
             (bytes.filter(|_| length <= budget), length.min(budget))
-        }
+        },
     )
 }
 

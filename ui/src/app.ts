@@ -355,7 +355,7 @@ function toast(message: any, isError: any = false): void {
 
 /** Toasts an error detail, falling back to `fallback` when it carries none. */
 function toastError(detail: any, fallback: string): void {
-  toastError(detail, fallback);
+  toast(errorMessage(detail, fallback), true);
 }
 
 function formatBytes(bytes: any): string {
@@ -743,7 +743,7 @@ async function reconnectTab() {
     if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
     else await loadRemote(state.remote.path);
   } else {
-    toastError(result.error, t("Cannot reconnect."));
+    toast(errorMessage(result.error, t("Cannot reconnect.")), true);
     if (result.challenge) showHostKeyChallenge(result.challenge);
     await refreshStatus();
   }
@@ -4933,7 +4933,7 @@ async function requireLocalVaultUnlock() {
   $('vaultPassword').autocomplete = setup ? 'new-password' : 'current-password';
   const caps = hostCaps();
   let biometric = null;
-  if (caps && SSHBossCore.isAndroidHost(caps) && caps.biometrics &&
+  if (caps && caps.biometrics &&
       window.SSHBossCore && typeof window.SSHBossCore.readBiometricStatus === 'function') {
     try { biometric = await window.SSHBossCore.readBiometricStatus(); } catch (_: any) { /* Password remains available. */ }
   }

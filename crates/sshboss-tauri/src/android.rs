@@ -7,12 +7,39 @@
 //! `MobileBridge` wires those pure-Rust stores onto the thin Android OS shim
 //! commands exposed by `SSHBossAndroidPlugin.kt`.
 
-#[cfg(target_os = "android")]
+/// Vault biometric unlock, shared by Android (Keystore) and the desktop hosts
+/// (Windows Hello + DPAPI, fprintd + AES-GCM). The WebView never receives the
+/// recovered password; the bridge returns it only to the host, which feeds it
+/// to the ordinary vault gate.
 pub trait BiometricBridge: Send + Sync {
     fn status(&self) -> Result<serde_json::Value, sshboss_platform::PlatformError>;
     fn enroll(&self, password: &str) -> Result<(), sshboss_platform::PlatformError>;
     fn unlock(&self) -> Result<zeroize::Zeroizing<String>, sshboss_platform::PlatformError>;
     fn disable(&self) -> Result<(), sshboss_platform::PlatformError>;
+
+    /// Desktop hosts supply their Tauri window here. The defaults deliberately
+    /// call the original methods so Android retains its Keystore prompt path.
+    fn status_with_context(
+        &self,
+        _context: &sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<serde_json::Value, sshboss_platform::PlatformError> {
+        self.status()
+    }
+
+    fn enroll_with_context(
+        &self,
+        password: &str,
+        _context: &sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<(), sshboss_platform::PlatformError> {
+        self.enroll(password)
+    }
+
+    fn unlock_with_context(
+        &self,
+        _context: &sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<zeroize::Zeroizing<String>, sshboss_platform::PlatformError> {
+        self.unlock()
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -377,12 +404,17 @@ mod imp {
     use sshboss_platform::PlatformError;
     use sshboss_types::{FileEntry, LocalRootEntry};
 
+    /// Desktop hosts have no SAF, share, or foreground-service bridges, but
+    /// they do register a biometric bridge (Windows Hello, fprintd), so the
+    /// state holds that one slot.
     #[derive(Default)]
-    pub struct AndroidState;
+    pub struct AndroidState {
+        biometric: std::sync::Mutex<Option<std::sync::Arc<dyn super::BiometricBridge>>>,
+    }
 
     impl AndroidState {
         pub fn new() -> Self {
-            Self
+            Self::default()
         }
         /// Desktops have no Storage Access Framework; there is no bridge.
         pub fn saf_bridge(
@@ -409,8 +441,14 @@ mod imp {
         pub fn foreground_service_available(&self) -> bool {
             false
         }
+        pub fn set_biometric(&self, bridge: std::sync::Arc<dyn super::BiometricBridge>) {
+            *self.biometric.lock().unwrap() = Some(bridge);
+        }
         pub fn biometric_bridge_available(&self) -> bool {
-            false
+            self.biometric.lock().unwrap().is_some()
+        }
+        pub fn biometric_bridge(&self) -> Option<std::sync::Arc<dyn super::BiometricBridge>> {
+            self.biometric.lock().unwrap().clone()
         }
         pub fn drain_pending_intents(&self) -> Result<(), PlatformError> {
             Ok(())

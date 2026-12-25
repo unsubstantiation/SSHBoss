@@ -34,6 +34,34 @@ in memory only until you lock the vault or exit. There is no idle auto-lock. See
 Changing the vault password alone does not help. Then change the vault password
 and make a new backup.
 
+### Biometric unlock is an application gate
+
+Biometric unlock is opt-in. The native host recovers the vault password and
+submits it to the ordinary vault endpoint; the WebView never receives that
+password. Enrollment requires an unlocked vault and revalidates its password.
+A cancelled, unavailable or failed prompt always leaves password unlock
+available.
+
+The desktop mechanisms do **not** have Android Keystore's hardware-bound key
+release guarantee:
+
+- **Linux:** fprintd verifies a fingerprint over the system D-Bus. The vault
+  password is encrypted with AES-256-GCM under a random key in
+  `biometric-vault-v1.key`, beside the `biometric-vault-v1` envelope in the
+  SSHBoss configuration directory. Both files are owner-only, but another
+  process running as the same user can read them and bypass the fingerprint
+  prompt.
+- **Windows:** Windows Hello consent is parented to the SSHBoss window and the
+  password is protected with user-scope DPAPI in `biometric-vault-v1`. DPAPI
+  can also be called by other code running as that user on that machine, so
+  Hello is an application gate rather than a hardware-bound key release.
+
+This is consistent with the user-account boundary above; it is not protection
+against same-user malware. Android separately uses its Keystore and private
+`no_backup` directory as described in [Android](android.md#biometric-unlock).
+See [vault and backup](vault-and-backup.md#biometric-unlock-and-recovery) for
+file exclusion and recovery after a password change or restore.
+
 ## Application interface
 
 - The service runs inside the application. The page receives sites with their

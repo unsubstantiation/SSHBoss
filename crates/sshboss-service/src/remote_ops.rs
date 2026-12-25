@@ -1,7 +1,6 @@
 //! Remote filesystem, S3, WebDAV, workspace, and keep-up-to-date operations.
 
 use super::*;
-use crate::ops::scan_size_body;
 
 use super::recursive_touch::{collect_touch_targets, TouchWalk};
 
@@ -119,12 +118,43 @@ impl CommanderService {
         session: &dyn sshboss_proto::RemoteSession,
         root: &str,
     ) -> (u64, u64, u64, bool) {
-        scan_size_body!(
-            root,
-            |dir: &str| session.list_dir(dir),
-            join_remote_path,
-            .await
-        )
+        const MAX_DEPTH: usize = 64;
+        const MAX_ENTRIES: usize = 25_000;
+        let mut total_size = 0u64;
+        let mut file_count = 0u64;
+        let mut dir_count = 0u64;
+        let mut scanned = 0usize;
+        let mut truncated = false;
+        let mut stack: Vec<(String, usize)> = vec![(root.to_string(), 0)];
+        while let Some((dir_path, depth)) = stack.pop() {
+            if depth > MAX_DEPTH {
+                truncated = true;
+                continue;
+            }
+            let Ok(children) = session.list_dir(&dir_path).await else {
+                truncated = true;
+                continue;
+            };
+            for child in children {
+                if child.name == "." || child.name == ".." || child.is_symlink {
+                    continue;
+                }
+                scanned += 1;
+                if scanned > MAX_ENTRIES {
+                    truncated = true;
+                    return (total_size, file_count, dir_count, truncated);
+                }
+                if child.is_dir {
+                    dir_count = dir_count.saturating_add(1);
+                    let sub = join_remote_path(&dir_path, &child.name);
+                    stack.push((sub, depth + 1));
+                } else {
+                    file_count = file_count.saturating_add(1);
+                    total_size = total_size.saturating_add(child.size);
+                }
+            }
+        }
+        (total_size, file_count, dir_count, truncated)
     }
 
     pub(crate) async fn open_workspace_async(&self, body: Value) -> ApiReply {
@@ -1304,7 +1334,7 @@ impl CommanderService {
                 );
             }
             if recursive && entry.is_dir {
-                let walked = match collect_touch_targets(&RemoteTouchWalk(session), root_path).await {
+                let walked = match collect_touch_targets(&RemoteTouchWalk(session.as_ref()), root_path).await {
                     Ok(walked) => walked,
                     Err((status, message)) => return api_error(status, message),
                 };
