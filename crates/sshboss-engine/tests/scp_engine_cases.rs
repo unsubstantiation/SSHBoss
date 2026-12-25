@@ -708,6 +708,33 @@ async fn test_a_remote_command_runs_on_the_server_and_a_checksum_is_computed() {
     let _ = scp.close().await;
 }
 
+/// `show` runs the remote command like `call` and prints the server's own
+/// answer, and refuses without a command.
+#[tokio::test]
+async fn test_show_runs_a_remote_command_and_shows_its_output() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let (scp, fs, _fp, _port) = connect_scp(0x53, 0x54).await;
+    seed_file(&fs, "/home/tester/shown.txt", b"show me\n").await;
+
+    let mut interp = ScriptInterpreter::new(test_config(tmp.path()), in_memory_logger(), Arc::new(UnlockedVault));
+    adopt(&mut interp, Arc::clone(&scp), tmp.path());
+
+    let (ok, out) = run_line(&mut interp, "show sha256sum /home/tester/shown.txt").await;
+    assert!(ok, "the shown command succeeds: {out}");
+    assert!(
+        out.contains("shown.txt"),
+        "the server's own answer is shown: {out}"
+    );
+    let expected = sshboss_crypto::digests::sha256_hex(b"show me\n");
+    assert!(out.contains(&expected), "the shown answer is the server's digest: {out}");
+
+    let (ok, out) = run_line(&mut interp, "show").await;
+    assert!(!ok, "show without a command is refused: {out}");
+    assert!(out.contains("Syntax: show"), "the refusal names the syntax: {out}");
+
+    let _ = scp.close().await;
+}
+
 /// An operation the server refuses is reported with what the server said.
 #[tokio::test]
 async fn test_an_operation_the_server_refuses_says_what_the_server_said() {

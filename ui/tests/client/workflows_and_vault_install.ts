@@ -1544,6 +1544,16 @@ export default async function runSuite(ctx: ClientHarness) {
         prefsBody.preferences.preserve_time_dirs === true &&
         prefRoundTrip.permissions === '0644' &&
         prefRoundTrip.preserveTimeDirs === true);
+      doc.getElementById('transferCaptureUpload').checked = true;
+      await window.saveTransferSettings();
+      const capturePrefsSave = calls.filter(c => c.path === '/api/preferences'
+        && String(c.options.method || 'POST').toUpperCase() === 'POST').pop();
+      const captureRoundTrip = window.preferencesToSettings({ capture_upload: true });
+      check('captured-upload retention is forwarded, stored, and read back from the preferences',
+        window.transferOptions().capture_upload === true &&
+        !!capturePrefsSave &&
+        JSON.parse(capturePrefsSave.options.body).preferences.capture_upload === true &&
+        captureRoundTrip.captureUpload === true);
 
       window.openTransferSettings();
       await new Promise(resolve => setTimeout(resolve, 25));

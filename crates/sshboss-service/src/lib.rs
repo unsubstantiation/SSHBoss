@@ -756,6 +756,103 @@ async fn editor_etag(session: &dyn sshboss_proto::RemoteSession, path: &str) -> 
     tag.filter(|tag| editor_strong_etag(tag)).ok_or_else(|| "The server did not provide a strong ETag; safe editing of this remote file is unavailable.".into())
 }
 
+/// Protocols whose editor save can be guarded by a content checksum instead
+/// of a server ETag: each can exclusive-create a staged sibling (FTP through
+/// its server-named STOU file), checksum the destination, and rename the
+/// stage over it.
+fn editor_checksum_supported(scheme: sshboss_types::ProtocolScheme) -> bool {
+    matches!(scheme,
+        sshboss_types::ProtocolScheme::Sftp
+        | sshboss_types::ProtocolScheme::Scp
+        | sshboss_types::ProtocolScheme::Ssh
+        | sshboss_types::ProtocolScheme::Ftp
+        | sshboss_types::ProtocolScheme::Ftps
+        | sshboss_types::ProtocolScheme::Ftpes)
+}
+
+fn valid_editor_checksum(value: &str) -> bool {
+    sshboss_crypto::digests::is_lower_hex(value, 64)
+}
+
+/// Replace `path` with `bytes` after proving the destination still holds the
+/// content `base_checksum` was taken from. The proof is a SHA-256 over the
+/// destination's bytes, rechecked after the replacement is staged under an
+/// exclusive name and immediately before the rename that publishes it; the
+/// residue is the same check-to-rename window every staged publish here
+/// documents, not a silent best effort. A failed proof or rename removes the
+/// stage on a best-effort basis and leaves the destination untouched.
+async fn editor_save_by_checksum(
+    session: &dyn sshboss_proto::RemoteSession,
+    path: &str,
+    base_checksum: &str,
+    opts: sshboss_proto::TransferRequest,
+    bytes: &[u8],
+) -> Result<u64, sshboss_proto::ProtoError> {
+    let changed = || sshboss_proto::ProtoError::Transport(
+        "The file changed while it was open in the editor; reload before saving.".to_string());
+    let (dir, name) = match path.rfind('/') {
+        Some(0) => ("/", &path[1..]),
+        Some(idx) => (&path[..idx], &path[idx + 1..]),
+        None => return Err(changed()),
+    };
+    if name.is_empty() {
+        return Err(changed());
+    }
+    let stage = if session.scheme().is_ftp() {
+        let mut source = std::io::Cursor::new(bytes);
+        let (written, stage) = session.upload_ftp_unique(dir, opts, &mut source, Some(bytes.len() as u64), None).await?;
+        if written != bytes.len() as u64 {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(
+                "Editor upload was incomplete; the staged file was removed.".to_string()));
+        }
+        stage
+    } else {
+        let stage = format!("{}/.{name}.sshboss-edit-{}.tmp",
+            dir.trim_end_matches('/'), sshboss_crypto::random::unique_hex(8));
+        let mut source = std::io::Cursor::new(bytes);
+        let written = session.upload_exclusive(&stage, opts, &mut source, Some(bytes.len() as u64), None).await?;
+        if written != bytes.len() as u64 {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(
+                "Editor upload was incomplete; the staged file was removed.".to_string()));
+        }
+        stage
+    };
+    let current = match session.stat(path).await {
+        Ok(Some(entry)) if !entry.is_dir && !entry.is_symlink => {
+            session.checksum("sha-256", path).await
+        }
+        Ok(_) => Err(changed()),
+        Err(error) => Err(sshboss_proto::ProtoError::Transport(format!(
+            "Cannot verify the destination before saving: {error}"))),
+    };
+    match current {
+        Ok(sum) if sum.eq_ignore_ascii_case(base_checksum) => {}
+        Ok(_) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(changed());
+        }
+        Err(error) if matches!(error, sshboss_proto::ProtoError::Transport(ref m) if m.starts_with("The file changed")) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(error);
+        }
+        Err(error) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(format!(
+                "Cannot verify the destination before saving: {error}")));
+        }
+    }
+    match session.rename(&stage, path).await {
+        Ok(()) => Ok(bytes.len() as u64),
+        Err(error) => {
+            let _ = session.remove_file(&stage).await;
+            Err(sshboss_proto::ProtoError::Transport(format!(
+                "Editor save could not publish the staged file '{stage}'; it was removed if possible. The original file is unchanged: {error}")))
+        }
+    }
+}
+
 /// One refusal on the automation channel, in the same `{status, payload}` shape
 /// every successful reply uses, so a client parses one form and not two.
 fn automation_error(status: u16, message: &str) -> (u16, String) {

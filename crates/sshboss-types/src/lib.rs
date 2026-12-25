@@ -372,6 +372,11 @@ pub struct UserPreferences {
     pub append: bool,
     pub no_permissions: bool,
     pub priority: bool,
+    /// Retain an encrypted copy of S3 uploads so an unknown outcome can be
+    /// reconciled later. Off by default: enabling it changes an upload into a
+    /// create-only publication of the retained copy.
+    #[serde(default)]
+    pub capture_upload: bool,
     pub confirm_overwrite: bool,
     pub confirm_delete: bool,
     /// Permission mode applied to transferred files: empty follows the
@@ -406,6 +411,7 @@ impl Default for UserPreferences {
             append: false,
             no_permissions: false,
             priority: false,
+            capture_upload: false,
             confirm_overwrite: true,
             confirm_delete: true,
             permissions: String::new(),

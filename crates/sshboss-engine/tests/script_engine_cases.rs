@@ -1670,8 +1670,12 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
     assert!(store.find("demo").is_none(), "the store no longer holds 'demo'");
 
     let (ok, out) = run_line(&mut interp, "show").await;
-    assert!(!ok, "show is refused: {out}");
-    assert!(out.contains("SFTP subsystem"), "the refusal names the reason: {out}");
+    assert!(!ok, "show without a command is refused: {out}");
+    assert!(out.contains("Syntax: show"), "the refusal names the syntax: {out}");
+    // With a command it still needs an open session, and none is open here.
+    let (ok, out) = run_line(&mut interp, "show ls").await;
+    assert!(!ok, "show needs a session: {out}");
+    assert!(out.contains("Not connected"), "the refusal names the reason: {out}");
 }
 
 /// `versions` is the console command the S3 object-versions addition

@@ -84,6 +84,7 @@ export interface UserPreferences {
   append: boolean;
   no_permissions: boolean;
   priority: boolean;
+  capture_upload: boolean;
   confirm_overwrite: boolean;
   confirm_delete: boolean;
   permissions: string;

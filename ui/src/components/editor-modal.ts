@@ -46,6 +46,7 @@ export interface EditorDocumentState {
   baseMtime: number | null;
   baseMtimeNs: string | number | null;
   baseEtag?: string | null;
+  baseChecksum?: string | null;
   initialEncoding: string;
   initialEol: string;
   initialBom: boolean;
@@ -116,6 +117,7 @@ interface EditorFileInfo {
   mtime?: number;
   mtime_ns?: string | number;
   etag?: string | null;
+  checksum_sha256?: string | null;
   encoding?: string;
   eol?: string;
   bom?: boolean;
@@ -133,6 +135,7 @@ interface EditorSaveResponse {
   error?: unknown;
   exists?: boolean;
   conflict_etag?: string | null;
+  conflict_checksum?: string | null;
   message?: string;
   info?: EditorFileInfo;
 }
@@ -256,7 +259,9 @@ export function createEditorModalController(deps: EditorModalDeps) {
     const tab = activeTab();
     const changed = (state.editor.side === 'local' || !!(tab && tab.is_local))
       ? String(currentMtimeNs) !== String(baseMtimeNs)
-      : (state.editor.baseEtag ? data.info.etag !== state.editor.baseEtag : currentMtime !== baseMtime);
+      : (state.editor.baseChecksum && data.info.checksum_sha256
+        ? data.info.checksum_sha256 !== state.editor.baseChecksum
+        : (state.editor.baseEtag ? data.info.etag !== state.editor.baseEtag : currentMtime !== baseMtime));
     if (!changed) return;
     if (state.editor.dirty) {
       const statusEl = $('editorStatus');
@@ -507,6 +512,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       baseMtime: info.mtime ?? null,
       baseMtimeNs: info.mtime_ns ?? null,
       baseEtag: info.etag || null,
+      baseChecksum: info.checksum_sha256 || null,
       initialEncoding: detectedEncoding,
       initialEol: detectedEol,
       initialBom: detectedBom,
@@ -679,7 +685,10 @@ export function createEditorModalController(deps: EditorModalDeps) {
     if (result && result.exists) {
       if (!askConfirm(t("An item named {name} already exists here. Replace it?", { name: payload.path }))) return null;
       delete payload.create_only;
-      if (!localFile) payload.base_etag = result.conflict_etag;
+      if (!localFile) {
+        payload.base_etag = result.conflict_etag;
+        if (result.conflict_checksum) payload.base_checksum = result.conflict_checksum;
+      }
       result = await apiPost<EditorSaveResponse>(endpoint, payload);
     }
     if (result.success) return result;
@@ -724,6 +733,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
       payload.base_mtime_ns = state.editor.baseMtimeNs;
     } else {
       payload.base_etag = state.editor.baseEtag;
+      if (state.editor.baseChecksum) payload.base_checksum = state.editor.baseChecksum;
     }
     const saveEndpoint = local ? '/api/local/save' : '/api/remote/save';
     const result = await postEditorSave(saveEndpoint, payload, localFile);
@@ -733,7 +743,10 @@ export function createEditorModalController(deps: EditorModalDeps) {
       state.editor.baseMtime = result.info.mtime ?? null;
       state.editor.baseMtimeNs = result.info.mtime_ns ?? null;
     }
-    if (!localFile) state.editor.baseEtag = null;
+    if (!localFile) {
+      state.editor.baseEtag = null;
+      state.editor.baseChecksum = null;
+    }
     toast(result.message || t("Saved {path}", { path: state.editor.path }));
     const statusEl = $('editorStatus');
     if (statusEl) statusEl.textContent = result.message || t("Saved.");
@@ -770,6 +783,7 @@ export function createEditorModalController(deps: EditorModalDeps) {
     state.editor.baseMtime = result.info ? (result.info.mtime ?? null) : null;
     state.editor.baseMtimeNs = result.info ? (result.info.mtime_ns ?? null) : null;
     state.editor.baseEtag = null;
+    state.editor.baseChecksum = null;
     // Rebuild the view so the language and the read-only facet follow the new
     // name instead of the one the file had when it was opened.
     mountEditor(content, state.editor.readOnly, resolvedTarget);

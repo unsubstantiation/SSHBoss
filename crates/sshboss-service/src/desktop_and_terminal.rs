@@ -1007,6 +1007,14 @@ impl CommanderService {
             Ok(decoded) => decoded,
             Err(error) => return api_error(400, error),
         };
+        // Protocols without a server ETag guard the save with the checksum
+        // of the bytes actually read, so a replacement can be refused after
+        // the file changed underneath the editor.
+        let checksum_sha256 = if etag.is_none() && editor_checksum_supported(session.scheme()) {
+            Some(sshboss_crypto::digests::sha256_hex(&bytes))
+        } else {
+            None
+        };
         ApiReply { status: 200, payload: json!({
             "success": true,
             "path": path,
@@ -1016,6 +1024,7 @@ impl CommanderService {
                 "mtime": entry.mtime,
                 "mtime_ns": entry.mtime.to_string(),
                 "etag": etag,
+                "checksum_sha256": checksum_sha256,
                 "encoding": enc_label,
                 "eol": eol_style,
                 "bom": had_bom,
@@ -1023,8 +1032,11 @@ impl CommanderService {
         })}
     }
 
-    /// Saves with exclusive creation or a server-enforced strong ETag. Protocols
-    /// without conditional replacement are restricted to saving a new name.
+    /// Saves with exclusive creation, a server-enforced strong ETag, or —
+    /// on SFTP, SCP and FTP, which have no conditional replacement — a
+    /// SHA-256 of the original bytes rechecked against a staged replacement
+    /// immediately before it is renamed over the original. Any other
+    /// protocol is restricted to saving a new name.
     pub(crate) async fn remote_save_async(&self, body: Value) -> ApiReply {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
@@ -1061,27 +1073,48 @@ impl CommanderService {
             if entry.is_dir { return api_error(400, OVERWRITE_A_DIRECTORY_UNSUPPORTED) }
             if entry.is_symlink { return api_error(400, EDITOR_SYMLINK_OVERWRITE_REFUSED) }
             if create_only {
-                let tag = match editor_etag(session.as_ref(), &path).await {
-                    Ok(tag) => tag,
-                    Err(error) => return api_error(409, error),
-                };
-                return ApiReply { status: 409, payload: json!({
-                    "success": false, "exists": true, "conflict_etag": tag,
-                    "error": "A file with that name already exists.",
-                }) };
+                if keeps_etags(session.scheme()) {
+                    let tag = match editor_etag(session.as_ref(), &path).await {
+                        Ok(tag) => tag,
+                        Err(error) => return api_error(409, error),
+                    };
+                    return ApiReply { status: 409, payload: json!({
+                        "success": false, "exists": true, "conflict_etag": tag,
+                        "error": "A file with that name already exists.",
+                    }) };
+                }
+                if editor_checksum_supported(session.scheme()) {
+                    let digest = match session.checksum("sha-256", &path).await {
+                        Ok(digest) if valid_editor_checksum(&digest) => digest,
+                        Ok(_) => return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED),
+                        Err(error) => return api_error(409, error.to_string()),
+                    };
+                    return ApiReply { status: 409, payload: json!({
+                        "success": false, "exists": true, "conflict_checksum": digest,
+                        "error": "A file with that name already exists.",
+                    }) };
+                }
+                return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
         }
         let base_etag = body.get("base_etag").and_then(Value::as_str);
-        if existing.is_none() && base_etag.is_some() && !create_only {
+        let base_checksum = body.get("base_checksum").and_then(Value::as_str);
+        if existing.is_none() && (base_etag.is_some() || base_checksum.is_some()) && !create_only {
             return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
         }
-        if !create_only {
+        let checksum_replace = !create_only
+            && !keeps_etags(session.scheme())
+            && editor_checksum_supported(session.scheme());
+        if !create_only && !checksum_replace {
             if !keeps_etags(session.scheme()) {
                 return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
             if !base_etag.is_some_and(editor_strong_etag) {
                 return api_error(409, "A strong version from the original file is required; reload before saving.");
             }
+        }
+        if checksum_replace && !base_checksum.is_some_and(valid_editor_checksum) {
+            return api_error(409, "A content checksum from the original file is required; reload before saving.");
         }
         let encoding_opt = body.get("encoding").and_then(Value::as_str);
         let eol_opt = body.get("eol").and_then(Value::as_str);
@@ -1096,7 +1129,8 @@ impl CommanderService {
         // New files must use the transport's exclusive-create primitive; a
         // stat followed by a normal upload can overwrite a concurrent creator.
         // Unsupported transports must fail closed, not fall back to upload.
-        // Existing-file saves require the version obtained by conditional read.
+        // Existing-file saves require the version obtained by conditional
+        // read, or the checksum of the bytes that were read.
         let preserved_mode = existing
             .as_ref()
             .map(|entry| sshboss_engine::filemask::mode_from_permissions_str(&entry.permissions))
@@ -1108,6 +1142,12 @@ impl CommanderService {
         let upload = if create_only {
             let mut source = std::io::Cursor::new(encoded_bytes.as_slice());
             session.upload_exclusive(&path, save_opts, &mut source, Some(encoded_bytes.len() as u64), None).await
+        } else if checksum_replace {
+            editor_save_by_checksum(
+                session.as_ref(), &path,
+                base_checksum.expect("validated checksum above"),
+                save_opts, &encoded_bytes,
+            ).await
         } else {
             let mut source = std::io::Cursor::new(encoded_bytes.as_slice());
             session.upload_if_match(&path, base_etag.expect("validated ETag"), save_opts, &mut source, Some(encoded_bytes.len() as u64), None).await

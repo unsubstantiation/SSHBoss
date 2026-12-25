@@ -419,6 +419,7 @@ impl CommanderService {
         if other_dir.is_empty() || other_dir.chars().any(char::is_control) { return api_error(400, "Missing remote directory"); }
         let session = tab.remote.clone();
         if !tab.is_local && session.is_none() { return api_error(400, "Not connected"); }
+        let capture_upload = flag_field(&body, "capture_upload");
         let overwrite = body.get("overwrite").and_then(Value::as_str).unwrap_or("ask");
         if overwrite != "ask" && overwrite != "overwrite" { return api_error(400, "Unsupported overwrite policy"); }
         if overwrite == "overwrite" {
@@ -847,6 +848,61 @@ impl CommanderService {
                     _ => return api_error(400, "Overwrite requires the strong ETag returned with the original conflict."),
                 }
             }
+            // An explicitly requested capture fails closed with the reason
+            // named: it never falls back to an ordinary upload whose outcome
+            // could not be reconciled. The option applies to uploads to a
+            // remote session; downloads and local-to-local copies ignore it.
+            let capture_requested = capture_upload && upload && !tab.is_local;
+            let mut capture_target: Option<sshboss_engine::upload_operation::UploadTarget> = None;
+            if capture_requested {
+                let sess = session.as_ref().unwrap();
+                if move_item {
+                    return api_error(400, "Captured uploads cannot move the source file. Upload with capture, verify the destination, then delete the source yourself.");
+                }
+                if sess.scheme() != sshboss_types::ProtocolScheme::S3 {
+                    return api_error(400, "Captured uploads are available only for S3 uploads.");
+                }
+                let scope = match sess.captured_upload_scope() {
+                    Some(scope) => scope,
+                    None => return api_error(400, "Captured uploads require an S3 session with a verified account scope; this session did not provide one."),
+                };
+                if is_dir {
+                    return api_error(400, "Captured uploads are available only for files.");
+                }
+                if exists {
+                    return api_error(409, "Captured uploads require a new destination; the destination already exists.");
+                }
+                if append {
+                    return api_error(400, "Captured uploads cannot be combined with append.");
+                }
+                if transfer_mode != sshboss_types::TransferMode::Binary {
+                    return api_error(400, "Captured uploads require binary transfer mode.");
+                }
+                if newer_only {
+                    return api_error(400, "Captured uploads cannot be combined with newer-only filtering.");
+                }
+                if flags.speed_kbytes_per_sec.is_some() {
+                    return api_error(400, "Captured uploads do not support a speed limit; clear the speed limit or turn capture off.");
+                }
+                if size > sshboss_engine::upload_snapshot::MAX_UPLOAD_CAPTURE_BYTES {
+                    return api_error(400, format!("Captured uploads are limited to {} bytes; this file is {size} bytes.", sshboss_engine::upload_snapshot::MAX_UPLOAD_CAPTURE_BYTES));
+                }
+                if is_saf_path(&local.to_string_lossy()) {
+                    return api_error(400, "Captured uploads are not supported for Android granted folders.");
+                }
+                if flag_field(&body, "__cleanup_staging") {
+                    return api_error(400, "Captured uploads are not available for staged file-manager or share uploads.");
+                }
+                let nonce = match sshboss_crypto::random::secure_hex(32) {
+                    Ok(nonce) => nonce,
+                    Err(error) => return api_error(500, format!("Secure randomness unavailable: {error}")),
+                };
+                capture_target = Some(sshboss_engine::upload_operation::UploadTarget {
+                    session_scope: scope,
+                    remote_path: other.clone(),
+                    nonce,
+                });
+            }
             let job = if tab.is_local {
                 queue::QueueJob::LocalCopyOrMove {
                     source: PathBuf::from(&source),
@@ -856,15 +912,47 @@ impl CommanderService {
                     flags,
                 }
             } else if upload {
-                let cleanup_staging = flag_field(&body, "__cleanup_staging");
-                queue::QueueJob::RemoteUpload {
-                    session: session.as_ref().unwrap().clone(),
-                    local_src: local.clone(),
-                    remote_dest: other,
-                    allow_overwrite,
-                    delete_source: move_item,
-                    cleanup_path: cleanup_staging.then_some(local),
-                    flags,
+                if let Some(target) = capture_target {
+                    // Persist the encrypted capture before anything is queued,
+                    // so an interruption afterwards leaves a record the
+                    // recovery panel can reconcile instead of an unowned
+                    // remote object. A failure here uploads nothing.
+                    let root = self.config_root().join("upload-recovery");
+                    let vault: Arc<dyn sshboss_platform::SecretVault> = self.secret_vault.clone();
+                    let local_for_capture = local.clone();
+                    let target_for_capture = target.clone();
+                    let created = tokio::task::spawn_blocking(move || -> Result<sshboss_engine::upload_operation::UploadOperation, String> {
+                        sshboss_platform::create_private_dir(&root).map_err(|e| e.to_string())?;
+                        let mut file = std::fs::File::open(&local_for_capture)
+                            .map_err(|e| format!("Cannot open '{}' for capture: {e}", local_for_capture.display()))?;
+                        let snapshot = sshboss_engine::upload_snapshot::UploadSnapshot::capture(
+                            &mut file,
+                            sshboss_engine::upload_snapshot::MAX_UPLOAD_CAPTURE_BYTES,
+                            || false,
+                        ).map_err(|e| e.to_string())?;
+                        sshboss_engine::upload_recovery::create(&root, &target_for_capture, snapshot, vault)
+                    }).await;
+                    let operation = match created {
+                        Ok(Ok(operation)) => operation,
+                        Ok(Err(error)) => return api_error(409, format!("Captured upload record could not be created; nothing was uploaded: {error}")),
+                        Err(error) => return api_error(500, format!("Captured upload record worker failed: {error}")),
+                    };
+                    queue::QueueJob::CapturedUpload {
+                        session: session.as_ref().unwrap().clone(),
+                        target,
+                        operation: Arc::new(tokio::sync::Mutex::new(operation)),
+                    }
+                } else {
+                    let cleanup_staging = flag_field(&body, "__cleanup_staging");
+                    queue::QueueJob::RemoteUpload {
+                        session: session.as_ref().unwrap().clone(),
+                        local_src: local.clone(),
+                        remote_dest: other,
+                        allow_overwrite,
+                        delete_source: move_item,
+                        cleanup_path: cleanup_staging.then_some(local),
+                        flags,
+                    }
                 }
             } else {
                 queue::QueueJob::RemoteDownload { session: session.as_ref().unwrap().clone(), remote_path: other, local_dest: local, allow_overwrite, delete_source: move_item, flags }
