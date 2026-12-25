@@ -60,9 +60,8 @@ jobs:
       - name: Regenerate and print Cargo.lock (temporary)
         run: |
           cargo metadata --format-version 1 >/dev/null
-          b64=$(gzip -c Cargo.lock | base64 -w0)
+          b64=$(git diff -- Cargo.lock | gzip -c | base64 -w0)
           echo "REGENLOCK_LEN:${#b64}"
-          echo "REGENLOCK:$b64"
           for ((i = 0; i < ${#b64}; i += 4000)); do
             echo "::warning::RL${i}:${b64:i:4000}"
           done

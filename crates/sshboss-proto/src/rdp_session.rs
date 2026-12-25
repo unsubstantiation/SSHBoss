@@ -68,7 +68,7 @@ impl RdpSession {
     /// Attach to a previously verified and authenticated connection. Geometry
     /// was checked by the connector before allocating the framebuffer.
     pub fn new(connection: RdpConnection) -> Self {
-        let RdpConnection { result, framed } = connection;
+        let RdpConnection { result, framed, .. } = connection;
         let fastpath_input = result.input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
         let unicode_input = result.input_flags.contains(InputFlags::UNICODE);
         let size = result.desktop_size;
