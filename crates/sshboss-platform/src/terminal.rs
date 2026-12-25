@@ -5,7 +5,7 @@
 #[cfg(not(windows))]
 use crate::is_executable_file;
 #[cfg(target_os = "linux")]
-use crate::{detach_spawn, DetachStdio};
+use crate::detach_spawn;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;

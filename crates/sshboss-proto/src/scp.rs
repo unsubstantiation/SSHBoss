@@ -231,7 +231,7 @@ pub fn scp_touch_stamp(seconds_since_epoch: i64) -> String {
     format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}.{second:02}")
 }
 
-pub /// The error for a failed remote `ls`: the command's own stderr when it
+/// The error for a failed remote `ls`: the command's own stderr when it
 /// spoke, otherwise the exit status that refused it.
 fn scp_command_failed(what: &str, remote_path: &str, code: u32, stderr: &str) -> ProtoError {
     ProtoError::Transport(if stderr.trim().is_empty() {
