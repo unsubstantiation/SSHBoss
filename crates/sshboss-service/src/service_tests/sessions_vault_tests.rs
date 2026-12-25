@@ -80,6 +80,45 @@ fn container_preferences_are_locked_and_survive_restart() {
     assert_eq!(service.state.lock().unwrap().preferences.custom_install_scripts.get("mosh").unwrap(), "echo unique-secret-settings");
 }
 
+/// Idle auto-lock: once the configured limit has passed, the next request
+/// locks the vault through the same guarded path as a manual lock; with
+/// the limit disabled (0) nothing locks however old the activity stamp is.
+#[test]
+fn vault_auto_lock_locks_after_the_idle_limit_and_never_when_disabled() {
+    let app = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
+    let save_minutes = |minutes: u32| {
+        let mut prefs = UserPreferences::default();
+        prefs.vault_auto_lock_minutes = minutes;
+        let reply = service.dispatch(request("POST", "/api/preferences", json!({"preferences": prefs})));
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+    };
+    let backdate = |ms_ago: u64| {
+        service.state.lock().unwrap().last_activity_ms =
+            sshboss_types::date::unix_now_ms().saturating_sub(ms_ago);
+    };
+    let vault = |service: &CommanderService| {
+        service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"].clone()
+    };
+
+    save_minutes(1);
+    backdate(120_000);
+    // The status read itself notices the idle limit first and locks.
+    assert_eq!(vault(&service), json!("locked"));
+
+    assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
+    save_minutes(0);
+    backdate(3_600_000);
+    assert_eq!(vault(&service), json!("unlocked"));
+
+    // Out-of-range values are refused before anything is stored.
+    let mut prefs = UserPreferences::default();
+    prefs.vault_auto_lock_minutes = 1441;
+    assert_eq!(service.dispatch(request("POST", "/api/preferences", json!({"preferences": prefs}))).status, 400);
+}
+
 #[test]
 fn container_bookmarks_are_encrypted_and_locked() {
     let app = tempfile::tempdir().unwrap();

@@ -1005,6 +1005,7 @@
     "Lock the local credential vault and disconnect open sessions?": "¿Bloquear el almacén local y desconectar las sesiones abiertas?",
     "Lock timeout (s):": "Tiempo de bloqueo (s):",
     "Lock token:": "Token de bloqueo:",
+    "Lock vault after idle minutes (0 = never):": "Bloquear la bóveda tras minutos de inactividad (0 = nunca):",
     "Locked item with token {token}.": "Elemento bloqueado con el token {token}.",
     "Logical host name:": "Nombre de host lógico:",
     "Logs": "Registros",

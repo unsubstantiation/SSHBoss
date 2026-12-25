@@ -377,6 +377,11 @@ pub struct UserPreferences {
     /// create-only publication of the retained copy.
     #[serde(default)]
     pub capture_upload: bool,
+    /// Lock the vault after this many idle minutes (0 = never). Locking
+    /// disconnects tabs exactly like locking by hand; while transfers or a
+    /// remote external-editor upload are pending, the lock waits for them.
+    #[serde(default)]
+    pub vault_auto_lock_minutes: u32,
     pub confirm_overwrite: bool,
     pub confirm_delete: bool,
     /// Permission mode applied to transferred files: empty follows the
@@ -412,6 +417,7 @@ impl Default for UserPreferences {
             no_permissions: false,
             priority: false,
             capture_upload: false,
+            vault_auto_lock_minutes: 0,
             confirm_overwrite: true,
             confirm_delete: true,
             permissions: String::new(),

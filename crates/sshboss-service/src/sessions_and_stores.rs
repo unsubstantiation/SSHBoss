@@ -96,6 +96,9 @@ impl CommanderService {
             }
             parsed
         };
+        if parsed.vault_auto_lock_minutes > 1440 {
+            return api_error(400, "Vault auto-lock must be between 0 and 1440 minutes.");
+        }
         for validation in [
             crate::sync_and_transfer_ops::validate_transfer_speed(parsed.speed),
             crate::sync_and_transfer_ops::parse_resume_support_setting(&parsed.resumesupport)

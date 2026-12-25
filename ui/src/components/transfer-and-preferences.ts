@@ -727,6 +727,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     $('prefTransfer')!.value = (prefs.preset_overrides || []).includes('transfer') ? (prefs.transfer || 'binary') : '';
     $('prefFilemask')!.value = prefs.filemask || '';
     $('prefSpeed')!.value = String(prefs.speed || 0);
+    if ($('prefVaultAutoLock')) $('prefVaultAutoLock')!.value = String(prefs.vault_auto_lock_minutes || 0);
     if ($('prefResumeSupport') && $('prefResumeSize')) {
       const rs = String(prefs.resumesupport || '');
       const numericRs = /^[0-9]+$/.test(rs);
@@ -758,6 +759,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       transfer: $('prefTransfer')!.value || 'binary',
       filemask: $('prefFilemask')!.value.trim(),
       speed: parseInt($('prefSpeed')!.value, 10) || 0,
+      vault_auto_lock_minutes: Math.min(1440, Math.max(0, parseInt(($('prefVaultAutoLock') && $('prefVaultAutoLock')!.value) || '0', 10) || 0)),
       resumesupport,
       resume: $('prefResume')!.checked,
       preserve_time: $('prefPreserveTime')!.checked,

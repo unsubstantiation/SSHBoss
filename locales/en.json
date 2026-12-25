@@ -1005,6 +1005,7 @@
     "Lock the local credential vault and disconnect open sessions?": "Lock the local credential vault and disconnect open sessions?",
     "Lock timeout (s):": "Lock timeout (s):",
     "Lock token:": "Lock token:",
+    "Lock vault after idle minutes (0 = never):": "Lock vault after idle minutes (0 = never):",
     "Locked item with token {token}.": "Locked item with token {token}.",
     "Logical host name:": "Logical host name:",
     "Logs": "Logs",

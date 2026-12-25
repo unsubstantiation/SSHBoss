@@ -85,6 +85,7 @@ export interface UserPreferences {
   no_permissions: boolean;
   priority: boolean;
   capture_upload: boolean;
+  vault_auto_lock_minutes: number;
   confirm_overwrite: boolean;
   confirm_delete: boolean;
   permissions: string;

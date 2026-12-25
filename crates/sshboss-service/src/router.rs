@@ -284,10 +284,66 @@ impl CommanderService {
 
     /// Checks and reports every request makes under its configuration permit.
     fn before_dispatch(&self, req: &ApiEnvelope) -> Result<(), ApiReply> {
+        self.note_activity();
         if let Some(error) = self.config_dispatch_error(req) { return Err(error); }
         self.note_lost_connections();
         self.report_refusals();
         Ok(())
+    }
+
+    /// Stamp API activity for vault idle auto-lock, lock the vault when the
+    /// configured idle limit has already passed (checked against the
+    /// *previous* stamp, so this request does not mask its own lateness),
+    /// and arm the background watcher on first use where a runtime exists.
+    /// Without a runtime the lazy per-request check still applies.
+    fn note_activity(&self) {
+        let now = sshboss_types::date::unix_now_ms();
+        let (previous_activity, arm_watcher) = {
+            let mut state = self.state.lock().expect("state mutex");
+            let previous = state.last_activity_ms;
+            let arm = !state.auto_lock_watcher_armed;
+            if arm {
+                state.auto_lock_watcher_armed = true;
+            }
+            state.last_activity_ms = now;
+            (previous, arm)
+        };
+        self.maybe_auto_lock_vault(previous_activity, now);
+        if arm_watcher && tokio::runtime::Handle::try_current().is_ok() {
+            let service = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    let last_activity = service.state.lock().expect("state mutex").last_activity_ms;
+                    service.maybe_auto_lock_vault(last_activity, sshboss_types::date::unix_now_ms());
+                }
+            });
+        }
+    }
+
+    /// Lock the vault when it has sat unlocked past the configured idle
+    /// limit, reusing the manual lock's guards: tabs disconnect exactly as
+    /// with a hand lock, and busy work (queued transfers, a remote
+    /// external-editor upload) returns 409 there, which simply defers the
+    /// lock to the next check instead of stranding the work.
+    fn maybe_auto_lock_vault(&self, last_activity_ms: u64, now_ms: u64) {
+        let minutes = {
+            let state = self.state.lock().expect("state mutex");
+            let minutes = state.preferences.vault_auto_lock_minutes;
+            if minutes == 0
+                || last_activity_ms == 0
+                || now_ms.saturating_sub(last_activity_ms) < u64::from(minutes) * 60_000
+            {
+                return;
+            }
+            minutes
+        };
+        if self.secret_vault.status(&self.config_root()) != Ok("unlocked") {
+            return;
+        }
+        if self.handle_vault_lock().status == 200 {
+            self.add_log(&format!("[Vault] Locked automatically after {minutes} idle minute(s)."), "info");
+        }
     }
 
     /// Answer a route that needs neither the network nor the runtime. The caller

@@ -130,6 +130,11 @@ struct InnerState {
     pending_sites: HashMap<u64, String>,
     auto_pending: std::collections::HashSet<u64>,
     preferences: UserPreferences,
+    /// Last API activity (Unix ms), for vault idle auto-lock. Stamped on
+    /// every dispatch before the idle check re-stamps it.
+    last_activity_ms: u64,
+    /// Whether the background auto-lock watcher has been armed.
+    auto_lock_watcher_armed: bool,
     /// Embedded terminals, one per open terminal window.
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
@@ -392,6 +397,8 @@ impl CommanderService {
                 auto_pending: std::collections::HashSet::new(),
                 // The saved ones are inside the vault.
                 preferences: UserPreferences::default(),
+                last_activity_ms: sshboss_types::date::unix_now_ms(),
+                auto_lock_watcher_armed: false,
                 terminals: terminal_bridge::TerminalRegistry::default(),
                 x2go: HashMap::new(),
                 rdp: HashMap::new(),

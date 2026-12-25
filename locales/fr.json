@@ -1005,6 +1005,7 @@
     "Lock the local credential vault and disconnect open sessions?": "Verrouiller le coffre local et déconnecter les sessions ouvertes ?",
     "Lock timeout (s):": "Délai du verrou (s) :",
     "Lock token:": "Jeton de verrou :",
+    "Lock vault after idle minutes (0 = never):": "Verrouiller le coffre après des minutes d’inactivité (0 = jamais) :",
     "Locked item with token {token}.": "Élément verrouillé avec le jeton {token}.",
     "Logical host name:": "Nom d’hôte logique :",
     "Logs": "Journaux",

@@ -1005,6 +1005,7 @@
     "Lock the local credential vault and disconnect open sessions?": "Den lokalen Tresor sperren und offene Sitzungen trennen?",
     "Lock timeout (s):": "Sperrzeitlimit (s):",
     "Lock token:": "Sperr-Token:",
+    "Lock vault after idle minutes (0 = never):": "Tresor nach Leerlaufminuten sperren (0 = nie):",
     "Locked item with token {token}.": "Eintrag mit Token {token} gesperrt.",
     "Logical host name:": "Logischer Hostname:",
     "Logs": "Protokolle",
