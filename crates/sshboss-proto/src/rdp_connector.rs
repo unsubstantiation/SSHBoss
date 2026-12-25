@@ -400,12 +400,14 @@ fn create_native_clipboard_factory(
         // unreachable session bus) and degrade to the stub, logged.
         if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
             warn!("no display server detected; clipboard redirection stays inert for this session");
-        } else match LinuxClipboard::new(proxy) {
-            Ok(clipboard) => {
-                let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
+        } else {
+            match LinuxClipboard::new(proxy) {
+                Ok(clipboard) => {
+                    let factory = clipboard.backend_factory();
+                    return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
+                }
+                Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
             }
-            Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
         }
     }
     #[cfg(target_os = "macos")]
