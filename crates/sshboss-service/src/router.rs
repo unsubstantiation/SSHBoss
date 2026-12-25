@@ -338,7 +338,7 @@ impl CommanderService {
             }
             minutes
         };
-        if self.secret_vault.status(&self.config_root()) != Ok("unlocked") {
+        if !matches!(self.secret_vault.status(&self.config_root()), Ok("unlocked")) {
             return;
         }
         if self.handle_vault_lock().status == 200 {
