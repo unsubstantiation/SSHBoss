@@ -107,8 +107,7 @@ impl CommanderService {
         let body_drives = match body_bool("drive_redirection", "Invalid RDP drive redirection setting.") { Ok(v) => v, Err(reply) => return reply };
         let body_capture = match body_bool("audio_capture", "Invalid RDP audio capture setting.") { Ok(v) => v, Err(reply) => return reply };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
-        let mut raw_fields = std::collections::BTreeMap::new();
-        let ssh = {
+        let (ssh, raw_fields) = {
             let mut state = self.state.lock().expect("state mutex");
             state.rdp.retain(|_, entry| !entry.bridge.is_finished());
             if state.rdp.contains_key(&tab_id) || state.rdp_pending.contains_key(&tab_id) {
@@ -118,7 +117,7 @@ impl CommanderService {
                 return api_error(409, "Too many RDP viewers are open or starting.");
             }
             let Some(tab) = state.tabs.get(&tab_id) else { return api_error(400, "No such tab."); };
-            raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
+            let raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
             let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
                 .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
             if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
@@ -135,7 +134,7 @@ impl CommanderService {
                 Some(ssh)
             } else { None };
             state.rdp_pending.insert(tab_id, RdpPending { cancel: cancel.clone(), request_id });
-            ssh
+            (ssh, raw_fields)
         };
         let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
         // Channel options: per-open body overrides win over site raw settings.
@@ -154,6 +153,7 @@ impl CommanderService {
             channels.drives.len(),
             channels.egfx,
         );
+        let display_host = host.clone();
         let connect = async move {
             const MAX_REDIRECTS: u32 = 2;
             let mut current_host = host.clone();
@@ -227,7 +227,7 @@ impl CommanderService {
         }
         self.add_log(
             &format!(
-                "RDP channels for {host}:{port}: clipboard={}, audio={:?}, capture={}, drives={}, egfx={}",
+                "RDP channels for {display_host}:{port}: clipboard={}, audio={:?}, capture={}, drives={}, egfx={}",
                 channel_summary.0, channel_summary.1, channel_summary.2, channel_summary.3, channel_summary.4
             ),
             "info",

@@ -274,7 +274,7 @@ pub struct RdpConnection {
     /// Dynamic-channel messages produced outside the packet loop (microphone capture).
     dvc_messages: Option<mpsc::Receiver<Vec<ironrdp_svc::SvcMessage>>>,
     /// Owns the native clipboard integration; must outlive the session.
-    _clipboard_keepalive: Option<Box<dyn Any + Send>>,
+    _clipboard_keepalive: Option<ClipboardKeepalive>,
 }
 
 impl RdpConnection {
@@ -307,18 +307,77 @@ impl ClipboardMessageProxy for SessionClipboardProxy {
     }
 }
 
-/// Build the platform clipboard backend factory. On failure the attempt is
-/// logged and a stub backend keeps the channel negotiated but inert.
+/// Owns the native clipboard integration on a dedicated parked thread.
+/// The Windows clipboard object is bound to its creating (STA) thread and
+/// is not `Send`, so it must live and die on that thread for the whole
+/// session; dropping this handle stops and joins the thread.
+struct ClipboardKeepalive {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ClipboardKeepalive {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Build the platform clipboard backend factory on its own owner thread.
+/// On failure the attempt is logged and a stub backend keeps the channel
+/// negotiated but inert.
 fn native_clipboard_factory(
     proxy: SessionClipboardProxy,
-) -> (Box<dyn CliprdrBackendFactory + Send>, Option<Box<dyn Any + Send>>) {
+) -> (Box<dyn CliprdrBackendFactory + Send>, Option<ClipboardKeepalive>) {
+    let (factory_tx, factory_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("sshboss-rdp-clipboard".to_string())
+        .spawn(move || {
+            let (factory, _held_clipboard) = create_native_clipboard_factory(proxy);
+            if factory_tx.send(factory).is_err() {
+                return;
+            }
+            let _ = stop_rx.recv();
+        });
+    match spawned {
+        Ok(thread) => match factory_rx.recv() {
+            Ok(factory) => (
+                factory,
+                Some(ClipboardKeepalive { stop: Some(stop_tx), thread: Some(thread) }),
+            ),
+            Err(_) => {
+                let _ = stop_tx.send(());
+                let _ = thread.join();
+                warn!("native clipboard thread exited during setup; clipboard redirection stays inert for this session");
+                (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
+            }
+        },
+        Err(error) => {
+            warn!(%error, "could not start the clipboard thread; clipboard redirection stays inert for this session");
+            (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
+        }
+    }
+}
+
+/// Runs on the clipboard owner thread. The returned factory is `Send`;
+/// the platform clipboard object travels back as atype-erased box held by
+/// the owner thread's frame for the session's lifetime (it may be `!Send`,
+/// e.g. the Windows STA clipboard window state).
+fn create_native_clipboard_factory(
+    proxy: SessionClipboardProxy,
+) -> (Box<dyn CliprdrBackendFactory + Send>, Option<Box<dyn Any>>) {
     #[cfg(windows)]
     {
         use ironrdp_cliprdr_native::WinClipboard;
         match WinClipboard::with_file_transfer(proxy, true) {
             Ok(clipboard) => {
                 let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard)));
+                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
             }
             Err(error) => warn!(%error, "Windows clipboard unavailable; clipboard redirection stays inert for this session"),
         }
@@ -329,7 +388,7 @@ fn native_clipboard_factory(
         match LinuxClipboard::new(proxy) {
             Ok(clipboard) => {
                 let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard)));
+                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
             }
             Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
         }
@@ -340,7 +399,7 @@ fn native_clipboard_factory(
         match MacClipboard::new(proxy) {
             Ok(clipboard) => {
                 let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard)));
+                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
             }
             Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
         }
