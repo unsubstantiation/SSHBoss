@@ -719,6 +719,19 @@ async fn connect_site_spec_inner(
                         .filter(|s| !s.is_empty())
                 })
                 .map(Zeroizing::new);
+            // Expiry tracking applies only to a token stored with the site;
+            // an AWS_SESSION_TOKEN from the environment carries no known
+            // expiry, so applying the site's would be wrong.
+            let session_token_expires_at_ms = if session_token.is_some()
+                && spec.raw_fields.get("s3_session_token").is_some_and(|s| !s.is_empty())
+            {
+                spec.raw_fields
+                    .get("s3_session_token_expires_at")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .filter(|v| *v > 0)
+            } else {
+                None
+            };
             let mut extra_signed_headers = BTreeMap::new();
             if spec
                 .raw_fields
@@ -741,6 +754,7 @@ async fn connect_site_spec_inner(
                     spec.session.password.clone().unwrap_or_default(),
                 ),
                 session_token,
+                session_token_expires_at_ms,
                 default_bucket: spec
                     .session
                     .initial_dir

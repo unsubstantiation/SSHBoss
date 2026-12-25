@@ -110,8 +110,11 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 
 - A token is saved only if you choose to keep it on a site. It is then in the
   vault, and in full backups. The session interchange export refuses it.
-- SSHBoss does not track or renew expiry. When requests start to fail, reopen the
-  tab with a new token.
+- You can record when the token expires on the site settings. SSHBoss then
+  refuses S3 operations with a clear error once that moment passes, instead of
+  failing with provider 403s — but it does not renew the token for you: paste a
+  renewed token (and its expiry) to continue. A token with no recorded expiry
+  is used until the provider rejects it.
 - After you close a tab, a running transfer or pending conflict can still hold
   the token. Finish or cancel those, or revoke the token at the provider.
 
@@ -123,4 +126,6 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 - S3 tokens are not tested against a live token service.
 - Physical Android devices, Android share providers and most third-party
   servers.
-- The master key cannot be rotated.
+- Changing the vault password re-wraps the vault's key under the new password;
+  the key itself never changes, so a leaked vault key stays valid until every
+  stored secret behind it has itself been rotated.

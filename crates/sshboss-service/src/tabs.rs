@@ -245,6 +245,14 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     obj.insert(
         "has_s3_session_token".into(),
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
+        // Expiry is not a secret: the page needs it to warn before the
+        // provider starts rejecting the token.
+        "s3_session_token_expires_at".into(),
+        json!(site
+            .extra_fields
+            .get("s3_session_token_expires_at")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)),
     );
     for (k, v) in &site.extra_fields {
         if SECRET_SESSION_FIELDS.contains(&k.as_str()) { continue; }
@@ -552,6 +560,7 @@ pub fn parse_gui_session_spec(
         "alt_hostname",
         "alt_fallback",
         "s3_session_token",
+        "s3_session_token_expires_at",
         "s3_region",
         "s3_protocol",
         "s3_url_style",

@@ -301,6 +301,10 @@ pub struct S3ConnectConfig {
     pub access_key_id: String,
     pub secret_access_key: Zeroizing<String>,
     pub session_token: Option<Zeroizing<String>>,
+    /// When the session token stops working (Unix ms), if known. Signing
+    /// refuses an expired token with an explicit error instead of sending a
+    /// request the provider will reject with an opaque 403.
+    pub session_token_expires_at_ms: Option<u64>,
     /// Default bucket if `remote_path` does not begin with `/<bucket>/`.
     pub default_bucket: Option<String>,
     /// Use path-style `https://host:port/bucket/key` URLs (default `true` for
@@ -331,6 +335,7 @@ impl Default for S3ConnectConfig {
             access_key_id: String::new(),
             secret_access_key: Zeroizing::new(String::new()),
             session_token: None,
+            session_token_expires_at_ms: None,
             default_bucket: None,
             path_style: true,
             multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
@@ -607,6 +612,16 @@ impl S3Session {
         extra_headers: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<reqwest::Response, ProtoError> {
+        if self.cfg.session_token.is_some() {
+            if let Some(expires_at) = self.cfg.session_token_expires_at_ms {
+                if sshboss_types::date::unix_now_ms() >= expires_at {
+                    return Err(ProtoError::Transport(format!(
+                        "The S3 session token expired at {}. Paste a renewed token (and its expiry) into the site settings before using this site again.",
+                        sshboss_types::date::format_http_date((expires_at / 1000) as i64),
+                    )));
+                }
+            }
+        }
         let (host_header, canonical_uri, base_url) = self.endpoint_for(bucket, key);
         let qs = query_params
             .iter()

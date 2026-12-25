@@ -1109,6 +1109,34 @@ async fn handle_mock_s3(
 
 
 #[tokio::test]
+async fn s3_expired_session_token_is_refused_before_any_request_is_sent() {
+    let pki = common::generate_test_tls_pki(2);
+    let state = Arc::new(Mutex::new(MockS3State::new()));
+    let port = spawn_https_router(Router::new().fallback(handle_mock_s3).with_state(Arc::clone(&state)), &pki).await;
+    let base = |expires_at_ms: Option<u64>| S3ConnectConfig {
+        use_https: true, host: "localhost".into(), port,
+        region: Some("us-east-1".into()), access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+        secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+        session_token: Some(Zeroizing::new("sts-token".into())),
+        session_token_expires_at_ms: expires_at_ms,
+        path_style: true,
+        tls: TlsSettings { pinned_public_key: Some(pki.server_spki_pin.clone()),
+            ca_cert_pem: Some(pki.ca_cert_pem.clone()), ..Default::default() },
+        ..Default::default()
+    };
+    // An expired token is refused locally with a clear message instead of
+    // reaching the provider as an opaque 403.
+    let expired = S3Session::connect(base(Some(1_000_000)), None, 0).await.unwrap();
+    let error = expired.list_dir("/").await.unwrap_err();
+    assert!(error.to_string().contains("session token expired"), "{error}");
+    // A token expiring in the future, or with no recorded expiry, is used.
+    let fresh = S3Session::connect(base(Some(u64::MAX / 2)), None, 0).await.unwrap();
+    fresh.list_dir("/").await.unwrap();
+    let untracked = S3Session::connect(base(None), None, 0).await.unwrap();
+    untracked.list_dir("/").await.unwrap();
+}
+
+#[tokio::test]
 async fn s3_conditional_multipart_refuses_ambiguous_published_result() {
     let pki = common::generate_test_tls_pki(2);
     let state = Arc::new(Mutex::new(MockS3State::new()));

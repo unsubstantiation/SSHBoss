@@ -125,6 +125,72 @@ fn saved_s3_session_token_round_trips_and_clears_explicitly() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The token's recorded expiry is stored beside the token, shown to the
+/// page (it is not a secret), carried over when a re-save omits it, and
+/// dropped with the token; a typed expiry on a non-S3 site is refused.
+#[test]
+fn saved_s3_session_token_expiry_round_trips_and_follows_the_token() {
+    let root = std::env::temp_dir().join(format!("sshboss-s3-expiry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let save = |session: Value| {
+        svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(),
+            body: json!({"name": "s3-expiry", "session": session}) })
+    };
+    let stored = |key: &str| SessionStore::load_from_dir(&root, svc.secret_vault.as_ref())
+        .unwrap()
+        .find("s3-expiry")
+        .and_then(|site| site.extra_fields.get(key).cloned());
+    let base = || json!({"protocol": "s3", "host": "example.test",
+        "username": "access", "password": "secret", "s3_session_token": "sts-token-value"});
+
+    let mut session = base();
+    session["s3_session_token_expires_at"] = json!(1_900_000_000_000u64);
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_session_token_expires_at").as_deref(), Some("1900000000000"));
+
+    let site = SessionStore::load_from_dir(&root, svc.secret_vault.as_ref())
+        .unwrap().find("s3-expiry").cloned().expect("saved site");
+    let view = tabs::stored_site_to_gui_json(&site);
+    assert_eq!(view.get("s3_session_token_expires_at").and_then(Value::as_u64), Some(1_900_000_000_000));
+
+    // A re-save that omits the field keeps the stored expiry with the token.
+    let reply = save(base());
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_session_token_expires_at").as_deref(), Some("1900000000000"));
+
+    // Explicit null (the form's cleared input) drops it; the token stays.
+    let mut session = base();
+    session["s3_session_token_expires_at"] = Value::Null;
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_session_token_expires_at"), None);
+    assert_eq!(stored("s3_session_token").as_deref(), Some("sts-token-value"));
+
+    // Clearing the token drops the expiry with it.
+    let mut session = base();
+    session["s3_session_token"] = json!("");
+    session["s3_session_token_expires_at"] = json!(1_900_000_000_000u64);
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_session_token"), None);
+    assert_eq!(stored("s3_session_token_expires_at"), None);
+
+    // A typed expiry on a non-S3 site is refused like a typed token.
+    let reply = save(json!({"protocol": "sftp", "host": "example.test", "username": "u",
+        "s3_session_token_expires_at": 1_900_000_000_000u64}));
+    assert_eq!(reply.status, 400, "{}", reply.payload);
+
+    // A malformed expiry is refused before anything is stored.
+    let mut session = base();
+    session["s3_session_token_expires_at"] = json!("not-a-number");
+    let reply = save(session);
+    assert_eq!(reply.status, 400, "{}", reply.payload);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn invalid_s3_session_tokens_are_refused_before_anything_is_stored() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-token-bad-{}", std::process::id()));
