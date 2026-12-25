@@ -59,7 +59,7 @@ fn spawn_bind_shim(
 ) {
     tokio::spawn(async move {
         let (mut from_client, mut to_client) = tokio::io::split(client_end);
-        let (mut to_serve, mut from_serve) = tokio::io::split(serve_end);
+        let (mut from_serve, mut to_serve) = tokio::io::split(serve_end);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
         let to_client_tx = tx.clone();
         let writer = tokio::spawn(async move {
