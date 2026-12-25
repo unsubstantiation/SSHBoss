@@ -81,8 +81,17 @@ jobs:
             APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
             timeout 120 sudo apt-get "${APT_FLAGS[@]}" update
             timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y --no-install-recommends \
-              pkg-config libglib2.0-dev libxml2-utils libdbus-1-dev
+              pkg-config libglib2.0-dev libxml2-utils libdbus-1-dev libasound2-dev
           '
+
+      # TEMPORARY (remove after extracting the regenerated lock): let cargo
+      # itself refresh Cargo.lock and print it compressed for retrieval from
+      # the job log, so the hand-merged lock can be replaced by the exact
+      # resolution cargo computes for the current manifests.
+      - name: Regenerate and print Cargo.lock (temporary)
+        run: |
+          cargo metadata --format-version 1 >/dev/null
+          echo "REGENLOCK:$(gzip -c Cargo.lock | base64 -w0)"
 
       - name: Exercise desktop biometric platform tests
         run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked --quiet -p sshboss-platform --features desktop-biometrics --lib
