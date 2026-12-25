@@ -613,7 +613,7 @@ pub async fn negotiate_with_channels(
 
         // Clipboard synchronization (attempted; failures degrade to a stub).
         let (clipboard_tx, clipboard_rx) = mpsc::channel(64);
-        let mut clipboard_keepalive: Option<Box<dyn Any + Send>> = None;
+        let mut clipboard_keepalive: Option<ClipboardKeepalive> = None;
         if channels.clipboard {
             let proxy = SessionClipboardProxy { tx: clipboard_tx.clone() };
             let (factory, guard) = native_clipboard_factory(proxy);
