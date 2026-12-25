@@ -22,6 +22,22 @@ ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5
 ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-session = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-rdpeai = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-rdpdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-rdpdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+tracing = "0.1"
+
+# Native audio devices (CPAL) are desktop-only in this build; other targets
+# negotiate RDPSND with a logging no-op backend instead of failing to link.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["capture"] }
 sshboss-crypto.workspace = true
 sshboss-platform.workspace = true
 sshboss-types.workspace = true

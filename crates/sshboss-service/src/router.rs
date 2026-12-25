@@ -522,6 +522,7 @@ impl CommanderService {
             ("POST", "/api/monitor/test-custom") => self.monitor_test_custom_async(req.body).await,
             ("POST", "/api/session/terminal") => self.open_terminal_async(req.body).await,
             ("POST", "/api/rdp/open") => self.rdp_open(req.body).await,
+            ("POST", "/api/rdp/resize") => self.rdp_resize(req.body).await,
             ("POST", "/api/rdp/cancel") => self.rdp_cancel(req.body),
             ("POST", "/api/rdp/input") => self.rdp_input(req.body).await,
             ("POST", "/api/rdp/close") => self.rdp_close(req.body).await,

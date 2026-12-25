@@ -31,6 +31,12 @@ pub struct DesktopOptions {
     /// Drive / audio / clipboard redirection (`RdpDriveRedirection`, `RdpAudioMode`).
     pub drive_redirection: bool,
     pub audio_mode: Option<u8>,
+    /// Clipboard redirection (`RdpClipboard`): `None` keeps the viewer default (enabled).
+    pub clipboard: Option<bool>,
+    /// Explicit drive mappings (`RdpDrives`): `label=path` pairs separated by `;`.
+    pub drive_mappings: Vec<(String, std::path::PathBuf)>,
+    /// Microphone capture (`RdpAudioCapture`).
+    pub audio_capture: bool,
     /// Compression / offscreen cache (`RdpCompression=1`).
     pub compression: bool,
     /// X2Go session type (`XFCE`, `KDE`, `MATE`, `LXDE`, `GNOME`, `UNITY`, `custom`).
@@ -63,6 +69,20 @@ impl DesktopOptions {
                 "rdp_fullscreen" | "fullscreen" => opts.fullscreen = parse_bool(trimmed),
                 "rdp_drive_redirection" => opts.drive_redirection = parse_bool(trimmed),
                 "rdp_audio_mode" => opts.audio_mode = trimmed.parse().ok(),
+                "rdp_clipboard" => opts.clipboard = Some(parse_bool(trimmed)),
+                "rdp_audio_capture" => opts.audio_capture = parse_bool(trimmed),
+                "rdp_drives" => {
+                    opts.drive_mappings = trimmed
+                        .split(';')
+                        .filter_map(|pair| {
+                            let (label, path) = pair.split_once('=')?;
+                            let label = label.trim();
+                            let path = path.trim();
+                            (!label.is_empty() && !path.is_empty())
+                                .then(|| (label.to_string(), std::path::PathBuf::from(path)))
+                        })
+                        .collect();
+                }
                 "rdp_compression" => opts.compression = parse_bool(trimmed),
                 "x2go_session_type" => opts.x2go_session_type = (!trimmed.is_empty()).then(|| trimmed.to_string()),
                 "x2go_command" => opts.x2go_command = (!trimmed.is_empty()).then(|| trimmed.to_string()),

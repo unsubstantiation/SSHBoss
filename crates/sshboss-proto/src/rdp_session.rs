@@ -5,15 +5,18 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_svc::SvcMessage;
 use ironrdp_tokio::{FramedWrite, MovableTokioFramed};
 use tokio_rustls::client::TlsStream;
+use tracing::warn;
 
-use crate::rdp_connector::RdpConnection;
+use crate::rdp_connector::{RdpConnection, MAX_RDP_PIXELS};
 use crate::rdp_transport::RdpStream;
 use crate::ProtoError;
 
@@ -114,6 +117,7 @@ impl RdpSession {
         let outputs = self.stage.process(&mut self.image, packet.action, &packet.bytes, packet.received_at)
             .map_err(|_| error("Invalid or unsupported RDP graphics packet."))?;
         if self.stage.take_bitmap_recovery_request() {
+            warn!("RDP server requested a bitmap-cache recovery; this viewer cannot run the required cache reset and is closing the session");
             return Err(error("RDP graphics recovery is not supported."));
         }
         self.handle_outputs(outputs).await
@@ -152,6 +156,113 @@ impl RdpSession {
             outputs
         };
         self.handle_outputs(outputs).await
+    }
+
+    /// Request a new desktop size over the Display Control dynamic channel.
+    /// Returns `Ok(true)` when the request frame was written, `Ok(false)`
+    /// when the channel is unavailable or not ready yet (logged). Sizes
+    /// outside the protocol range are adjusted to the nearest valid size
+    /// and logged rather than refused outright, within the session's
+    /// existing pixel bound.
+    pub async fn resize(&mut self, width: u32, height: u32) -> Result<bool, ProtoError> {
+        self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if width == 0 || height == 0 {
+            warn!("RDP resize requested with a zero dimension ({width}x{height}); ignoring");
+            return Ok(false);
+        }
+        let mut width = width.clamp(200, 8192);
+        let height = height.clamp(200, 8192);
+        if width % 2 == 1 {
+            warn!("RDP resize width {width} is odd; adjusting down to {} per protocol", width - 1);
+            width -= 1;
+        }
+        if width.saturating_mul(height) > MAX_RDP_PIXELS {
+            warn!("RDP resize {width}x{height} exceeds the {MAX_RDP_PIXELS}-pixel session bound; ignoring");
+            return Ok(false);
+        }
+        let Some(encoded) = self.stage.encode_resize(width, height, None, None) else {
+            warn!("RDP resize to {width}x{height} could not be encoded: Display Control channel unavailable or awaiting server capabilities");
+            return Ok(false);
+        };
+        let bytes = encoded.map_err(|e| {
+            warn!("RDP resize to {width}x{height} failed to encode: {e}");
+            error("Could not encode RDP resize.")
+        })?;
+        self.healthy = false;
+        match self.handle_outputs(vec![ActiveStageOutput::ResponseFrame(bytes)]).await? {
+            RdpUpdate::Closed => Ok(false),
+            _ => Ok(true),
+        }
+    }
+
+    /// Apply one local-clipboard event produced by the native clipboard
+    /// backend. Failures are logged and dropped; the session continues.
+    pub async fn apply_clipboard(&mut self, event: ClipboardMessage) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        let svc_messages = {
+            let Some(client) = self.stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() else {
+                warn!("local clipboard event arrived but the CLIPRDR channel is not available; dropping it");
+                return Ok(RdpUpdate::NoFrame);
+            };
+            let needs_ready = matches!(
+                event,
+                ClipboardMessage::SendInitiateFileCopy(_)
+                    | ClipboardMessage::SendFormatData(_)
+                    | ClipboardMessage::SendInitiatePaste(_)
+                    | ClipboardMessage::SendFileContentsResponse(_)
+            );
+            if needs_ready && !client.is_ready() {
+                warn!("local clipboard event dropped: CLIPRDR channel is not ready yet");
+                return Ok(RdpUpdate::NoFrame);
+            }
+            match event {
+                ClipboardMessage::SendInitiateCopy(formats) => client.initiate_copy(&formats),
+                ClipboardMessage::SendInitiateFileCopy(files) => client.initiate_file_copy(files),
+                ClipboardMessage::SendFormatData(response) => client.submit_format_data(response),
+                ClipboardMessage::SendInitiatePaste(format) => client.initiate_paste(format),
+                ClipboardMessage::SendFileContentsRequest(request) => client.request_file_contents(request),
+                ClipboardMessage::SendFileContentsResponse(response) => client.submit_file_contents(response),
+                ClipboardMessage::Error(err) => {
+                    warn!("clipboard backend reported an error: {err}");
+                    return Ok(RdpUpdate::NoFrame);
+                }
+            }
+        };
+        let svc_messages = match svc_messages {
+            Ok(messages) => messages,
+            Err(err) => {
+                warn!("local clipboard event could not be encoded for the server: {err}");
+                return Ok(RdpUpdate::NoFrame);
+            }
+        };
+        let bytes = match self.stage.process_svc_processor_messages(svc_messages) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                warn!("local clipboard event could not be framed for the CLIPRDR channel: {err}");
+                return Ok(RdpUpdate::NoFrame);
+            }
+        };
+        self.healthy = false;
+        self.handle_outputs(vec![ActiveStageOutput::ResponseFrame(bytes)]).await
+    }
+
+    /// Flush dynamic-channel messages produced outside the packet loop
+    /// (microphone capture packets). Failures are logged and dropped.
+    pub async fn apply_dvc_messages(&mut self, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if messages.is_empty() { return Ok(RdpUpdate::NoFrame); }
+        let bytes = match self.stage.encode_dvc_messages(messages) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                warn!("outbound dynamic-channel messages could not be encoded: {err}");
+                return Ok(RdpUpdate::NoFrame);
+            }
+        };
+        self.healthy = false;
+        self.handle_outputs(vec![ActiveStageOutput::ResponseFrame(bytes)]).await
     }
 
     /// Translate and send one browser event. The caller owns the translator
@@ -210,11 +321,26 @@ impl RdpSession {
                 }
                 ActiveStageOutput::GraphicsUpdate(_) => changed = true,
                 ActiveStageOutput::Terminate(_) => return Ok(RdpUpdate::Closed),
-                // Do not follow a server-selected target or silently show a
-                // stale desktop after activation or geometry changes.
-                ActiveStageOutput::DeactivateAll | ActiveStageOutput::ServerRedirection(_) |
-                ActiveStageOutput::MultitransportRequest(_) | ActiveStageOutput::WindowingOrders(_) |
-                ActiveStageOutput::WindowSurfaceUpdates(_) => return Err(error("Unsupported RDP session transition.")),
+                ActiveStageOutput::MultitransportRequest(_) => {
+                    // UDP sideband transports are not attached; the session
+                    // simply continues over the existing TCP connection.
+                    warn!("RDP server requested a multitransport UDP sideband; continuing on the TCP transport");
+                }
+                ActiveStageOutput::WindowingOrders(_) | ActiveStageOutput::WindowSurfaceUpdates(_) => {
+                    warn!("RDP server sent RemoteApp window updates; the desktop viewer does not render separate windows and is ignoring them");
+                }
+                ActiveStageOutput::DeactivateAll => {
+                    warn!("RDP server sent Deactivate All; a Deactivation-Reactivation sequence is required to continue and this viewer cannot run it, so the session is closing");
+                    return Ok(RdpUpdate::Closed);
+                }
+                ActiveStageOutput::ServerRedirection(pdu) => {
+                    warn!(
+                        session_id = pdu.session_id,
+                        target = pdu.target_fqdn.as_deref().or(pdu.target_net_address.as_deref()).unwrap_or("(same server)"),
+                        "RDP server redirected the established session; closing so the viewer can reconnect to the target"
+                    );
+                    return Ok(RdpUpdate::Closed);
+                }
                 _ => {}
             }
         }

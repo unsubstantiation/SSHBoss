@@ -101,8 +101,11 @@ export class RdpServiceViewer implements RdpViewerTransport {
     if (this.closed || !this.generation) throw new Error('The RDP viewer is closed.');
     reply(await this.api.post('/api/rdp/input', { tab: this.tab, generation: this.generation, event }));
   }
-  public async resize(_width: number, _height: number): Promise<void> {
-    throw new Error('RDP desktop resizing is not supported yet.');
+  public async resize(width: number, height: number): Promise<void> {
+    if (this.closed || !this.generation) throw new Error('The RDP viewer is closed.');
+    // The server attempts the resize over the Display Control channel and
+    // logs the outcome; applied:false (channel not ready) is not an error.
+    reply(await this.api.post('/api/rdp/resize', { tab: this.tab, generation: this.generation, width, height }));
   }
   public close(): void {
     if (this.closed) return;

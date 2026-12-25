@@ -20,9 +20,15 @@ Both viewers run inside SSHBoss and are **experimental**.
 
 Close the viewer or its tab to disconnect.
 
-**Limits:** no clipboard, audio, drive sharing, dynamic resize or server
-redirection. The desktop is limited to 2,097,152 pixels. Direct RDP through a
-proxy is refused; a proxy used to reach the SSH jump works.
+**Channels:** clipboard synchronization, audio playback/capture, drive
+redirection, the EGFX graphics pipeline and dynamic resizing are attempted
+when the site settings ask for them; a server refusal is logged and the
+session continues without that channel. Server redirections are followed
+(at most two hops) through the same verified route and security mode.
+**Limits:** the desktop is limited to 2,097,152 pixels, multitransport (UDP)
+sidebands and RemoteApp windows are not rendered, and standard RDP security
+is not offered. Direct RDP through a proxy is refused; a proxy used to reach
+the SSH jump works.
 
 **Android:** drag to use the left mouse button. **Touch scroll mode** and **Touch
 right-click mode** change what a touch does. **Keyboard** appears if the server

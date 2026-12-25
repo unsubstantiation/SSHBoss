@@ -550,6 +550,18 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
                 store_checked::<u8>(spec, "rdp_audio_mode", val, "RdpAudioMode", "0..3", |&n| n <= 3)?;
             }
+            "rdpclipboard" | "rdp_clipboard" => {
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_zero_one(spec, "rdp_clipboard", val, "RdpClipboard", true)?;
+            }
+            "rdpaudiocapture" | "rdp_audio_capture" => {
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_zero_one(spec, "rdp_audio_capture", val, "RdpAudioCapture", false)?;
+            }
+            "drives" | "rdpdrives" | "rdp_drives" => {
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                store_field(spec, "rdp_drives", val.to_string());
+            }
             "rdpcompression" | "rdp_compression" => {
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
                 store_zero_one(spec, "rdp_compression", val, "RdpCompression", false)?;

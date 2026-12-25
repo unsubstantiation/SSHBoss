@@ -2,7 +2,11 @@
 //! A requested SSH route must never fall back to a direct connection.
 use super::*;
 use std::time::Duration;
-use sshboss_proto::rdp_connector::{desktop_config, negotiate, MAX_RDP_PIXELS};
+use sshboss_proto::rdp_connector::{
+    desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping,
+    MAX_RDP_PIXELS,
+};
+use sshboss_proto::remote_desktop::DesktopOptions;
 use sshboss_proto::rdp_session::RdpSession;
 use sshboss_proto::rdp_transport::{self, RdpRoute};
 
@@ -85,7 +89,25 @@ impl CommanderService {
             Some(Value::String(value)) if valid_request_id(value) => Some(value.clone()),
             _ => return api_error(400, "Invalid RDP request identifier."),
         };
+        // Optional per-open channel overrides; site raw settings are the
+        // default when a field is absent.
+        let body_audio_mode = match body.get("audio_mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) if n.as_u64().is_some_and(|v| v <= 3) => Some(n.as_u64().unwrap() as u8),
+            _ => return api_error(400, "Invalid RDP audio mode."),
+        };
+        let body_bool = |field: &str, error: &'static str| -> Result<Option<bool>, ApiReply> {
+            match body.get(field) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Bool(value)) => Ok(Some(*value)),
+                _ => Err(api_error(400, error)),
+            }
+        };
+        let body_clipboard = match body_bool("clipboard", "Invalid RDP clipboard setting.") { Ok(v) => v, Err(reply) => return reply };
+        let body_drives = match body_bool("drive_redirection", "Invalid RDP drive redirection setting.") { Ok(v) => v, Err(reply) => return reply };
+        let body_capture = match body_bool("audio_capture", "Invalid RDP audio capture setting.") { Ok(v) => v, Err(reply) => return reply };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        let mut raw_fields = std::collections::BTreeMap::new();
         let ssh = {
             let mut state = self.state.lock().expect("state mutex");
             state.rdp.retain(|_, entry| !entry.bridge.is_finished());
@@ -96,6 +118,7 @@ impl CommanderService {
                 return api_error(409, "Too many RDP viewers are open or starting.");
             }
             let Some(tab) = state.tabs.get(&tab_id) else { return api_error(400, "No such tab."); };
+            raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
             let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
                 .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
             if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
@@ -115,28 +138,110 @@ impl CommanderService {
             ssh
         };
         let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
-        let connect = async {
-            let route = match ssh { Some(ssh) => RdpRoute::Ssh(ssh), None => RdpRoute::Direct };
-            let stream = rdp_transport::connect(&host, port, route, CONNECT_TIMEOUT).await?;
-            let mut config = desktop_config(username, std::mem::take(&mut *password), domain, width, height);
-            if tls_only {
-                config.enable_tls = true;
-                config.enable_credssp = false;
-                config.autologon = true;
-            }
-            negotiate(stream, config, ca.as_deref(), NEGOTIATE_TIMEOUT).await
+        // Channel options: per-open body overrides win over site raw settings.
+        let site_opts = DesktopOptions::from_raw_fields(&raw_fields);
+        let channels = RdpChannelOptions {
+            clipboard: body_clipboard.or(site_opts.clipboard).unwrap_or(true),
+            audio_playback: RdpAudioPlayback::from_setting(body_audio_mode.or(site_opts.audio_mode)),
+            audio_capture: body_capture.unwrap_or(site_opts.audio_capture),
+            drives: rdp_drive_mappings(&site_opts, body_drives.unwrap_or(site_opts.drive_redirection)),
+            egfx: true,
         };
-        let connection = tokio::select! {
+        let channel_summary = (
+            channels.clipboard,
+            channels.audio_playback,
+            channels.audio_capture,
+            channels.drives.len(),
+            channels.egfx,
+        );
+        let connect = async move {
+            const MAX_REDIRECTS: u32 = 2;
+            let mut current_host = host.clone();
+            let mut current_username = username.clone();
+            let mut current_domain = domain.clone();
+            let mut redirect = None;
+            let mut redirects_followed = 0u32;
+            loop {
+                let route = match &ssh {
+                    Some(ssh) => RdpRoute::Ssh(ssh.clone()),
+                    None => RdpRoute::Direct,
+                };
+                let stream = rdp_transport::connect(&current_host, port, route, CONNECT_TIMEOUT)
+                    .await
+                    .map_err(NegotiateFailure::Failed)?;
+                let mut config = desktop_config(
+                    current_username.clone(),
+                    (*password).clone(),
+                    current_domain.clone(),
+                    width,
+                    height,
+                );
+                if tls_only {
+                    config.enable_tls = true;
+                    config.enable_credssp = false;
+                    config.autologon = true;
+                }
+                channels.apply(&mut config);
+                match negotiate_with_channels(stream, config, &channels, redirect.as_ref(), ca.as_deref(), NEGOTIATE_TIMEOUT).await {
+                    Ok(connection) => return Ok((connection, redirects_followed, current_host)),
+                    Err(NegotiateFailure::Redirected(next)) => {
+                        if redirects_followed >= MAX_REDIRECTS {
+                            return Err(NegotiateFailure::Failed(sshboss_proto::ProtoError::Transport(
+                                "RDP server redirected the connection too many times.".into(),
+                            )));
+                        }
+                        redirects_followed += 1;
+                        if let Some(user) = &next.username {
+                            if !user.is_empty() {
+                                current_username = user.clone();
+                            }
+                        }
+                        if let Some(dom) = &next.domain {
+                            current_domain = Some(dom.clone());
+                        }
+                        if let Some(target) = &next.target_host {
+                            if !target.is_empty() {
+                                current_host = target.clone();
+                            }
+                        }
+                        redirect = Some(*next);
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            }
+        };
+        let (mut connection, redirects_followed, final_host) = tokio::select! {
             biased;
             _ = cancelled.changed() => return api_error(409, "The RDP connection was cancelled."),
-            result = connect => match result { Ok(value) => value, Err(error) => return api_error(400, error.to_string()) },
+            result = connect => match result {
+                Ok(value) => value,
+                Err(NegotiateFailure::Failed(error)) => return api_error(400, error.to_string()),
+                Err(NegotiateFailure::Redirected(redirect)) => return api_error(400, format!("RDP server redirected the session to {} (session {}).", redirect.target_host.as_deref().unwrap_or("the same server"), redirect.session_id)),
+            },
         };
+        if redirects_followed > 0 {
+            self.add_log(
+                &format!("RDP followed {redirects_followed} server redirection(s); connected to {final_host}:{port}"),
+                "info",
+            );
+        }
+        self.add_log(
+            &format!(
+                "RDP channels for {host}:{port}: clipboard={}, audio={:?}, capture={}, drives={}, egfx={}",
+                channel_summary.0, channel_summary.1, channel_summary.2, channel_summary.3, channel_summary.4
+            ),
+            "info",
+        );
         let unicode_input = connection.supports_unicode_input();
         let actual = connection.result.desktop_size;
         if u32::from(actual.width) * u32::from(actual.height) > MAX_RDP_PIXELS {
             return api_error(400, "The server selected an excessive RDP desktop size.");
         }
-        let bridge = rdp_bridge::RdpBridge::start(RdpSession::new(connection));
+        let outbound = rdp_bridge::RdpOutbound {
+            clipboard: connection.take_clipboard_messages(),
+            dvc: connection.take_dvc_messages(),
+        };
+        let bridge = rdp_bridge::RdpBridge::start(RdpSession::new(connection), outbound);
         let registration = {
             let mut state = self.state.lock().expect("state mutex");
             let still_pending = state.rdp_pending.get(&tab_id).is_some_and(|current| current.cancel.same_channel(&cancel));
@@ -159,7 +264,10 @@ impl CommanderService {
             }
         };
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
-            "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES }) }
+            "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES,
+            "redirects_followed": redirects_followed,
+            "channels": { "clipboard": channel_summary.0, "audio_playback": format!("{:?}", channel_summary.1).to_lowercase(),
+                "audio_capture": channel_summary.2, "drives": channel_summary.3, "egfx": channel_summary.4 } }) }
     }
 
     /// Retrieve an ordered slice of one complete framebuffer. Each call is
@@ -231,6 +339,57 @@ impl CommanderService {
         if let Some(bridge) = bridge { bridge.close().await; }
         api_success()
     }
+
+    /// Ask the server for a new desktop size over the Display Control
+    /// channel. `applied:false` means the channel was not ready yet; the
+    /// attempt and outcome are logged by the session layer.
+    pub(crate) async fn rdp_resize(&self, body: Value) -> ApiReply {
+        let Some(tab) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "Invalid tab."); };
+        let dimension = |field: &str| body.get(field).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=8192).contains(n));
+        let (Some(width), Some(height)) = (dimension("width"), dimension("height")) else {
+            return api_error(400, "Invalid RDP resize dimensions.");
+        };
+        let handle = {
+            let state = self.state.lock().expect("state mutex");
+            state.rdp.get(&tab).filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()))
+                .map(|entry| entry.bridge.input())
+        };
+        let Some(handle) = handle else { return api_error(400, "RDP viewer is not open."); };
+        match handle.resize(width, height).await {
+            Ok(applied) => ApiReply { status: 200, payload: json!({ "success": true, "applied": applied }) },
+            Err(error) => api_error(400, error),
+        }
+    }
+}
+
+/// Resolve the drives to announce: explicit `rdp_drives` mappings when
+/// present, otherwise (when redirection is enabled) the user's home
+/// directory as a single drive named `home`.
+fn rdp_drive_mappings(opts: &DesktopOptions, enabled: bool) -> Vec<RdpDriveMapping> {
+    let mut mappings: Vec<RdpDriveMapping> = opts
+        .drive_mappings
+        .iter()
+        .enumerate()
+        .map(|(index, (label, root))| RdpDriveMapping {
+            device_id: (index as u32).saturating_add(1),
+            name: label.clone(),
+            root: root.clone(),
+            read_only: false,
+        })
+        .collect();
+    if mappings.is_empty() && enabled {
+        if let Some(home) = rdp_home_dir() {
+            mappings.push(RdpDriveMapping { device_id: 1, name: "home".to_string(), root: home, read_only: false });
+        }
+    }
+    mappings
+}
+
+fn rdp_home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 #[cfg(test)]
