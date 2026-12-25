@@ -18,7 +18,8 @@ defaults:
 jobs:
   # Each system builds the service's tests once, writes a backup with them, and
   # passes the built tests on, so reading the other system's backup needs no
-  # compiler. The rest of the suite runs in the Debian and Windows workflows.
+  # compiler. The Debian and Windows workspace jobs own the shared Cargo cache;
+  # this smaller build restores it read-only instead of duplicating that cache.
   export:
     strategy:
       fail-fast: false
@@ -37,7 +38,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: service-tests
+          shared-key: workspace-tests
+          save-if: false
       - name: Build the portability tests
         run: |
           set -euo pipefail

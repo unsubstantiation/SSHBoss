@@ -250,6 +250,39 @@ fn windows_publication_requires_the_build_and_test_jobs() {
 }
 
 #[test]
+fn windows_cache_reuse_avoids_duplicate_writers() {
+    let root = repo_root();
+    let windows = sshboss_xtask::read_text_lf(root.join(".github/workflows/windows-build.yml")).unwrap();
+    let windows_jobs = job_blocks(&windows);
+    let build = &windows_jobs["build"];
+    let tests = &windows_jobs["tests"];
+    assert!(build.contains("key: windows-portable-v2"));
+    assert!(build.contains("cache-on-failure: true"));
+    assert!(tests.contains("cache-on-failure: true"));
+    assert!(tests.contains("cargo test --quiet --no-fail-fast --workspace"));
+
+    let backup = sshboss_xtask::read_text_lf(root.join(".github/workflows/backup-portability.yml")).unwrap();
+    let backup_jobs = job_blocks(&backup);
+    let export = &backup_jobs["export"];
+    assert!(export.contains("shared-key: workspace-tests"));
+    assert!(export.contains("save-if: false"));
+    assert!(!export.contains("shared-key: service-tests"));
+
+    let pull_requests = sshboss_xtask::read_text_lf(root.join(".github/workflows/pull-request-checks.yml")).unwrap();
+    let jobs = job_blocks(&pull_requests);
+    for name in ["workspace", "windows-engine", "windows-gui"] {
+        let block = &jobs[name];
+        assert!(block.contains("shared-key: workspace-tests"), "{name} must use the shared cache");
+        assert!(block.contains("save-if: false"), "{name} must not write a PR cache");
+    }
+    assert!(!jobs["windows-gui"].contains("key: pr-windows-gui"));
+    let android = &jobs["android-target"];
+    assert!(android.contains("key: pr-android-target"));
+    assert!(android.contains("save-if: false"));
+    assert!(!android.contains("cache-on-failure: true"));
+}
+
+#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [
