@@ -1872,7 +1872,7 @@ async fn captured_upload_via_transfer_queue_creates_record_and_refuses_existing_
     // create-only over it or silently downgrading to an ordinary upload.
     let refused = svc.dispatch_async(upload()).await;
     assert_eq!(refused.status, 409, "{}", refused.payload);
-    let listing = svc.dispatch_async(list(&svc)).await;
+    let listing = svc.dispatch_async(list()).await;
     assert_eq!(listing.payload["records"].as_array().unwrap().len(), 1);
     // Retiring the confirmed capture frees the record and its index entry.
     let retire = svc.dispatch_async(ApiEnvelope {
@@ -1880,6 +1880,6 @@ async fn captured_upload_via_transfer_queue_creates_record_and_refuses_existing_
         body: json!({"tab": tab, "identity": identity, "confirm": true}),
     }).await;
     assert_eq!(retire.status, 200, "{}", retire.payload);
-    let listing = svc.dispatch_async(list(&svc)).await;
+    let listing = svc.dispatch_async(list()).await;
     assert_eq!(listing.payload["records"], json!([]));
 }
