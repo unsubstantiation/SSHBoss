@@ -345,15 +345,25 @@ fn native_clipboard_factory(
             let _ = stop_rx.recv();
         });
     match spawned {
-        Ok(thread) => match factory_rx.recv() {
+        Ok(thread) => match factory_rx.recv_timeout(std::time::Duration::from_secs(5)) {
             Ok(factory) => (
                 factory,
                 Some(ClipboardKeepalive { stop: Some(stop_tx), thread: Some(thread) }),
             ),
-            Err(_) => {
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = stop_tx.send(());
                 let _ = thread.join();
                 warn!("native clipboard thread exited during setup; clipboard redirection stays inert for this session");
+                (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // The platform clipboard is taking too long to come up (for
+                // example a display server that never answers). Detach the
+                // owner thread — its send will fail once the receiver drops
+                // and it exits, dropping the clipboard on its own thread —
+                // and keep the channel inert rather than blocking the
+                // calling async task indefinitely.
+                warn!("native clipboard setup timed out; clipboard redirection stays inert for this session");
                 (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
             }
         },
@@ -385,7 +395,12 @@ fn create_native_clipboard_factory(
     #[cfg(target_os = "linux")]
     {
         use ironrdp_cliprdr_native::LinuxClipboard;
-        match LinuxClipboard::new(proxy) {
+        // With no display server there is no OS clipboard to talk to; skip
+        // the connection attempt (which can stall for seconds against an
+        // unreachable session bus) and degrade to the stub, logged.
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            warn!("no display server detected; clipboard redirection stays inert for this session");
+        } else match LinuxClipboard::new(proxy) {
             Ok(clipboard) => {
                 let factory = clipboard.backend_factory();
                 return (factory, Some(Box::new(clipboard) as Box<dyn Any>));

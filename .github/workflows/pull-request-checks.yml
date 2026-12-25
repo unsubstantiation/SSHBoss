@@ -39,7 +39,10 @@ jobs:
   workspace:
     name: Compile and test the workspace
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # 90 is a cap, not a target: warm runs take minutes, but the first build
+    # of a new dependency closure must link every test binary cold (pull
+    # requests restore master's cache, they never write it).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -105,6 +108,14 @@ jobs:
       # cases recurse deeper than a test thread's default stack, and this
       # step's first run of them (47626116475) overflowed and aborted the
       # whole test binary before any later case ran.
+      # Build and execution are separate steps so a timeout shows which
+      # phase ate the budget: after a dependency-closure change, linking
+      # every test binary cold dwarfs the test run itself.
+      - name: Build the offline workspace tests
+        run: |
+          set -euo pipefail
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --workspace --no-run
+
       - name: Exercise the offline workspace unit tests
         env:
           SSHBOSS_LIVE_SFTP: "1"
