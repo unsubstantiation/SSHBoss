@@ -109,7 +109,6 @@ impl RdpChannelOptions {
 
     /// Reflect these options in the connector [`Config`] before negotiation.
     pub fn apply(&self, config: &mut Config) {
-        config.enable_audio_playback = self.audio_playback == RdpAudioPlayback::Client;
         config.audio_playback_mode = Some(self.audio_playback.connector_mode());
         config.enable_audio_capture = self.audio_capture && cfg!(not(target_os = "android"));
         config.support_dyn_vc_gfx_protocol = self.egfx;

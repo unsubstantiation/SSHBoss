@@ -53,20 +53,6 @@ jobs:
           shared-key: workspace-tests
           save-if: false
 
-      # TEMPORARY (remove after extracting the regenerated lock): let cargo
-      # itself refresh Cargo.lock and print it compressed for retrieval from
-      # the job log, so the hand-merged lock can be replaced by the exact
-      # resolution cargo computes for the current manifests.
-      - name: Regenerate and print Cargo.lock (temporary)
-        run: |
-          cargo metadata --format-version 1 >/dev/null
-          b64=$(git diff -- Cargo.lock | gzip -c | base64 -w0)
-          echo "REGENLOCK_LEN:${#b64}"
-          for ((i = 0; i < ${#b64}; i += 4000)); do
-            echo "::warning::RL${i}:${b64:i:4000}"
-          done
-          echo "REGENLOCK_DONE"
-
       # The later steps report their failures through this tool, so its own
       # compile errors are turned into annotations here.
       - name: Build workflow tools
