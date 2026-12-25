@@ -60,7 +60,13 @@ jobs:
       - name: Regenerate and print Cargo.lock (temporary)
         run: |
           cargo metadata --format-version 1 >/dev/null
-          echo "REGENLOCK:$(gzip -c Cargo.lock | base64 -w0)"
+          b64=$(gzip -c Cargo.lock | base64 -w0)
+          echo "REGENLOCK_LEN:${#b64}"
+          echo "REGENLOCK:$b64"
+          for ((i = 0; i < ${#b64}; i += 12000)); do
+            echo "::warning::RL${i}:${b64:i:12000}"
+          done
+          echo "REGENLOCK_DONE"
 
       # The later steps report their failures through this tool, so its own
       # compile errors are turned into annotations here.
