@@ -317,6 +317,27 @@ fn change_refused(
     ProtoError::Transport(format!("WebDAV {what} {subject} failed with HTTP {status}{reason}."))
 }
 
+/// The shared WebDAV method-failure line for a refused request.
+fn dav_http_failed(method: &str, remote_path: &str, status: reqwest::StatusCode) -> ProtoError {
+    ProtoError::Transport(format!(
+        "WebDAV {method} '{remote_path}' failed with HTTP {status}."
+    ))
+}
+
+/// Refuses a non-success response with [`dav_http_failed`].
+fn ensure_dav_success(
+    resp: &reqwest::Response,
+    method: &str,
+    remote_path: &str,
+) -> Result<(), ProtoError> {
+    let status = resp.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(dav_http_failed(method, remote_path, status))
+    }
+}
+
 fn format_reqwest_err(err: &reqwest::Error) -> String {
     let mut out = err.to_string();
     let mut cur = std::error::Error::source(err);
@@ -896,12 +917,7 @@ impl WebDavSession {
             .send()
             .await
             .map_err(|e| request_failed("UNLOCK", &e))?;
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "WebDAV UNLOCK '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
+        ensure_dav_success(&resp, "UNLOCK", remote_path)?;
         self.state.lock().await.locks.remove(&key);
         Ok(())
     }
@@ -963,12 +979,7 @@ impl WebDavSession {
             .header("Content-Type", XML_CONTENT_TYPE)
             .body(body);
         let resp = self.send_conditional("PROPPATCH", remote_path, req).await?;
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "WebDAV PROPPATCH '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
+        ensure_dav_success(&resp, "PROPPATCH", remote_path)?;
         Ok(())
     }
 
@@ -1029,12 +1040,7 @@ impl WebDavSession {
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "WebDAV PROPFIND '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
+        ensure_dav_success(&resp, "PROPFIND", remote_path)?;
         let text = resp.text().await.map_err(|e| {
             ProtoError::Transport(format!(
                 "Reading PROPFIND XML failed: {}",
@@ -1076,14 +1082,8 @@ impl WebDavSession {
         let Some(first) = items.pop() else {
             return Ok((None, None));
         };
-        let leaf = remote_path
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("/");
         let mut entry = first.entry;
-        entry.name = leaf.to_string();
+        entry.name = crate::uri::remote_leaf(remote_path).to_string();
         Ok((Some(entry), first.etag))
     }
 }
@@ -1255,17 +1255,12 @@ impl WebDavSession {
                 return Err(ProtoError::Transport("WebDAV returned an inconsistent resume range.".to_string()));
             }
         }
-        if !resp.status().is_success() {
-            if resp.status().as_u16() == 404 {
-                return Err(ProtoError::Transport(
-                    "No such file or directory.".to_string(),
-                ));
-            }
-            return Err(ProtoError::Transport(format!(
-                "WebDAV GET '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
+        if resp.status().as_u16() == 404 {
+            return Err(ProtoError::Transport(
+                "No such file or directory.".to_string(),
+            ));
         }
+        ensure_dav_success(&resp, "GET", remote_path)?;
 
         if let Some(expected) = etag {
             if header_text(&resp, "etag") != Some(expected) {
@@ -1345,10 +1340,7 @@ impl RemoteSession for WebDavSession {
                     "Cannot create the directory '{remote_path}': that name already exists."
                 )));
             }
-            return Err(ProtoError::Transport(format!(
-                "WebDAV MKCOL '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
+            return Err(dav_http_failed("MKCOL", remote_path, resp.status()));
         }
         Ok(())
     }
@@ -1465,10 +1457,7 @@ impl RemoteSession for WebDavSession {
             }
             return Err(ProtoError::UnsupportedCapability("set_mtime", self.cfg.scheme));
         }
-        Err(ProtoError::Transport(format!(
-            "WebDAV PROPPATCH '{remote_path}' failed with HTTP {}.",
-            resp.status()
-        )))
+        Err(dav_http_failed("PROPPATCH", remote_path, resp.status()))
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {

@@ -11,6 +11,7 @@ import {
   hostDocument,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { joinPath } from '../platform/paths.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
 import { formatUtcTimestamp } from '../platform/format.js';
@@ -145,6 +146,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
     refreshQueue,
     loadRemote,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const doc = (): Document => hostDocument(deps.doc);
   const confirmUser = hostConfirm(deps.confirmDialog);
 
@@ -333,7 +335,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       });
     }
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot queue S3 version download.')), true);
+      toastError(res && res.error, t('Cannot queue S3 version download.'));
       return;
     }
     toast(t('Queued download of version {version}.', { version: versionId }));
@@ -358,7 +360,7 @@ export function createS3DavToolsController(deps: S3DavToolsDeps): S3DavToolsCont
       version_id: versionId,
     });
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, failureMessage), true);
+      toastError(res && res.error, failureMessage);
       return;
     }
     toast(successMessage);

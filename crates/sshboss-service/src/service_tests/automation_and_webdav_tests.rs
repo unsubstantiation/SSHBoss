@@ -479,7 +479,6 @@ async fn exercise_remote_delete(svc: &CommanderService, id: u64) {
 
 #[cfg(target_os = "linux")]
 async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, _local: &Path, downloaded: &Path, session: &dyn sshboss_proto::RemoteSession) {
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // MKCOL must not follow redirects or treat an ambiguous 207 as a
     // confirmed creation of the requested directory.
     assert!(session.mkdir("/mkcol-redirect").await.is_err());
@@ -492,11 +491,11 @@ async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, _local: &P
     session.mkdir("/tree-download/nested").await.unwrap();
     session.mkdir("/tree-download/nested/empty").await.unwrap();
     sshboss_proto::upload_bytes(session, "/tree-download/nested/data.txt", b"tree data", Default::default()).await.unwrap();
-    let risk = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"]}))).await;
+    let risk = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"]}))).await;
     assert_eq!(risk.status, 409, "{}", risk.payload);
     assert_eq!(risk.payload["directory_copy_risk"], true);
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -511,10 +510,10 @@ async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, _local: &P
     // A merge must preserve existing files, even when publication stops on
     // a conflicting leaf after approval.
     sshboss_proto::upload_bytes(session, "/tree-download/nested/data.txt", b"changed remote", Default::default()).await.unwrap();
-    let conflict = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
     assert_eq!(conflict.status, 409, "{}", conflict.payload);
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true, "merge_directories": ["tree-download"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree-download"], "accept_directory_copy_risk": true, "merge_directories": ["tree-download"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut failed = false;
     for _ in 0..1000 {
@@ -529,15 +528,14 @@ async fn exercise_webdav_local_trees(svc: &CommanderService, id: u64, _local: &P
 
 #[cfg(target_os = "linux")]
 async fn exercise_webdav_remote_trees(svc: &CommanderService, id: u64, session: &dyn sshboss_proto::RemoteSession) {
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // Remote-to-remote copies also use a locally staged tree and refuse
     // to replace an existing destination tree.
     session.mkdir("/webdav-copy-dest").await.unwrap();
-    let risk = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"]}))).await;
+    let risk = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"]}))).await;
     assert_eq!(risk.status, 409, "{}", risk.payload);
     assert_eq!(risk.payload["directory_copy_risk"], true);
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
+    let queued = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -551,7 +549,7 @@ async fn exercise_webdav_remote_trees(svc: &CommanderService, id: u64, session: 
     assert!(session.stat("/webdav-copy-dest/tree-download/nested/empty").await.unwrap().unwrap().is_dir);
     assert_eq!(sshboss_proto::download_bytes(session, "/tree-download/nested/data.txt", Default::default()).await.unwrap(), b"changed remote");
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
+    let queued = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/webdav-copy-dest", "names": ["tree-download"], "accept_directory_copy_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut failed = false;
     for _ in 0..1000 {
@@ -566,16 +564,15 @@ async fn exercise_webdav_remote_trees(svc: &CommanderService, id: u64, session: 
 
 #[cfg(target_os = "linux")]
 async fn exercise_webdav_upload_trees(svc: &CommanderService, id: u64, local: &Path, session: &dyn sshboss_proto::RemoteSession) {
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // Upload a new WebDAV tree, then verify an approved merge cannot
     // replace a file that appeared in the destination.
     std::fs::create_dir_all(local.join("tree-upload/nested/empty")).unwrap();
     std::fs::write(local.join("tree-upload/nested/data.txt"), b"upload tree").unwrap();
-    let risk = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"]}))).await;
+    let risk = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"]}))).await;
     assert_eq!(risk.status, 409, "{}", risk.payload);
     assert_eq!(risk.payload["directory_copy_risk"], true);
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"], "accept_directory_copy_risk": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"], "accept_directory_copy_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -589,7 +586,7 @@ async fn exercise_webdav_upload_trees(svc: &CommanderService, id: u64, local: &P
     assert!(session.stat("/tree-upload/nested/empty").await.unwrap().unwrap().is_dir);
     std::fs::write(local.join("tree-upload/nested/data.txt"), b"must not replace").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"], "accept_directory_copy_risk": true, "merge_directories": ["tree-upload"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree-upload"], "accept_directory_copy_risk": true, "merge_directories": ["tree-upload"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut failed = false;
     for _ in 0..1000 {
@@ -619,7 +616,6 @@ async fn live_webdav_sync_encoding_and_interrupted_delete() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
-    let post = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -692,14 +688,13 @@ async fn live_webdav_sync_encoding_and_interrupted_delete() {
 
 #[cfg(target_os = "linux")]
 async fn exercise_webdav_ignored_if_match(svc: &CommanderService, id: u64, downloaded: &Path, session: &dyn RemoteSession) {
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // Even a server that ignores If-Match cannot silently splice a new
     // representation when it returns a different ETag with its range.
     sshboss_proto::upload_bytes(session, "/resume-ignore.txt", b"abcdefghij", Default::default()).await.unwrap();
     std::fs::write(downloaded.join("resume-ignore.txt.filepart"), b"abcd").unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-ignore.txt"], "resume": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-ignore.txt"], "resume": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     sshboss_proto::upload_bytes(session, "/resume-ignore.txt", b"abcdNEWxyz", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -739,26 +734,25 @@ async fn live_webdav_gui_upload_download() {
     .await;
     let port = server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // Export a real GUI action log for independent XSD validation when
     // explicitly requested by CI. Never write it on ordinary test runs.
     if std::env::var_os("SSHBOSS_XML_LIVE_OUTPUT").is_some() {
         let mut prefs = svc.dispatch(ApiEnvelope { method: "GET".into(), path: "/api/preferences".into(), body: json!({}) }).payload["preferences"].clone();
         prefs["xml_log_enabled"] = json!(true);
         prefs["xml_log_path"] = json!("live-actions.xml");
-        let saved = svc.dispatch(request("/api/preferences", json!({"action": "save", "preferences": prefs})));
+        let saved = svc.dispatch(post("/api/preferences", json!({"action": "save", "preferences": prefs})));
         assert_eq!(saved.status, 200, "{}", saved.payload);
     }
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     Box::pin(exercise_remote_mkdir(&svc, id)).await;
     std::fs::write(local.join("upload.txt"), b"WebDAV roundtrip").unwrap();
-    let upload = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"]}))).await;
+    let upload = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"]}))).await;
     assert_eq!(upload.status, 200, "{}", upload.payload);
     for index in 0..2 {
         if index == 1 {
-            let download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["upload.txt"]}))).await;
+            let download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["upload.txt"]}))).await;
             assert_eq!(download.status, 200, "{}", download.payload);
         }
         let mut done = false;
@@ -797,13 +791,13 @@ async fn live_webdav_gui_upload_download() {
     // Approval captures the ETag; replacing the destination while queued
     // must cause the conditional PUT to fail without changing its contents.
     let conflict_body = || json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"]});
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", conflict_body())).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", conflict_body())).await;
     assert_eq!(conflict.status, 202, "{}", conflict.payload);
     let versions = conflict.payload["conflict_versions"].clone();
     assert!(versions["upload.txt"].as_str().is_some());
     svc.queue.pause();
     let race_index = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/upload.txt", b"changed after approval", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -816,10 +810,10 @@ async fn live_webdav_gui_upload_download() {
     }
     assert!(failed, "changed target must reject the overwrite");
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/upload.txt", Default::default()).await.unwrap(), b"changed after approval");
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", conflict_body())).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", conflict_body())).await;
     let versions = conflict.payload["conflict_versions"].clone();
     let success_index = svc.queue.snapshot().0.len();
-    let approved = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
+    let approved = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
     assert_eq!(approved.status, 200, "{}", approved.payload);
     let mut completed = false;
     for _ in 0..500 {
@@ -834,7 +828,7 @@ async fn live_webdav_gui_upload_download() {
     // and DELETE, and publishes locally only with no-replace semantics.
     sshboss_proto::upload_bytes(session.as_ref(), "/move-success.txt", b"move payload", Default::default()).await.unwrap();
     let move_index = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-success.txt"], "resume": false}))).await;
+    let moved = svc.dispatch_async(post("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-success.txt"], "resume": false}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     let mut complete = false;
     for _ in 0..500 {
@@ -852,7 +846,7 @@ async fn live_webdav_gui_upload_download() {
         let path = format!("/{name}");
         sshboss_proto::upload_bytes(session.as_ref(), &path, b"complete source", Default::default()).await.unwrap();
         let idx = svc.queue.snapshot().0.len();
-        let moved = svc.dispatch_async(request("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": [name]}))).await;
+        let moved = svc.dispatch_async(post("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": [name]}))).await;
         assert_eq!(moved.status, 200, "{}", moved.payload);
         let mut failed = false;
         for _ in 0..500 {
@@ -872,16 +866,16 @@ async fn live_webdav_gui_upload_download() {
     })
     .await;
     let dest_port = dest_server.port();
-    let dest_open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dest_port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let dest_open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dest_port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(dest_open.status, 200, "{}", dest_open.payload);
     let dest_id = dest_open.payload["tab"]["id"].as_u64().unwrap();
     let dest_session = svc.state.lock().unwrap().tabs.get(&dest_id).unwrap().remote.as_ref().unwrap().clone();
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-success.txt", b"cross server", Default::default()).await.unwrap();
-    let risk = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-success.txt"], "operation": "move"}))).await;
+    let risk = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-success.txt"], "operation": "move"}))).await;
     assert_eq!(risk.status, 409);
     assert_eq!(risk.payload["cross_move_risk"], true);
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-success.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-success.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -896,7 +890,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-copy-race.txt", b"original", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-copy-race.txt"], "operation": "copy"}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-copy-race.txt"], "operation": "copy"}))).await;
     assert_eq!(copied.status, 200, "{}", copied.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-copy-race.txt", b"changed source", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -913,7 +907,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-conflict.txt", b"source", Default::default()).await.unwrap();
     sshboss_proto::upload_bytes(dest_session.as_ref(), "/cross-conflict.txt", b"existing destination", Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-conflict.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-conflict.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     let mut failed = false;
     for _ in 0..500 {
@@ -928,7 +922,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-changed.txt", b"original", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-changed.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["cross-changed.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200);
     sshboss_proto::upload_bytes(session.as_ref(), "/cross-changed.txt", b"changed", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -944,7 +938,7 @@ async fn live_webdav_gui_upload_download() {
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/cross-changed.txt", Default::default()).await.unwrap(), b"changed");
     sshboss_proto::upload_bytes(session.as_ref(), "/move-delete-race.txt", b"original cross copy", Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["move-delete-race.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["move-delete-race.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200);
     let mut running_id = None;
     for _ in 0..500 {
@@ -957,7 +951,7 @@ async fn live_webdav_gui_upload_download() {
     // The fixture holds the conditional DELETE for 500 ms. Allow its
     // request to arrive after the destination becomes visible.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": running_id.expect("conditional source deletion did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": running_id.expect("conditional source deletion did not start")}))).await;
     assert_eq!(cancelled.status, 200);
     let mut failed = false;
     for _ in 0..500 {
@@ -974,7 +968,7 @@ async fn live_webdav_gui_upload_download() {
     for name in ["cross-accepted.txt", "cross-delete-accepted.txt"] {
         sshboss_proto::upload_bytes(session.as_ref(), &format!("/{name}"), b"preserve source", Default::default()).await.unwrap();
         let idx = svc.queue.snapshot().0.len();
-        let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": [name], "operation": "move", "accept_cross_move_risk": true}))).await;
+        let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{dest_id}"), "directory": "/", "names": [name], "operation": "move", "accept_cross_move_risk": true}))).await;
         assert_eq!(moved.status, 200, "{}", moved.payload);
         let mut failed = false;
         for _ in 0..500 {
@@ -994,7 +988,7 @@ async fn live_webdav_gui_upload_download() {
     session.mkdir("/archive").await.unwrap();
     sshboss_proto::upload_bytes(session.as_ref(), "/same-copy.txt", b"copy on server", Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["same-copy.txt"]}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["same-copy.txt"]}))).await;
     assert_eq!(copied.status, 200, "{}", copied.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -1009,7 +1003,7 @@ async fn live_webdav_gui_upload_download() {
     // Copying again cannot overwrite the existing destination.
     sshboss_proto::upload_bytes(session.as_ref(), "/same-copy.txt", b"changed source", Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["same-copy.txt"]}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["same-copy.txt"]}))).await;
     assert_eq!(copied.status, 200);
     let mut failed = false;
     for _ in 0..500 {
@@ -1023,7 +1017,7 @@ async fn live_webdav_gui_upload_download() {
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/archive/same-copy.txt", Default::default()).await.unwrap(), b"copy on server");
     sshboss_proto::upload_bytes(session.as_ref(), "/remote-move.txt", b"move on server", Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["remote-move.txt"], "operation": "move"}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["remote-move.txt"], "operation": "move"}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -1038,7 +1032,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/queued-race.txt", b"original", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-race.txt"], "operation": "move"}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-race.txt"], "operation": "move"}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/queued-race.txt", b"changed source", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -1055,7 +1049,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/queued-target.txt", b"original source", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-target.txt"], "operation": "move"}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-target.txt"], "operation": "move"}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/archive/queued-target.txt", b"competing target", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -1072,10 +1066,10 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/queued-cancel.txt", b"cancel source", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-cancel.txt"], "operation": "move"}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["queued-cancel.txt"], "operation": "move"}))).await;
     assert_eq!(moved.status, 200);
     let task = svc.queue.snapshot().0[idx]["id"].as_u64().unwrap();
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task}))).await;
     assert_eq!(cancelled.status, 200);
     svc.queue.resume();
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/queued-cancel.txt", Default::default()).await.unwrap(), b"cancel source");
@@ -1085,12 +1079,12 @@ async fn live_webdav_gui_upload_download() {
     session.mkdir("/tree-to-move").await.unwrap();
     session.mkdir("/tree-to-move/nested").await.unwrap();
     sshboss_proto::upload_bytes(session.as_ref(), "/tree-to-move/nested/data.txt", b"nested", Default::default()).await.unwrap();
-    let risk = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["tree-to-move"], "operation": "move"}))).await;
+    let risk = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["tree-to-move"], "operation": "move"}))).await;
     assert_eq!(risk.status, 409);
     assert_eq!(risk.payload["directory_move_risk"], true);
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["tree-to-move"], "operation": "move", "accept_directory_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive", "names": ["tree-to-move"], "operation": "move", "accept_directory_move_risk": true}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     // The collection's ETag does not track nested content: the explicitly
     // acknowledged operation includes this concurrent descendant change.
@@ -1106,24 +1100,24 @@ async fn live_webdav_gui_upload_download() {
     assert!(done);
     assert!(session.stat("/tree-to-move").await.unwrap().is_none());
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/archive/tree-to-move/nested/data.txt", Default::default()).await.unwrap(), b"changed descendant");
-    let risk = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "archive", "new_name": "renamed-archive"}))).await;
+    let risk = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "archive", "new_name": "renamed-archive"}))).await;
     assert_eq!(risk.status, 409);
     assert_eq!(risk.payload["directory_move_risk"], true);
-    let bad = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive/tree-to-move", "names": ["archive"], "operation": "move", "accept_directory_move_risk": true}))).await;
+    let bad = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/archive/tree-to-move", "names": ["archive"], "operation": "move", "accept_directory_move_risk": true}))).await;
     assert_eq!(bad.status, 400);
-    let renamed = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "archive", "new_name": "renamed-archive", "accept_directory_move_risk": true}))).await;
+    let renamed = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "archive", "new_name": "renamed-archive", "accept_directory_move_risk": true}))).await;
     assert_eq!(renamed.status, 200, "{}", renamed.payload);
     assert!(session.stat("/archive").await.unwrap().is_none());
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/renamed-archive/tree-to-move/nested/data.txt", Default::default()).await.unwrap(), b"changed descendant");
     // Same-session renames are conditional on the source ETag and never
     // replace a destination; failure after a lost response is ambiguous.
     sshboss_proto::upload_bytes(session.as_ref(), "/rename-old.txt", b"rename content", Default::default()).await.unwrap();
-    let renamed = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "rename-old.txt", "new_name": "rename-new.txt"}))).await;
+    let renamed = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "rename-old.txt", "new_name": "rename-new.txt"}))).await;
     assert_eq!(renamed.status, 200, "{}", renamed.payload);
     assert!(session.stat("/rename-old.txt").await.unwrap().is_none());
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/rename-new.txt", Default::default()).await.unwrap(), b"rename content");
     sshboss_proto::upload_bytes(session.as_ref(), "/rename-dest.txt", b"keep destination", Default::default()).await.unwrap();
-    let conflict = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "rename-new.txt", "new_name": "rename-dest.txt"}))).await;
+    let conflict = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "rename-new.txt", "new_name": "rename-dest.txt"}))).await;
     assert_ne!(conflict.status, 200);
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/rename-new.txt", Default::default()).await.unwrap(), b"rename content");
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/rename-dest.txt", Default::default()).await.unwrap(), b"keep destination");
@@ -1136,21 +1130,21 @@ async fn live_webdav_gui_upload_download() {
     // a multi-status response as an unambiguous success.
     sshboss_proto::upload_bytes(session.as_ref(), "/rename-redirect.txt", b"same bytes", Default::default()).await.unwrap();
     sshboss_proto::upload_bytes(session.as_ref(), "/rename-other.txt", b"same bytes", Default::default()).await.unwrap();
-    let redirect = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "rename-redirect.txt", "new_name": "rename-followed.txt"}))).await;
+    let redirect = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "rename-redirect.txt", "new_name": "rename-followed.txt"}))).await;
     assert_ne!(redirect.status, 200);
     assert!(session.stat("/rename-other.txt").await.unwrap().is_some());
     assert!(session.stat("/rename-followed.txt").await.unwrap().is_none());
     sshboss_proto::upload_bytes(session.as_ref(), "/rename-multistatus.txt", b"multi", Default::default()).await.unwrap();
-    let multistatus = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "rename-multistatus.txt", "new_name": "rename-multi-result.txt"}))).await;
+    let multistatus = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "rename-multistatus.txt", "new_name": "rename-multi-result.txt"}))).await;
     assert_ne!(multistatus.status, 200);
     assert!(multistatus.payload["error"].as_str().unwrap_or("").contains("may have moved"));
-    let invalid = svc.dispatch_async(request("/api/remote/rename", json!({"tab": id, "old_name": "rename-new.txt", "new_name": "../escape"}))).await;
+    let invalid = svc.dispatch_async(post("/api/remote/rename", json!({"tab": id, "old_name": "rename-new.txt", "new_name": "../escape"}))).await;
     assert_eq!(invalid.status, 400);
     // A source changed after queueing fails conditional GET without a local publication.
     sshboss_proto::upload_bytes(session.as_ref(), "/move-before-get.txt", b"original", Default::default()).await.unwrap();
     svc.queue.pause();
     let changed_index = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-before-get.txt"]}))).await;
+    let moved = svc.dispatch_async(post("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-before-get.txt"]}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/move-before-get.txt", b"new source", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -1169,7 +1163,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/move-dest-race.txt", b"remote source", Default::default()).await.unwrap();
     svc.queue.pause();
     let dest_index = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-dest-race.txt"]}))).await;
+    let moved = svc.dispatch_async(post("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-dest-race.txt"]}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     std::fs::write(downloaded.join("move-dest-race.txt"), b"concurrent local destination").unwrap();
     svc.queue.resume();
@@ -1187,7 +1181,7 @@ async fn live_webdav_gui_upload_download() {
     // while the downloaded copy remains local and the task reports failure.
     sshboss_proto::upload_bytes(session.as_ref(), "/move-delete-race.txt", b"original copy", Default::default()).await.unwrap();
     let changed_index = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-delete-race.txt"]}))).await;
+    let moved = svc.dispatch_async(post("/api/transfer/move", json!({"tab": id, "direction": "download", "local_dir": downloaded, "remote_dir": "/", "names": ["move-delete-race.txt"]}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     let mut running_id = None;
     for _ in 0..500 {
@@ -1197,7 +1191,7 @@ async fn live_webdav_gui_upload_download() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": running_id.expect("conditional delete did not start")}))).await;
+    let cancel = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": running_id.expect("conditional delete did not start")}))).await;
     assert_eq!(cancel.status, 200, "{}", cancel.payload);
     let mut failed = false;
     for _ in 0..500 {
@@ -1217,7 +1211,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-good.txt", b"abcdefghij", Default::default()).await.unwrap();
     std::fs::write(downloaded.join("resume-good.txt.filepart"), b"abcd").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-good.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-good.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200, "{}", resumed.payload);
     let mut complete = false;
     for _ in 0..500 {
@@ -1232,7 +1226,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-bad.txt", b"abcdefghij", Default::default()).await.unwrap();
     std::fs::write(downloaded.join("resume-bad.txt.filepart"), b"xxxx").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-bad.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-bad.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200, "{}", resumed.payload);
     let mut failed = false;
     for _ in 0..500 {
@@ -1248,7 +1242,7 @@ async fn live_webdav_gui_upload_download() {
     std::fs::write(downloaded.join("resume-race.txt.filepart"), b"abcd").unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-race.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-race.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200, "{}", resumed.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-race.txt", b"abcdNEWxyz", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -1267,7 +1261,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-wrong-range.txt", b"abcdefghij", Default::default()).await.unwrap();
     std::fs::write(downloaded.join("resume-wrong-range.txt.filepart"), b"abcd").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-wrong-range.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-wrong-range.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200);
     let mut failed = false;
     for _ in 0..500 {
@@ -1284,7 +1278,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-full.txt", b"complete", Default::default()).await.unwrap();
     std::fs::write(downloaded.join("resume-full.txt.filepart"), b"complete").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-full.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-full.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200);
     let mut complete = false;
     for _ in 0..500 {
@@ -1298,7 +1292,7 @@ async fn live_webdav_gui_upload_download() {
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-link.txt", b"complete", Default::default()).await.unwrap();
     std::os::unix::fs::symlink(downloaded.join("resume-full.txt"), downloaded.join("resume-link.txt.filepart")).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-link.txt"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-link.txt"], "resume": true}))).await;
     assert_eq!(resumed.status, 200);
     let mut failed = false;
     for _ in 0..500 {
@@ -1315,7 +1309,7 @@ async fn live_webdav_gui_upload_download() {
     let resume_data = vec![42u8; 256 * 1024];
     sshboss_proto::upload_bytes(session.as_ref(), "/resume-drop.bin", &resume_data, Default::default()).await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let first = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-drop.bin"], "resume": true}))).await;
+    let first = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-drop.bin"], "resume": true}))).await;
     assert_eq!(first.status, 200, "{}", first.payload);
     let mut failed = false;
     for _ in 0..500 {
@@ -1330,7 +1324,7 @@ async fn live_webdav_gui_upload_download() {
     let partial = std::fs::read(&checkpoint).expect("network interruption did not save checkpoint");
     assert!(!partial.is_empty() && partial.len() < resume_data.len());
     let retry_index = svc.queue.snapshot().0.len();
-    let retry = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-drop.bin"], "resume": true}))).await;
+    let retry = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["resume-drop.bin"], "resume": true}))).await;
     assert_eq!(retry.status, 200, "{}", retry.payload);
     let mut complete = false;
     for _ in 0..500 {
@@ -1345,7 +1339,7 @@ async fn live_webdav_gui_upload_download() {
     // Queue a large WebDAV download and cancel it after the first chunk.
     std::fs::write(local.join("slow.bin"), vec![13u8; 4 * 1024 * 1024]).unwrap();
     let upload_index = svc.queue.snapshot().0.len();
-    let large_upload = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
+    let large_upload = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(large_upload.status, 200, "{}", large_upload.payload);
     let mut uploaded = false;
     for _ in 0..500 {
@@ -1356,10 +1350,10 @@ async fn live_webdav_gui_upload_download() {
     }
     assert!(uploaded);
     let download_index = svc.queue.snapshot().0.len();
-    let slow_download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow.bin"]}))).await;
+    let slow_download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(slow_download.status, 200);
     let task_id = poll_task_running(&svc, download_index, 500, 5, "download finished before cancellation").await;
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("download did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("download did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     assert!(wait_task_status(&svc, download_index, "Cancelled", 500, 10).await, "WebDAV cancellation was not observed");
     assert!(!downloaded.join("slow.bin").exists());
@@ -1369,10 +1363,10 @@ async fn live_webdav_gui_upload_download() {
     let resume_cancel_dir = downloaded.join("resume-cancel-dir");
     std::fs::create_dir_all(&resume_cancel_dir).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let resumed = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": resume_cancel_dir, "remote_dir": "/", "names": ["slow.bin"], "resume": true}))).await;
+    let resumed = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": resume_cancel_dir, "remote_dir": "/", "names": ["slow.bin"], "resume": true}))).await;
     assert_eq!(resumed.status, 200, "{}", resumed.payload);
     let task_id = poll_task_running(&svc, idx, 500, 5, "resumable download finished before cancellation").await;
-    let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("resumable download did not start")}))).await;
+    let cancel = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("resumable download did not start")}))).await;
     assert_eq!(cancel.status, 200, "{}", cancel.payload);
     assert!(wait_task_status(&svc, idx, "Cancelled", 500, 10).await);
     assert!(!resume_cancel_dir.join("slow.bin").exists());
@@ -1404,8 +1398,7 @@ async fn exercise_locked_webdav_upload_cleanup(local: &Path) {
         .await;
         let port = server.port();
         let svc = unlocked_service(local.join(format!("lock-config-{replacement}")), Arc::new(NativeLocalFs::new()));
-        let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-        let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+        let opened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
         assert_eq!(opened.status, 200, "{}", opened.payload);
         let id = opened.payload["tab"]["id"].as_u64().unwrap();
         let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -1580,15 +1573,14 @@ async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
     let challenge = &open.payload["challenge"];
     let id = challenge["tab"].as_u64().unwrap();
     let fingerprint = challenge["fingerprint"].as_str().unwrap().to_string();
-    let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+    let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
-    let sample = svc.dispatch_async(request("/api/monitor/sample", json!({"tabs": [id]}))).await;
+    let sample = svc.dispatch_async(post("/api/monitor/sample", json!({"tabs": [id]}))).await;
     assert_eq!(sample.status, 200, "{}", sample.payload);
     let reading = &sample.payload["samples"][0];
     assert_eq!(reading["status"], "ok", "{}", sample.payload);
@@ -1684,7 +1676,6 @@ async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
     .await;
     let http_port = http.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     for (method, proxy_port, proxy) in [("socks5", socks_port, &socks), ("http", http_port, &http)] {
         // A wrong proxy credential is refused by the proxy itself: no
         // tunnel is ever opened, so the SSH host key is never seen and
@@ -1705,7 +1696,7 @@ async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
         assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{method}: {lines:?}");
         let target = format!("CONNECT 127.0.0.1:{ssh_port}");
         assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{method}: {lines:?}");
-        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
         assert_eq!(connected.status, 200, "{method}: {}", connected.payload);
         let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
         assert_eq!(list.status, 200, "{method}: {}", list.payload);
@@ -1755,10 +1746,9 @@ async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
     .await;
     let socks_port = socks.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     // (the tab's host, the name the proxy's report must show)
     for (host, reported) in [("localhost", "localhost"), ("127.0.0.1", "127.0.0.1")] {
-        let open_through = |host: &str, username: &str| request("/api/tabs/open", json!({
+        let open_through = |host: &str, username: &str| post("/api/tabs/open", json!({
             "name": format!("proxied-socks4-{host}"),
             "session": {
                 "protocol": "sftp", "host": host, "port": ssh_port, "username": "testuser", "password": "testpass",
@@ -1791,7 +1781,7 @@ async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
         assert!(lines.iter().any(|l| l == "AUTH proxyuser"), "{host}: {lines:?}");
         let target = format!("CONNECT {reported}:{ssh_port}");
         assert_eq!(lines.last().map(String::as_str), Some(target.as_str()), "{host}: {lines:?}");
-        let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+        let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
         assert_eq!(connected.status, 200, "{host}: {}", connected.payload);
         let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
         assert_eq!(list.status, 200, "{host}: {}", list.payload);

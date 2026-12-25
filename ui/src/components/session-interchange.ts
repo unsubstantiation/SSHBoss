@@ -10,13 +10,12 @@ import { writeClipboardText } from '../platform/clipboard.js';
 import { decodeUtf16Units, readFileTextWithBom } from '../platform/files.js';
 import {
   hostClipboard,
-  hostConfirm,
-  hostDocument,
-  hostPrompt,
+  controllerEnv,
   type ClipboardWriterLike,
   type ConfirmDialog,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 
 export interface SessionTabSummary {
   id: number;
@@ -141,10 +140,9 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     apiGet,
     apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
 
-  const doc = hostDocument(deps.doc);
-  const promptUser = hostPrompt(deps.promptDialog);
-  const confirmUser = hostConfirm(deps.confirmDialog);
+  const { doc, promptUser, confirmUser } = controllerEnv(deps);
   const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
 
   let lastSessionUrlData: SessionUrlApiResponse | null = null;
@@ -238,7 +236,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     }
     const res = await apiPost<SessionUrlApiResponse>('/api/session/url', { url: trimmed });
     if (!res || !res.success || !res.session) {
-      toast(errorMessage(res && res.error, t('Invalid session URL.')), true);
+      toastError(res && res.error, t('Invalid session URL.'));
       return null;
     }
     return res.session;
@@ -421,7 +419,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
       key_type: entry.key_type,
     });
     if (!data || !data.success) {
-      toast(errorMessage(data && data.error, t('Cannot remove SSH host key.')), true);
+      toastError(data && data.error, t('Cannot remove SSH host key.'));
       return;
     }
     renderCachedHostKeys(data.entries || []);
@@ -431,7 +429,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     if (!confirmUser(t('Remove all cached SSH host keys?'))) return;
     const data = await apiPost<HostKeysApiResponse>('/api/hostkeys', { action: 'clear' });
     if (!data || !data.success) {
-      toast(errorMessage(data && data.error, t('Cannot clear SSH host keys.')), true);
+      toastError(data && data.error, t('Cannot clear SSH host keys.'));
       return;
     }
     renderCachedHostKeys([]);
@@ -619,7 +617,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
       await scanImportSource();
     } catch (err) {
       const msg = err instanceof Error ? err.message : undefined;
-      toast(errorMessage(msg, t('Cannot read the import source.')), true);
+      toastError(msg, t('Cannot read the import source.'));
     }
   }
 
@@ -785,7 +783,7 @@ export function createSessionInterchangeController(deps: SessionInterchangeDeps)
     }
     const result = await apiPost<SessionImportApiResponse>('/api/sessions/import', payload);
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot import the sites.')), true);
+      toastError(result.error, t('Cannot import the sites.'));
       return;
     }
     await loadSessions();

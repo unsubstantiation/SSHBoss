@@ -20,6 +20,20 @@ const SCP_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_SCP_HEADER_LINE: usize = 8 * 1024;
 
 /// Quotes one word for a POSIX shell (`'...'`, turning embedded `'` into `'\''`).
+/// Opens a session channel on `conn` and runs `cmd` on it, naming the
+/// command when the exec is refused.
+async fn scp_exec(
+    conn: &SshConnection,
+    cmd: &str,
+) -> Result<russh::Channel<russh::client::Msg>, ProtoError> {
+    let channel = conn.open_session_channel().await?;
+    channel
+        .exec(true, cmd)
+        .await
+        .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
+    Ok(channel)
+}
+
 pub fn scp_shell_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('\'');
@@ -217,7 +231,17 @@ pub fn scp_touch_stamp(seconds_since_epoch: i64) -> String {
     format!("{year:04}{month:02}{day:02}{hour:02}{minute:02}.{second:02}")
 }
 
-pub fn scp_says_missing(stderr_text: &str) -> bool {
+pub /// The error for a failed remote `ls`: the command's own stderr when it
+/// spoke, otherwise the exit status that refused it.
+fn scp_command_failed(what: &str, remote_path: &str, code: u32, stderr: &str) -> ProtoError {
+    ProtoError::Transport(if stderr.trim().is_empty() {
+        format!("{what} '{remote_path}' failed with exit status {code}.")
+    } else {
+        stderr.trim().to_string()
+    })
+}
+
+fn scp_says_missing(stderr_text: &str) -> bool {
     let lower = stderr_text.to_ascii_lowercase();
     lower.contains("no such file or directory")
         || lower.contains("does not exist")
@@ -449,21 +473,11 @@ impl RemoteSession for ScpSession {
             if scp_says_missing(&stderr) {
                 return Ok(None);
             }
-            return Err(ProtoError::Transport(if stderr.trim().is_empty() {
-                format!("stat '{remote_path}' failed with exit status {code}.")
-            } else {
-                stderr.trim().to_string()
-            }));
+            return Err(scp_command_failed("stat", remote_path, code, &stderr));
         }
         for line in stdout.lines() {
             if let Some(mut parsed) = parse_unix_listing_line(line) {
-                let leaf = remote_path
-                    .trim_end_matches('/')
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("/");
-                parsed.name = leaf.to_string();
+                parsed.name = crate::uri::remote_leaf(remote_path).to_string();
                 return Ok(Some(parsed.into_file_entry()));
             }
         }
@@ -474,11 +488,7 @@ impl RemoteSession for ScpSession {
         let norm = prepare_remote_path(remote_path)?;
         let (code, stdout, stderr) = self.run_ls("-a", &norm).await?;
         if code != 0 {
-            return Err(ProtoError::Transport(if stderr.trim().is_empty() {
-                format!("Listing '{remote_path}' failed with exit status {code}.")
-            } else {
-                stderr.trim().to_string()
-            }));
+            return Err(scp_command_failed("Listing", remote_path, code, &stderr));
         }
         let mut entries = Vec::new();
         for line in stdout.lines() {
@@ -611,39 +621,20 @@ impl RemoteSession for ScpSession {
 
         let (conn, owned) = self.acquire_ssh().await?;
         let res: Result<u64, ProtoError> = async {
-            let channel = conn.open_session_channel().await?;
-            channel
-                .exec(true, cmd.as_str())
-                .await
-                .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
+            let channel = scp_exec(&conn, &cmd).await?;
             let mut stream = channel.into_stream();
 
             // Kick off source mode by sending initial NUL byte
-            stream.write_all(&[0u8]).await.map_err(|e| {
-                ProtoError::Transport(format!("SCP initial ack write failed: {e}"))
-            })?;
-            stream.flush().await.map_err(|e| {
-                ProtoError::Transport(format!("SCP initial ack flush failed: {e}"))
-            })?;
+            crate::write_flush(&mut stream, &[0u8], "SCP initial ack").await?;
 
             loop {
                 let line = read_scp_line(&mut stream).await?;
                 match scp_parse_header_line(&line)? {
                     ScpRecord::Timestamp { .. } => {
-                        stream.write_all(&[0u8]).await.map_err(|e| {
-                            ProtoError::Transport(format!("SCP timestamp ack write failed: {e}"))
-                        })?;
-                        stream.flush().await.map_err(|e| {
-                            ProtoError::Transport(format!("SCP timestamp ack flush failed: {e}"))
-                        })?;
+                        crate::write_flush(&mut stream, &[0u8], "SCP timestamp ack").await?;
                     }
                     ScpRecord::File { size, .. } => {
-                        stream.write_all(&[0u8]).await.map_err(|e| {
-                            ProtoError::Transport(format!("SCP file header ack failed: {e}"))
-                        })?;
-                        stream.flush().await.map_err(|e| {
-                            ProtoError::Transport(format!("SCP file header flush failed: {e}"))
-                        })?;
+                        crate::write_flush(&mut stream, &[0u8], "SCP file header ack").await?;
 
                         let mut remaining = size;
                         let mut transferred = 0u64;
@@ -758,11 +749,7 @@ impl RemoteSession for ScpSession {
 
         let (conn, owned) = self.acquire_ssh().await?;
         let res: Result<u64, ProtoError> = async {
-            let channel = conn.open_session_channel().await?;
-            channel
-                .exec(true, cmd.as_str())
-                .await
-                .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
+            let channel = scp_exec(&conn, &cmd).await?;
             let mut stream = channel.into_stream();
 
             read_scp_ack(&mut stream).await?;
@@ -771,25 +758,14 @@ impl RemoteSession for ScpSession {
                 if let Some(mtime) = opts.mtime {
                     let ts = mtime.max(0) as u64;
                     let thdr = scp_time_header_line(ts, ts);
-                    stream.write_all(thdr.as_bytes()).await.map_err(|e| {
-                        ProtoError::Transport(format!("SCP time header write failed: {e}"))
-                    })?;
-                    stream.flush().await.map_err(|e| {
-                        ProtoError::Transport(format!("SCP time flush failed: {e}"))
-                    })?;
+                    crate::write_flush(&mut stream, thdr.as_bytes(), "SCP time header").await?;
                     read_scp_ack(&mut stream).await?;
                 }
             }
 
             let mode = opts.permissions.unwrap_or(0o644);
             let chdr = scp_file_header_line(mode, exact_size, &leaf_name)?;
-            stream.write_all(chdr.as_bytes()).await.map_err(|e| {
-                ProtoError::Transport(format!("SCP file header write failed: {e}"))
-            })?;
-            stream
-                .flush()
-                .await
-                .map_err(|e| ProtoError::Transport(format!("SCP file header flush failed: {e}")))?;
+            crate::write_flush(&mut stream, chdr.as_bytes(), "SCP file header").await?;
             read_scp_ack(&mut stream).await?;
 
             let mut transferred = 0u64;
@@ -830,14 +806,7 @@ impl RemoteSession for ScpSession {
             }
 
             // Trailing NUL byte + final server ack
-            stream
-                .write_all(&[0u8])
-                .await
-                .map_err(|e| ProtoError::Transport(format!("SCP trailer write failed: {e}")))?;
-            stream
-                .flush()
-                .await
-                .map_err(|e| ProtoError::Transport(format!("SCP trailer flush failed: {e}")))?;
+            crate::write_flush(&mut stream, &[0u8], "SCP trailer").await?;
             read_scp_ack(&mut stream).await?;
             let _ = stream.shutdown().await;
             Ok(transferred)
@@ -1240,14 +1209,7 @@ impl ScpAnswer {
 }
 
 async fn scp_write_ack<R: AsyncWrite + Unpin>(stream: &mut R) -> Result<(), ProtoError> {
-    stream
-        .write_all(&[0u8])
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SCP acknowledgement write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SCP acknowledgement flush failed: {e}")))
+    crate::write_flush(stream, &[0u8], "SCP acknowledgement").await
 }
 
 /// One error record: the byte, the reason with its newlines dropped (a
@@ -1733,11 +1695,7 @@ impl ScpSession {
         let cmd = format!("scp {p_flag}-r -f -- {}", scp_shell_quote(&norm));
         let (conn, owned) = self.acquire_ssh().await?;
         let res: Result<Option<ScpTreeStats>, ProtoError> = async {
-            let channel = conn.open_session_channel().await?;
-            channel
-                .exec(true, cmd.as_str())
-                .await
-                .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
+            let channel = scp_exec(&conn, &cmd).await?;
             let mut stream = channel.into_stream();
             // `scp -f` answers the sink's first byte before it sends
             // anything (`response()` ahead of `source()` in scp.c), so the
@@ -1785,11 +1743,7 @@ impl ScpSession {
         let cmd = format!("scp {p_flag}-r -t -- {}", scp_shell_quote(&norm));
         let (conn, owned) = self.acquire_ssh().await?;
         let res: Result<ScpTreeStats, ProtoError> = async {
-            let channel = conn.open_session_channel().await?;
-            channel
-                .exec(true, cmd.as_str())
-                .await
-                .map_err(|e| ProtoError::Transport(format!("Failed to start '{cmd}': {e}")))?;
+            let channel = scp_exec(&conn, &cmd).await?;
             let mut stream = channel.into_stream();
             // The sink's initial acknowledgement, before any record.
             read_scp_ack(&mut stream).await?;

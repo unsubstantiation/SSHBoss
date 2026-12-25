@@ -242,14 +242,7 @@ impl SftpTransport {
         let mut init_body = SftpPacketWriter::new();
         init_body.push_u32(3);
         let framed = init_body.into_framed_packet(SSH_FXP_INIT, None);
-        stream
-            .write_all(&framed)
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SFTP INIT write failed: {e}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SFTP INIT flush failed: {e}")))?;
+        crate::write_flush(&mut stream, &framed, "SFTP INIT").await?;
 
         let (pkt_type, payload) = tokio::time::timeout(
             std::time::Duration::from_secs(20),
@@ -309,14 +302,7 @@ impl SftpTransport {
         let req_id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let framed = body.into_framed_packet(pkt_type, Some(req_id));
-        self.stream
-            .write_all(&framed)
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SFTP write failed: {e}")))?;
-        self.stream
-            .flush()
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SFTP flush failed: {e}")))?;
+        crate::write_flush(&mut self.stream, &framed, "SFTP").await?;
 
         let (resp_type, mut resp_body) = Self::read_raw_packet(&mut self.stream).await?;
         if resp_body.len() < 4 {
@@ -799,14 +785,8 @@ impl RemoteSession for SftpClientSession {
         } else {
             None
         };
-        let leaf = remote_path
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("/");
         Ok(Some(wire_attrs_to_file_entry(
-            leaf.to_string(),
+            crate::uri::remote_leaf(remote_path).to_string(),
             &lstat_attrs,
             target_info,
         )))
@@ -1227,15 +1207,21 @@ impl RemoteSession for SftpClientSession {
             .stat_internal(SSH_FXP_LSTAT, remote_path)
             .await?
             .ok_or_else(|| ProtoError::Transport(format!("Remote file '{remote_path}' does not exist.")))?;
-        if (attrs.permissions & S_IFMT) == S_IFLNK
-            || (attrs.permissions & S_IFMT) == S_IFDIR
-            || attrs.size != expected_size
-            || i64::from(attrs.mtime) != expected_mtime
-        {
-            return Err(ProtoError::Transport(format!(
-                "Remote file '{remote_path}' changed before SFTP resume verification."
-            )));
-        }
+        // A symlink or directory fails the identity check outright, so the
+        // target details a follow-up STAT would fetch are never needed.
+        let entry = wire_attrs_to_file_entry(
+            crate::uri::remote_leaf(remote_path).to_string(),
+            &attrs,
+            None,
+        );
+        crate::identity::ensure_stat_identity(
+            &entry,
+            expected_size,
+            expected_mtime,
+            "Remote file",
+            "before SFTP resume verification",
+            remote_path,
+        )?;
         let handle = t
             .open_handle(remote_path, SSH_FXF_READ, &SftpWireAttrs::default())
             .await?;

@@ -44,6 +44,35 @@ export function hostWindow<W = Window & typeof globalThis>(injected?: W | null):
 }
 
 /**
+ * The document and dialog host bindings a controller factory starts from,
+ * resolved once. Destructure only the members the controller uses.
+ */
+export function controllerEnv(deps: {
+  doc?: Document | null;
+  promptDialog?: PromptDialog | null;
+  confirmDialog?: ConfirmDialog | null;
+}): { doc: Document; promptUser: PromptDialog; confirmUser: ConfirmDialog } {
+  return {
+    doc: hostDocument(deps.doc),
+    promptUser: hostPrompt(deps.promptDialog),
+    confirmUser: hostConfirm(deps.confirmDialog),
+  };
+}
+
+/**
+ * Binds the error-toast idiom shared by every controller:
+ * `toast(errorMessage(detail, fallback), true)` logged as an error entry.
+ */
+export function makeToastError(
+  toast: (message: string, isError?: boolean) => void,
+  errorMessage: (err: unknown, fallback: string) => string,
+): (detail: unknown, fallback: string) => void {
+  return (detail, fallback) => {
+    toast(errorMessage(detail, fallback), true);
+  };
+}
+
+/**
  * The confirm prompt to use: the injected stub, else the global `confirm`
  * (answered `false` where no such global exists).
  */

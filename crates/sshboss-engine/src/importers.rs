@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use sshboss_crypto::encoding::percent_decode;
 use crate::session_store::unescape_backslashes;
-use sshboss_types::{ImportReport, ImportedSite, ProtocolScheme, SkippedImportEntry};
+use sshboss_types::{ImportReport, ImportedSite, ProtocolScheme};
 
 const MAX_IMPORT_ENTRIES: usize = 500;
 const MAX_XML_BYTES: usize = 2 * 1024 * 1024;
@@ -17,6 +17,16 @@ const MAX_INCLUDE_FILE_BYTES: usize = 256 * 1024;
 
 fn has_control_char(s: &str) -> bool {
     s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+/// A directory path from an untrusted import source: control characters
+/// make it unusable, so it is dropped rather than stored.
+fn clean_imported_dir(dir: String) -> String {
+    if has_control_char(&dir) {
+        String::new()
+    } else {
+        dir
+    }
 }
 
 fn split_ssh_config_tokens(line: &str) -> Vec<String> {
@@ -280,10 +290,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 .unwrap_or(&alias);
             let host = expand_openssh_tokens(raw_host, &alias, &alias, 22, "", home_dir);
             if host.is_empty() || has_control_char(&host) || host.contains('%') {
-                out.skipped.push(SkippedImportEntry {
-                    label: alias,
-                    reason: "Invalid HostName".to_string(),
-                });
+                out.skip(alias, "Invalid HostName".to_string());
                 continue;
             }
             let port = match block.port.as_deref() {
@@ -291,20 +298,14 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 Some(raw_p) => match raw_p.parse::<u16>() {
                     Ok(p) if p > 0 => p,
                     _ => {
-                        out.skipped.push(SkippedImportEntry {
-                            label: alias,
-                            reason: format!("Invalid Port: {raw_p}"),
-                        });
+                        out.skip(alias, format!("Invalid Port: {raw_p}"));
                         continue;
                     }
                 },
             };
             let username = block.user.clone().unwrap_or_default();
             if has_control_char(&username) {
-                out.skipped.push(SkippedImportEntry {
-                    label: alias,
-                    reason: "Invalid User".to_string(),
-                });
+                out.skip(alias, "Invalid User".to_string());
                 continue;
             }
             let mut private_key = None;
@@ -323,10 +324,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
             // would risk using a different route from the source configuration.
             if block.proxy_jump.as_deref().is_some_and(|v| !v.trim().is_empty())
                 && block.proxy_command.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-                out.skipped.push(SkippedImportEntry {
-                    label: alias,
-                    reason: "Both ProxyJump and ProxyCommand are set; their effective order cannot be imported safely".to_string(),
-                });
+                out.skip(
+                    alias,
+                    "Both ProxyJump and ProxyCommand are set; their effective order cannot be imported safely".to_string(),
+                );
                 continue;
             }
             let mut tunnel_host = None;
@@ -355,8 +356,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                         }
                     }
                     if parts.len() > 8 {
-                        out.skipped.push(SkippedImportEntry { label: format!("{alias} (ProxyJump {pj})"),
-                            reason: "At most eight SSH jumps can be imported".to_string() });
+                        out.skip(
+                            format!("{alias} (ProxyJump {pj})"),
+                            "At most eight SSH jumps can be imported".to_string(),
+                        );
                         continue;
                     }
                     let mut resolved = Vec::with_capacity(parts.len());
@@ -382,7 +385,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                         }
                     }
                     if let Some(reason) = route_error {
-                        out.skipped.push(SkippedImportEntry { label: format!("{alias} (ProxyJump {pj})"), reason: reason.to_string() });
+                        out.skip(format!("{alias} (ProxyJump {pj})"), reason.to_string());
                         continue;
                     }
                     if let Some((last_host, last_port, last_user, last_key)) = resolved.pop() {
@@ -417,22 +420,14 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 .filter(|cmd| !has_control_char(cmd));
 
             out.imported.push(ImportedSite {
-                source: "openssh".to_string(),
-                name: alias,
-                protocol: ProtocolScheme::Sftp,
-                host,
-                port,
-                username,
-                password: None,
-                private_key,
-                remote_directory: String::new(),
-                local_directory: String::new(),
-                tunnel_host,
-                tunnel_port,
-                tunnel_username,
-                tunnel_private_key,
-                tunnel_prior_hops,
-                proxy_command,
+                private_key: private_key,
+                tunnel_host: tunnel_host,
+                tunnel_port: tunnel_port,
+                tunnel_username: tunnel_username,
+                tunnel_private_key: tunnel_private_key,
+                tunnel_prior_hops: tunnel_prior_hops,
+                proxy_command: proxy_command,
+                ..ImportedSite::new("openssh", alias, ProtocolScheme::Sftp, host, port, username)
             });
         }
     }
@@ -491,10 +486,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     }
                     *ignored_scope = !skipped_patterns.is_empty();
                     if !skipped_patterns.is_empty() {
-                        report.skipped.push(SkippedImportEntry {
-                            label: skipped_patterns.join(" "),
-                            reason: "Wildcard or negated Host pattern".to_string(),
-                        });
+                        report.skip(
+                            skipped_patterns.join(" "),
+                            "Wildcard or negated Host pattern".to_string(),
+                        );
                     }
                     if !plain.is_empty() {
                         *current = Some(PendingBlock {
@@ -506,10 +501,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 "match" => {
                     *ignored_scope = true;
                     if let Some(block) = current.take() { blocks.push(block); }
-                    report.skipped.push(SkippedImportEntry {
-                        label: format!("Match {}", val_tokens.join(" ")),
-                        reason: "Conditional Match blocks are not supported".to_string(),
-                    });
+                    report.skip(
+                        format!("Match {}", val_tokens.join(" ")),
+                        "Conditional Match blocks are not supported".to_string(),
+                    );
                 }
                 "include" => {
                     if depth < MAX_INCLUDE_DEPTH {
@@ -532,11 +527,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                             continue;
                         }
                     }
-                    report.skipped.push(SkippedImportEntry {
-                        label: format!("Include {}", val_tokens.join(" ")),
-                        reason: "Include directives matched no readable files under ~/.ssh"
-                            .to_string(),
-                    });
+                    report.skip(
+                        format!("Include {}", val_tokens.join(" ")),
+                        "Include directives matched no readable files under ~/.ssh" .to_string(),
+                    );
                 }
                 "hostname" => {
                     if let Some(blk) = current.as_mut() {
@@ -601,10 +595,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
     );
     if let Some(block) = current { blocks.push(block); }
     if unknown_route {
-        report.skipped.push(SkippedImportEntry {
-            label: "OpenSSH configuration".to_string(),
-            reason: "A global, wildcard or Match proxy route cannot be applied safely; no sites imported".to_string(),
-        });
+        report.skip(
+            "OpenSSH configuration".to_string(),
+            "A global, wildcard or Match proxy route cannot be applied safely; no sites imported".to_string(),
+        );
         return report;
     }
 
@@ -735,10 +729,10 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
             }
         };
         if host.is_empty() || has_control_char(&host) || has_control_char(&name) {
-            report.skipped.push(SkippedImportEntry {
-                label: if name.is_empty() { "(unnamed)".to_string() } else { name },
-                reason: "Missing or invalid Host".to_string(),
-            });
+            report.skip(
+                if name.is_empty() { "(unnamed)".to_string() } else { name },
+                "Missing or invalid Host".to_string(),
+            );
             continue;
         }
 
@@ -749,10 +743,7 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
             "3" => ProtocolScheme::Ftpes,
             "4" => ProtocolScheme::Ftps,
             other => {
-                report.skipped.push(SkippedImportEntry {
-                    label: name,
-                    reason: format!("Unsupported FileZilla Protocol code: {other}"),
-                });
+                report.skip(name, format!("Unsupported FileZilla Protocol code: {other}"));
                 continue;
             }
         };
@@ -764,10 +755,7 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
             match port_raw.parse::<u16>() {
                 Ok(p) if p > 0 => p,
                 _ => {
-                    report.skipped.push(SkippedImportEntry {
-                        label: name,
-                        reason: format!("Invalid Port: {port_raw}"),
-                    });
+                    report.skip(name, format!("Invalid Port: {port_raw}"));
                     continue;
                 }
             }
@@ -779,10 +767,7 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
             username = "anonymous".to_string();
         }
         if has_control_char(&username) {
-            report.skipped.push(SkippedImportEntry {
-                label: name,
-                reason: "Invalid User".to_string(),
-            });
+            report.skip(name, "Invalid User".to_string());
             continue;
         }
 
@@ -819,66 +804,45 @@ pub fn parse_filezilla_xml(text: &str) -> Result<ImportReport, String> {
         let local_dir = child_text(server, "LocalDir");
 
         report.imported.push(ImportedSite {
-            source: "filezilla".to_string(),
-            name,
-            protocol,
-            host,
-            port,
-            username,
-            password,
-            private_key,
-            remote_directory: if has_control_char(&remote_dir) {
-                String::new()
-            } else {
-                remote_dir
-            },
-            local_directory: if has_control_char(&local_dir) {
-                String::new()
-            } else {
-                local_dir
-            },
-            tunnel_host: None,
-            tunnel_port: None,
-            tunnel_username: None,
-            tunnel_private_key: None,
-            tunnel_prior_hops: None,
-            proxy_command: None,
+            password: password,
+            private_key: private_key,
+            remote_directory: clean_imported_dir(remote_dir),
+            local_directory: clean_imported_dir(local_dir),
+            ..ImportedSite::new("filezilla", name, protocol, host, port, username)
         });
     }
 
     Ok(report)
 }
 
+/// Decodes one BOM-stripped UTF-16 body, converting each two-byte unit with
+/// `unit` (`u16::from_le_bytes` / `u16::from_be_bytes`).
+fn decode_utf16_import(
+    body: &[u8],
+    label: &str,
+    unit: fn([u8; 2]) -> u16,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    if body.len() % 2 != 0 {
+        return Err(format!(
+            "The UTF-16{label} import source has an odd byte length."
+        ));
+    }
+    let units = body.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+    let mut decoded = String::with_capacity(body.len() / 2);
+    for ch in char::decode_utf16(units) {
+        decoded.push(ch.map_err(|_| "The import source contains invalid UTF-16.".to_string())?);
+    }
+    Ok(zeroize::Zeroizing::new(decoded))
+}
+
 /// Decodes UTF-8 or UTF-16LE/BE (BOM-prefixed, as written by `.reg` exports)
 /// import bytes into a zeroizing string.
 pub fn decode_import_text_bytes(bytes: &[u8]) -> Result<zeroize::Zeroizing<String>, String> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        let body = &bytes[2..];
-        if body.len() % 2 != 0 {
-            return Err("The UTF-16LE import source has an odd byte length.".to_string());
-        }
-        let units = body
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
-        let mut decoded = String::with_capacity(body.len() / 2);
-        for ch in char::decode_utf16(units) {
-            decoded.push(ch.map_err(|_| "The import source contains invalid UTF-16.".to_string())?);
-        }
-        return Ok(zeroize::Zeroizing::new(decoded));
+        return decode_utf16_import(&bytes[2..], "LE", u16::from_le_bytes);
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        let body = &bytes[2..];
-        if body.len() % 2 != 0 {
-            return Err("The UTF-16BE import source has an odd byte length.".to_string());
-        }
-        let units = body
-            .chunks_exact(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
-        let mut decoded = String::with_capacity(body.len() / 2);
-        for ch in char::decode_utf16(units) {
-            decoded.push(ch.map_err(|_| "The import source contains invalid UTF-16.".to_string())?);
-        }
-        return Ok(zeroize::Zeroizing::new(decoded));
+        return decode_utf16_import(&bytes[2..], "BE", u16::from_be_bytes);
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "The import source is not UTF-8.".to_string())?;
@@ -946,7 +910,7 @@ fn accepts_import(report: &mut ImportReport, name: &str) -> bool {
     } else {
         return true;
     };
-    report.skipped.push(SkippedImportEntry { label: label.to_string(), reason });
+    report.skip(label.to_string(), reason);
     false
 }
 
@@ -968,18 +932,12 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         .filter(|s| !s.is_empty())
         .unwrap_or("ssh");
     if !proto.eq_ignore_ascii_case("ssh") {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: format!("Unsupported PuTTY protocol '{proto}'"),
-        });
+        report.skip(name, format!("Unsupported PuTTY protocol '{proto}'"));
         return;
     }
     let raw_host = blk.host_name.unwrap_or_default().trim().to_string();
     if raw_host.is_empty() {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: "Missing HostName".to_string(),
-        });
+        report.skip(name, "Missing HostName".to_string());
         return;
     }
     let mut username = blk.user_name.unwrap_or_default().trim().to_string();
@@ -992,10 +950,10 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         raw_host
     };
     if host.is_empty() || has_control_char(&host) || has_control_char(&username) {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: "HostName or UserName is empty or contains control characters".to_string(),
-        });
+        report.skip(
+            name,
+            "HostName or UserName is empty or contains control characters".to_string(),
+        );
         return;
     }
     let port_u32 = blk.port_number.unwrap_or(22);
@@ -1004,10 +962,7 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
     } else if let Ok(p) = u16::try_from(port_u32) {
         p
     } else {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: format!("Invalid PortNumber {port_u32}"),
-        });
+        report.skip(name, format!("Invalid PortNumber {port_u32}"));
         return;
     };
     let private_key = blk
@@ -1023,22 +978,9 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
     };
 
     report.imported.push(ImportedSite {
-        source: "putty".to_string(),
-        name,
-        protocol: ProtocolScheme::Sftp,
-        host,
-        port,
-        username,
-        password: None,
-        private_key,
-        remote_directory: String::new(),
-        local_directory: String::new(),
-        tunnel_host: None,
-        tunnel_port: None,
-        tunnel_username: None,
-        tunnel_private_key: None,
-        tunnel_prior_hops: None,
-        proxy_command,
+        private_key: private_key,
+        proxy_command: proxy_command,
+        ..ImportedSite::new("putty", name, ProtocolScheme::Sftp, host, port, username)
     });
 }
 
@@ -1190,10 +1132,10 @@ pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), Str
             continue;
         };
         let Ok(Some(raw)) = sshboss_platform::read_capped(file, MAX_INCLUDE_FILE_BYTES) else {
-            report.skipped.push(SkippedImportEntry {
-                label: decoded_name,
-                reason: "Session file could not be read or exceeds 256 KiB".to_string(),
-            });
+            report.skip(
+                decoded_name,
+                "Session file could not be read or exceeds 256 KiB".to_string(),
+            );
             continue;
         };
         total_bytes = total_bytes.saturating_add(raw.len());
@@ -1212,10 +1154,7 @@ pub fn read_putty_sessions_dir(dir: &Path) -> Result<(ImportReport, String), Str
                 report.imported.extend(sub.imported);
                 report.skipped.extend(sub.skipped);
             }
-            Err(reason) => report.skipped.push(SkippedImportEntry {
-                label: decoded_name,
-                reason,
-            }),
+            Err(reason) => report.skip(decoded_name, reason),
         }
     }
     let fingerprint = sshboss_crypto::digests::sha256_hex(&digest_buf);
@@ -1308,10 +1247,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
         let kind = sec.remote_type.unwrap_or_default().trim().to_ascii_lowercase();
         let username = sec.user.unwrap_or_default().trim().to_string();
         if has_control_char(&username) {
-            report.skipped.push(SkippedImportEntry {
-                label: name,
-                reason: "Username contains control characters".to_string(),
-            });
+            report.skip(name, "Username contains control characters".to_string());
             return;
         }
 
@@ -1319,10 +1255,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
             "sftp" | "ftp" => {
                 let host = sec.host.unwrap_or_default().trim().to_string();
                 if host.is_empty() || has_control_char(&host) {
-                    report.skipped.push(SkippedImportEntry {
-                        label: name,
-                        reason: "Missing or invalid host".to_string(),
-                    });
+                    report.skip(name, "Missing or invalid host".to_string());
                     return;
                 }
                 let (protocol, default_port) = if kind == "sftp" {
@@ -1338,10 +1271,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                     Some(raw_p) => match raw_p.parse::<u16>().ok().filter(|&p| p > 0) {
                         Some(p) => p,
                         None => {
-                            report.skipped.push(SkippedImportEntry {
-                                label: name,
-                                reason: format!("Invalid port '{raw_p}'"),
-                            });
+                            report.skip(name, format!("Invalid port '{raw_p}'"));
                             return;
                         }
                     },
@@ -1355,22 +1285,8 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                     None
                 };
                 report.imported.push(ImportedSite {
-                    source: "rclone".to_string(),
-                    name,
-                    protocol,
-                    host,
-                    port,
-                    username,
-                    password: None,
-                    private_key,
-                    remote_directory: String::new(),
-                    local_directory: String::new(),
-                    tunnel_host: None,
-                    tunnel_port: None,
-                    tunnel_username: None,
-                    tunnel_private_key: None,
-                    tunnel_prior_hops: None,
-                    proxy_command: None,
+                    private_key: private_key,
+                    ..ImportedSite::new("rclone", name, protocol, host, port, username)
                 });
             }
             "webdav" => {
@@ -1378,34 +1294,13 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                 let (protocol, host, port, remote_dir) = match parse_webdav_url(&raw_url) {
                     Ok(parsed) => parsed,
                     Err(reason) => {
-                        report.skipped.push(SkippedImportEntry {
-                            label: name,
-                            reason,
-                        });
+                        report.skip(name, reason);
                         return;
                     }
                 };
                 report.imported.push(ImportedSite {
-                    source: "rclone".to_string(),
-                    name,
-                    protocol,
-                    host,
-                    port,
-                    username,
-                    password: None,
-                    private_key: None,
-                    remote_directory: if has_control_char(&remote_dir) {
-                        String::new()
-                    } else {
-                        remote_dir
-                    },
-                    local_directory: String::new(),
-                    tunnel_host: None,
-                    tunnel_port: None,
-                    tunnel_username: None,
-                    tunnel_private_key: None,
-                    tunnel_prior_hops: None,
-                    proxy_command: None,
+                    remote_directory: clean_imported_dir(remote_dir),
+                    ..ImportedSite::new("rclone", name, protocol, host, port, username)
                 });
             }
             other => {
@@ -1414,10 +1309,7 @@ pub fn parse_rclone_config(text: &str, home_dir: Option<&Path>) -> Result<Import
                 } else {
                     format!("Unsupported rclone remote type '{other}'")
                 };
-                report.skipped.push(SkippedImportEntry {
-                    label: name,
-                    reason,
-                });
+                report.skip(name, reason);
             }
         }
     }
@@ -1591,10 +1483,7 @@ fn flush_ini_session_block(
         }
         7 => (ProtocolScheme::S3, 443u16),
         other => {
-            report.skipped.push(SkippedImportEntry {
-                label: name,
-                reason: format!("Unsupported FSProtocol '{other}'"),
-            });
+            report.skip(name, format!("Unsupported FSProtocol '{other}'"));
             return;
         }
     };
@@ -1606,10 +1495,10 @@ fn flush_ini_session_block(
     };
     let username = blk.user_name.unwrap_or_default().trim().to_string();
     if host.is_empty() || has_control_char(&host) || has_control_char(&username) {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: "HostName or UserName is empty or contains control characters".to_string(),
-        });
+        report.skip(
+            name,
+            "HostName or UserName is empty or contains control characters".to_string(),
+        );
         return;
     }
     let port_u32 = blk.port_number.unwrap_or(0);
@@ -1618,10 +1507,7 @@ fn flush_ini_session_block(
     } else if let Ok(p) = u16::try_from(port_u32) {
         p
     } else {
-        report.skipped.push(SkippedImportEntry {
-            label: name,
-            reason: format!("Invalid PortNumber {port_u32}"),
-        });
+        report.skip(name, format!("Invalid PortNumber {port_u32}"));
         return;
     };
 
@@ -1681,30 +1567,15 @@ fn flush_ini_session_block(
     };
 
     report.imported.push(ImportedSite {
-        source: "ini".to_string(),
-        name,
-        protocol,
-        host,
-        port,
-        username,
-        password,
-        private_key,
-        remote_directory: if has_control_char(&remote_directory) {
-            String::new()
-        } else {
-            remote_directory
-        },
-        local_directory: if has_control_char(&local_directory) {
-            String::new()
-        } else {
-            local_directory
-        },
-        tunnel_host,
-        tunnel_port,
-        tunnel_username,
-        tunnel_private_key,
-        tunnel_prior_hops: None,
-        proxy_command: None,
+        password: password,
+        private_key: private_key,
+        remote_directory: clean_imported_dir(remote_directory),
+        local_directory: clean_imported_dir(local_directory),
+        tunnel_host: tunnel_host,
+        tunnel_port: tunnel_port,
+        tunnel_username: tunnel_username,
+        tunnel_private_key: tunnel_private_key,
+        ..ImportedSite::new("ini", name, protocol, host, port, username)
     });
 }
 

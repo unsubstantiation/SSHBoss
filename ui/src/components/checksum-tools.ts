@@ -13,6 +13,7 @@ import {
   type ClipboardWriterLike,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { writeClipboardText } from '../platform/clipboard.js';
 import { joinPath } from '../platform/paths.js';
 
@@ -141,6 +142,7 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
     refreshPanes,
     apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const doc = (): Document => hostDocument(deps.doc);
   const promptUser = hostPrompt(deps.promptDialog);
   const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
@@ -307,7 +309,7 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
             names: checksumModalState.names,
           });
     if (!result || !result.success) {
-      toast(errorMessage(result && result.error, t('Cannot read the checksum.')), true);
+      toastError(result && result.error, t('Cannot read the checksum.'));
       return;
     }
     checksumModalState.algorithm = result.algorithm || alg;
@@ -442,7 +444,7 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
           };
     const res = await apiPost<SaveManifestResponse>(endpoint, payload);
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot save the checksum file.')), true);
+      toastError(res && res.error, t('Cannot save the checksum file.'));
       return;
     }
     toast(t('Saved checksum file "{name}".', { name: leaf }));
@@ -487,7 +489,7 @@ export function createChecksumToolsController(deps: ChecksumToolsDeps): Checksum
             names,
           });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot read the checksum.')), true);
+      toastError(result.error, t('Cannot read the checksum.'));
       return;
     }
     checksumModalState = {

@@ -36,7 +36,6 @@ fn application_selects_container_and_fails_closed() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "setup_required");
     assert!(!app.path().join("sshboss.dat").exists());
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"test password"}))).status, 200);
@@ -125,7 +124,6 @@ async fn x2go_bridge_endpoints_poll_write_and_close_the_right_tab() {
     let (client, mut server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let missing = svc.dispatch(request("GET", "/api/x2go/poll?tab=8", json!({})));
     assert_eq!(missing.status, 400);
     let mut header = [0u8; sshboss_proto::kdrive_wire::SERVER_HEADER_SIZE];
@@ -240,14 +238,13 @@ fn desktop_kind_recognizes_supported_protocols() {
 async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     for path in ["/api/desktop/check"] {
-        let reply = svc.dispatch_async(request(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
+        let reply = svc.dispatch_async(post(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
         assert_eq!(reply.status, 400, "{}", reply.payload);
     }
     for kind in ["x11", "x", "waypipe"] {
         for path in ["/api/desktop/check"] {
-            let reply = svc.dispatch_async(request(path, json!({"kind":kind, "host":"example.test"}))).await;
+            let reply = svc.dispatch_async(post(path, json!({"kind":kind, "host":"example.test"}))).await;
             assert_eq!(reply.status, 400, "{}", reply.payload);
         }
     }
@@ -327,8 +324,7 @@ async fn auto_reconnect_restores_only_enabled_previously_connected_identity() {
     let temp = tempfile::tempdir().unwrap();
     let svc = container_service(temp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let save = svc.dispatch(request("/api/sessions/save", json!({"name": "saved", "session": {
+    let save = svc.dispatch(post("/api/sessions/save", json!({"name": "saved", "session": {
         "protocol": "sftp", "host": "127.0.0.1", "port": 1, "username": "user",
         "auth_gssapi": false, "auto_reconnect": true, "auto_reconnect_seconds": 3600
     }})));
@@ -337,22 +333,22 @@ async fn auto_reconnect_restores_only_enabled_previously_connected_identity() {
     let site = store.find("saved").unwrap();
     assert!(auto_reconnect::enabled(site));
     assert_eq!(auto_reconnect::interval(site), 3600);
-    let empty = svc.dispatch_async(request("/api/auto-reconnect/tick", json!({}))).await;
+    let empty = svc.dispatch_async(post("/api/auto-reconnect/tick", json!({}))).await;
     assert!(empty.payload.get("attempted").is_none());
     let mut intentions = auto_reconnect::Intentions::new();
     intentions.insert("saved".into(), auto_reconnect::Identity::of(site));
     auto_reconnect::save(temp.path(), svc.secret_vault.as_ref(), &intentions).unwrap();
-    let first = svc.dispatch_async(request("/api/auto-reconnect/tick", json!({}))).await;
+    let first = svc.dispatch_async(post("/api/auto-reconnect/tick", json!({}))).await;
     assert_eq!(first.payload["attempted"], "saved");
-    let not_due = svc.dispatch_async(request("/api/auto-reconnect/tick", json!({}))).await;
+    let not_due = svc.dispatch_async(post("/api/auto-reconnect/tick", json!({}))).await;
     assert!(not_due.payload.get("attempted").is_none());
     let mut changed = intentions.clone();
     changed.get_mut("saved").unwrap().host = "different.example".into();
     auto_reconnect::save(temp.path(), svc.secret_vault.as_ref(), &changed).unwrap();
-    let mismatch = svc.dispatch_async(request("/api/auto-reconnect/tick", json!({}))).await;
+    let mismatch = svc.dispatch_async(post("/api/auto-reconnect/tick", json!({}))).await;
     assert!(mismatch.payload.get("attempted").is_none());
     auto_reconnect::save(temp.path(), svc.secret_vault.as_ref(), &intentions).unwrap();
-    let deleted = svc.dispatch(request("/api/sessions/delete", json!({"name": "saved"})));
+    let deleted = svc.dispatch(post("/api/sessions/delete", json!({"name": "saved"})));
     assert_eq!(deleted.status, 200, "{}", deleted.payload);
     assert!(auto_reconnect::load(temp.path(), svc.secret_vault.as_ref()).unwrap().is_empty());
 }
@@ -633,7 +629,6 @@ async fn workspace_round_trip_and_unavailable_actions_fail_closed() {
     let root = tmp.join("config");
     let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let first = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": left, "other_local_dir": right}))).await;
     let first_id = first.payload["tab"]["id"].as_u64().unwrap();
     let second = svc.dispatch_async(request("POST", "/api/tabs/local", json!({"local_dir": right, "other_local_dir": left}))).await;
@@ -1286,7 +1281,6 @@ async fn tabs_close_does_not_wait_for_a_parked_dial() {
     let local = tmp.join("local");
     std::fs::create_dir_all(&local).unwrap();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let dialing = svc.clone();
     // Long enough that a close which queues behind this dial cannot pass for
     // prompt, short enough that a regression costs seconds here instead of
@@ -1310,7 +1304,7 @@ async fn tabs_close_does_not_wait_for_a_parked_dial() {
     assert!(svc.state.lock().unwrap().dial_cancels.contains_key(&id),
         "the reservation was made without a way to cancel it");
     let started = std::time::Instant::now();
-    let closed = svc.dispatch_async(request("/api/tabs/close", json!({"tab": id}))).await;
+    let closed = svc.dispatch_async(post("/api/tabs/close", json!({"tab": id}))).await;
     let waited = started.elapsed();
     assert_eq!(closed.status, 200, "{}", closed.payload);
     assert!(waited < std::time::Duration::from_secs(5),
@@ -1545,15 +1539,14 @@ fn copied_session_preserves_secrets_and_blocks_tunnel_key_deletion() {
     site.tunnel.keyfile = Some(reference.to_string());
     store.upsert(site);
     store.save_to_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let copied = service.dispatch(request("/api/sessions/copy", json!({"source":"source", "name":"copy"})));
+    let copied = service.dispatch(post("/api/sessions/copy", json!({"source":"source", "name":"copy"})));
     assert_eq!(copied.status, 200, "{}", copied.payload);
-    assert_eq!(service.dispatch(request("/api/sessions/copy", json!({"source":"source", "name":"copy"}))).status, 409);
+    assert_eq!(service.dispatch(post("/api/sessions/copy", json!({"source":"source", "name":"copy"}))).status, 409);
     let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
     let copy = store.find("copy").unwrap();
     assert_eq!(copy.password.as_deref(), Some("secret"));
     assert_eq!(copy.tunnel.keyfile.as_deref(), Some(reference));
-    let blocked = service.dispatch(request("/api/vault/keys/delete", json!({"reference":reference,"confirm":true})));
+    let blocked = service.dispatch(post("/api/vault/keys/delete", json!({"reference":reference,"confirm":true})));
     assert_eq!(blocked.status, 409, "{}", blocked.payload);
     assert!(blocked.payload["error"].as_str().unwrap().contains("copy"));
 }
@@ -1564,7 +1557,6 @@ fn sessions_save_round_trip_stores_and_reports_the_key_password() {
     let _ = std::fs::remove_dir_all(&tmp);
     let svc = container_service(tmp.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let key_file = tmp.join("id_ed25519");
     std::fs::write(&key_file, b"-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-real-key\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
     let key_path = key_file.to_string_lossy().to_string();
@@ -2799,7 +2791,6 @@ fn attributes_that_could_not_be_applied_are_reported_once_with_a_count() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let marker = "sshboss-attribute-report-marker";
     let reports = || {
         svc.dispatch(request("GET", "/api/logs", json!({}))).payload["logs"]
@@ -2850,7 +2841,6 @@ fn a_leftover_decrypted_key_is_reported_once_in_the_user_log() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let leftover = tmp.path().join("credential-stage").join("stage-0f").join("savedkey-9a.key");
     let named = leftover.display().to_string();
     // Counted by this case's own path: the slot is process-wide and the
@@ -2888,7 +2878,6 @@ fn key_metadata_that_could_not_be_recorded_is_reported_once_by_the_next_call() {
     let _global_report_scope = GlobalReportTestScope::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     let marker = "sshboss-key-metadata-marker";
     let reports = || {
         svc.dispatch(request("GET", "/api/logs", json!({}))).payload["logs"]
@@ -2929,7 +2918,6 @@ fn key_metadata_that_could_not_be_recorded_is_reported_once_by_the_next_call() {
 fn a_gui_record_that_cannot_be_written_is_reported_once_to_the_user_log() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    let request = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
     // A log path under a regular file cannot be created, so every record is
     // dropped. The operation still succeeds; the dropping must not be quiet.
     std::fs::write(tmp.path().join("blocker"), b"not a directory").unwrap();

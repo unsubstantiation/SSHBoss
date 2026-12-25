@@ -3,13 +3,12 @@
 //! converter (`openssh-key-v1`).
 
 use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
-use aes::{Aes128, Aes192, Aes256};
+use aes::Aes256;
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use hmac::{Hmac, Mac};
-use md5::Md5;
 use num_bigint::BigUint;
 use sha1::{Digest as _, Sha1};
 use subtle::ConstantTimeEq;
@@ -856,187 +855,6 @@ pub fn ppk_to_openssh_pem(
     Ok(pem)
 }
 
-fn aes_cbc_decrypt_blocks<C>(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Zeroizing<Vec<u8>>
-where
-    C: BlockCipherDecrypt<BlockSize = aes::cipher::consts::U16> + KeyInit,
-{
-    let cipher = C::new_from_slice(key).expect("valid AES key length");
-    let mut plain = Zeroizing::new(vec![0u8; ciphertext.len()]);
-    let mut prev = *iv;
-    for (cipher_block, plain_block) in ciphertext
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .zip(plain.as_chunks_mut::<16>().0.iter_mut())
-    {
-        let mut block = Array::from(*cipher_block);
-        cipher.decrypt_block(&mut block);
-        for ((dst, &byte), &iv_byte) in plain_block.iter_mut().zip(block.iter()).zip(prev.iter()) {
-            *dst = byte ^ iv_byte;
-        }
-        prev = *cipher_block;
-        block.zeroize();
-    }
-    plain
-}
-
-fn wrap_pem_64(label: &str, der: &[u8]) -> Zeroizing<String> {
-    let b64 = Zeroizing::new(BASE64.encode(der));
-    let mut pem = Zeroizing::new(String::with_capacity(b64.len() + label.len() * 2 + 40));
-    pem.push_str("-----BEGIN ");
-    pem.push_str(label);
-    pem.push_str("-----\n");
-    for chunk in b64.as_bytes().chunks(64) {
-        pem.push_str(std::str::from_utf8(chunk).expect("ASCII base64"));
-        pem.push('\n');
-    }
-    pem.push_str("-----END ");
-    pem.push_str(label);
-    pem.push_str("-----\n");
-    pem
-}
-
-fn evp_bytes_to_key_md5(passphrase: &[u8], salt8: &[u8; 8], key_len: usize) -> Zeroizing<Vec<u8>> {
-    let mut derived = Zeroizing::new(Vec::with_capacity(key_len + 16));
-    let mut prev = Zeroizing::new(Vec::<u8>::new());
-    while derived.len() < key_len {
-        let mut h = Md5::new();
-        if !prev.is_empty() {
-            h.update(&*prev);
-        }
-        h.update(passphrase);
-        h.update(salt8);
-        let d: [u8; 16] = h.finalize().into();
-        prev.clear();
-        prev.extend_from_slice(&d);
-        derived.extend_from_slice(&d);
-    }
-    derived.truncate(key_len);
-    derived
-}
-
-/// Decrypts an OpenSSL RFC 1421 `Proc-Type: 4,ENCRYPTED` PEM private key
-/// (`DEK-Info: AES-{128,192,256}-CBC,<IV>`) into an unencrypted PEM string so
-/// downstream parsers (`russh::keys::decode_secret_key`) that only implement
-/// OpenSSH / PKCS#8 encryption can load Paramiko/OpenSSL traditional PEM keys.
-/// Returns `Ok(None)` when `pem_text` does not carry `Proc-Type: 4,ENCRYPTED`.
-pub fn decrypt_legacy_encrypted_pem(
-    pem_text: &str,
-    passphrase: &str,
-) -> Result<Option<Zeroizing<String>>, PpkError> {
-    if !pem_text.contains("Proc-Type:") || !pem_text.contains("DEK-Info:") {
-        return Ok(None);
-    }
-    let mut lines = pem_text.lines().map(|l| l.trim_end_matches('\r'));
-    let mut label_opt: Option<String> = None;
-    for l in lines.by_ref() {
-        let trimmed = l.trim();
-        if let Some(rest) = trimmed.strip_prefix("-----BEGIN ") {
-            if let Some(lbl) = rest.strip_suffix("-----") {
-                label_opt = Some(lbl.to_string());
-                break;
-            }
-        }
-    }
-    let Some(label) = label_opt else {
-        return Ok(None);
-    };
-    let end_marker = format!("-----END {label}-----");
-
-    let mut is_encrypted = false;
-    let mut dek_cipher = String::new();
-    let mut dek_iv_hex = String::new();
-    let mut b64_body = String::new();
-    let mut in_headers = true;
-
-    for l in lines {
-        let trimmed = l.trim();
-        if trimmed == end_marker {
-            break;
-        }
-        if in_headers {
-            if trimmed.is_empty() {
-                in_headers = false;
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                let k_low = k.trim().to_ascii_lowercase();
-                let v_trim = v.trim();
-                if k_low == "proc-type" && v_trim.to_ascii_uppercase().contains("ENCRYPTED") {
-                    is_encrypted = true;
-                } else if k_low == "dek-info" {
-                    if let Some((alg, ivh)) = v_trim.split_once(',') {
-                        dek_cipher = alg.trim().to_ascii_uppercase();
-                        dek_iv_hex = ivh.trim().to_string();
-                    }
-                }
-                continue;
-            }
-            in_headers = false;
-        }
-        b64_body.push_str(trimmed);
-    }
-
-    if !is_encrypted {
-        return Ok(None);
-    }
-    if passphrase.is_empty() {
-        return Err(PpkError::IntegrityCheckFailed);
-    }
-    let iv_vec = hex_decode(&dek_iv_hex)
-        .ok_or_else(|| PpkError::InvalidFormat("Invalid hex IV in DEK-Info header".to_string()))?;
-    let iv: [u8; 16] = iv_vec
-        .try_into()
-        .map_err(|_| PpkError::InvalidFormat("Unsupported DEK-Info IV length".to_string()))?;
-    let salt8: [u8; 8] = iv[..8].try_into().expect("8-byte salt");
-
-    let ciphertext = BASE64
-        .decode(b64_body.as_bytes())
-        .map_err(|_| PpkError::InvalidFormat("Invalid base64 in encrypted PEM".to_string()))?;
-    if ciphertext.is_empty() || (ciphertext.len() % 16) != 0 {
-        return Err(PpkError::InvalidFormat(
-            "Invalid ciphertext block length in encrypted PEM".to_string(),
-        ));
-    }
-
-    let plain = match dek_cipher.as_str() {
-        "AES-128-CBC" => {
-            let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 16);
-            aes_cbc_decrypt_blocks::<Aes128>(&key, &iv, &ciphertext)
-        }
-        "AES-192-CBC" => {
-            let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 24);
-            aes_cbc_decrypt_blocks::<Aes192>(&key, &iv, &ciphertext)
-        }
-        "AES-256-CBC" => {
-            let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &salt8, 32);
-            let aes_key: &[u8; 32] = (&key[..32]).try_into().expect("32-byte key");
-            aes256_cbc_decrypt_nopad(aes_key, &iv, &ciphertext)?
-        }
-        other => {
-            return Err(PpkError::UnsupportedAlgorithm(format!(
-                "Unsupported PEM DEK-Info cipher: {other}"
-            )));
-        }
-    };
-
-    let pad_len = *plain.last().unwrap_or(&0) as usize;
-    if pad_len == 0 || pad_len > 16 || pad_len > plain.len() {
-        return Err(PpkError::IntegrityCheckFailed);
-    }
-    let msg_len = plain.len() - pad_len;
-    for &b in &plain[msg_len..] {
-        if b as usize != pad_len {
-            return Err(PpkError::IntegrityCheckFailed);
-        }
-    }
-    if msg_len < 4 || plain[0] != 0x30 {
-        return Err(PpkError::IntegrityCheckFailed);
-    }
-
-    Ok(Some(wrap_pem_64(&label, &plain[..msg_len])))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,39 +1024,6 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         assert_eq!(
             parse_ppk_str(&unsafe_ppk).unwrap_err(),
             PpkError::UnsafeArgon2Parameters
-        );
-    }
-
-    #[test]
-    fn encrypted_rfc_1421_pem_decrypts_and_refuses_a_wrong_password() {
-        // Construct an RFC 1421 `Proc-Type: 4,ENCRYPTED` `AES-256-CBC` PEM and decrypt it
-        let dummy_der = [0x30, 0x03, 0x02, 0x01, 0x00];
-        let iv = [0x11u8; 16];
-        let salt8: [u8; 8] = iv[..8].try_into().unwrap();
-        let dk = evp_bytes_to_key_md5(b"pem-pass", &salt8, 32);
-        let aes_key: &[u8; 32] = (&dk[..32]).try_into().unwrap();
-        // One PKCS#7-padded CBC block.
-        let mut block = [11u8; 16];
-        block[..5].copy_from_slice(&dummy_der);
-        for (byte, iv_byte) in block.iter_mut().zip(iv) { *byte ^= iv_byte; }
-        let mut ct = Array::from(block);
-        Aes256::new_from_slice(aes_key).unwrap().encrypt_block(&mut ct);
-        let legacy_pem = format!(
-            "-----BEGIN RSA PRIVATE KEY-----\n\
-             Proc-Type: 4,ENCRYPTED\n\
-             DEK-Info: AES-256-CBC,{}\n\n\
-             {}\n\
-             -----END RSA PRIVATE KEY-----\n",
-            hex_encode(&iv),
-            BASE64.encode(&ct)
-        );
-        let decrypted = decrypt_legacy_encrypted_pem(&legacy_pem, "pem-pass")
-            .expect("decrypt ok")
-            .expect("was legacy encrypted");
-        assert_eq!(&*decrypted, &*wrap_pem_64("RSA PRIVATE KEY", &dummy_der));
-        assert_eq!(
-            decrypt_legacy_encrypted_pem(&legacy_pem, "wrong-pass"),
-            Err(PpkError::IntegrityCheckFailed)
         );
     }
 

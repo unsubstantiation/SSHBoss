@@ -222,21 +222,12 @@ where
 
     let req = build_socks5_connect_request(&target_host, dest_port, true)?;
 
-    if auth.is_some() {
-        stream
-            .write_all(&[0x05, 0x01, 0x02])
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SOCKS5 greeting write failed: {e}")))?;
+    let greeting = if auth.is_some() {
+        [0x05u8, 0x01, 0x02]
     } else {
-        stream
-            .write_all(&[0x05, 0x01, 0x00])
-            .await
-            .map_err(|e| ProtoError::Transport(format!("SOCKS5 greeting write failed: {e}")))?;
-    }
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SOCKS5 greeting flush failed: {e}")))?;
+        [0x05, 0x01, 0x00]
+    };
+    crate::write_flush(stream, &greeting, "SOCKS5 greeting").await?;
 
     let mut method_reply = [0u8; 2];
     stream
@@ -270,14 +261,7 @@ where
             subneg.extend_from_slice(user.as_bytes());
             subneg.push(pass.len() as u8);
             subneg.extend_from_slice(pass.as_bytes());
-            stream
-                .write_all(&subneg)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("SOCKS5 auth write failed: {e}")))?;
-            stream
-                .flush()
-                .await
-                .map_err(|e| ProtoError::Transport(format!("SOCKS5 auth flush failed: {e}")))?;
+            crate::write_flush(stream, &subneg, "SOCKS5 auth").await?;
             let mut auth_reply = [0u8; 2];
             stream
                 .read_exact(&mut auth_reply)
@@ -301,14 +285,7 @@ where
         }
     }
 
-    stream
-        .write_all(&req)
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SOCKS5 CONNECT write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SOCKS5 CONNECT flush failed: {e}")))?;
+    crate::write_flush(stream, &req, "SOCKS5 CONNECT").await?;
 
     let mut hdr = [0u8; 4];
     stream
@@ -407,14 +384,7 @@ where
         pkt.push(0x00);
     }
 
-    stream
-        .write_all(&pkt)
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SOCKS4 request write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProtoError::Transport(format!("SOCKS4 request flush failed: {e}")))?;
+    crate::write_flush(stream, &pkt, "SOCKS4 request").await?;
 
     let mut reply = [0u8; 8];
     stream
@@ -458,14 +428,7 @@ where
     }
     req.push_str("\r\n");
 
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| ProtoError::Transport(format!("HTTP CONNECT write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProtoError::Transport(format!("HTTP CONNECT flush failed: {e}")))?;
+    crate::write_flush(stream, req.as_bytes(), "HTTP CONNECT").await?;
 
     let mut response = Vec::with_capacity(256);
     let mut byte = [0u8; 1];

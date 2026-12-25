@@ -347,6 +347,25 @@ impl Default for S3ConnectConfig {
     }
 }
 
+/// Reads an S3 error response body and parses it into the typed error.
+async fn s3_error_from_response(resp: reqwest::Response) -> ProtoError {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    parse_s3_error_xml(status, &body)
+}
+
+/// Refuses a non-success S3 HEAD response with the shared failure line.
+fn ensure_s3_head_success(resp: &reqwest::Response, remote_path: &str) -> Result<(), ProtoError> {
+    let status = resp.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(ProtoError::Transport(format!(
+            "S3 HEAD '{remote_path}' failed with HTTP {status}."
+        )))
+    }
+}
+
 fn parse_s3_error_xml(status: reqwest::StatusCode, body: &str) -> ProtoError {
     if reject_xxe_declarations(body).is_ok() {
         if let Ok(doc) = roxmltree::Document::parse(body) {
@@ -978,12 +997,7 @@ impl S3Session {
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "S3 HEAD '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
+        ensure_s3_head_success(&resp, remote_path)?;
         Ok(Some(resp))
     }
 
@@ -1013,12 +1027,7 @@ impl S3Session {
                 "S3 version '{version_id}' of '{remote_path}' is a delete marker and cannot be downloaded."
             )));
         }
-        if !resp.status().is_success() {
-            return Err(ProtoError::Transport(format!(
-                "S3 HEAD '{remote_path}' failed with HTTP {}.",
-                resp.status()
-            )));
-        }
+        ensure_s3_head_success(&resp, remote_path)?;
         let size = header_text(&resp, "content-length")
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
@@ -1071,8 +1080,7 @@ impl S3Session {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         Ok(())
     }
@@ -1715,9 +1723,7 @@ impl RemoteSession for S3Session {
             .send_signed(Method::GET, Some(&bucket), "", &qp, &[], Vec::new())
             .await?;
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         let xml = resp.text().await
             .map_err(|e| ProtoError::Transport(format!("Reading S3 prefix lookup failed: {e}")))?;
@@ -1833,9 +1839,7 @@ impl RemoteSession for S3Session {
                 )));
             }
             if head.status().as_u16() != 404 {
-                let status = head.status();
-                let body = head.text().await.unwrap_or_default();
-                return Err(parse_s3_error_xml(status, &body));
+                return Err(s3_error_from_response(head).await);
             }
             // CreateBucket (`PUT /bucket`), sending LocationConstraint outside us-east-1.
             let (hdrs, req_body) = if self.region.is_empty()
@@ -1857,8 +1861,7 @@ impl RemoteSession for S3Session {
                 .await?;
             let status = resp.status();
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                return Err(parse_s3_error_xml(status, &body));
+                return Err(s3_error_from_response(resp).await);
             }
             return Ok(());
         }
@@ -1882,8 +1885,7 @@ impl RemoteSession for S3Session {
             )));
         }
         if status.as_u16() != 200 {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         Ok(())
     }
@@ -1915,8 +1917,7 @@ impl RemoteSession for S3Session {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         Ok(())
     }
@@ -2091,12 +2092,10 @@ impl RemoteSession for S3Session {
             )));
         }
         if opts.resume_offset > 0 && status.as_u16() != 206 {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
 
         let content_len = resp.content_length().unwrap_or(0);
@@ -2274,8 +2273,7 @@ impl RemoteSession for S3Session {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(parse_s3_error_xml(status, &body));
+            return Err(s3_error_from_response(resp).await);
         }
         if let Some(cb) = progress {
             cb(total, total);

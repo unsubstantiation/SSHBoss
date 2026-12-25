@@ -6,12 +6,11 @@
  */
 
 import {
-  hostConfirm,
-  hostDocument,
-  hostPrompt,
+  controllerEnv,
   type ConfirmDialog,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 
 export type CustomCommandSide = 'local' | 'remote';
 
@@ -92,10 +91,9 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
     refreshPanes,
     apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
 
-  const doc = hostDocument(deps.doc);
-  const promptUser = hostPrompt(deps.promptDialog);
-  const confirmUser = hostConfirm(deps.confirmDialog);
+  const { doc, promptUser, confirmUser } = controllerEnv(deps);
 
   let customCommands: CustomCommandTemplate[] = [];
   let selectedCustomCommand: string | null = null;
@@ -210,7 +208,7 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
       Object.assign({ action: 'save' }, form),
     );
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot save the command.')), true);
+      toastError(result.error, t('Cannot save the command.'));
       return;
     }
     customCommands = result.commands || [];
@@ -232,7 +230,7 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
       name,
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot remove the command.')), true);
+      toastError(result.error, t('Cannot remove the command.'));
       return;
     }
     customCommands = result.commands || [];
@@ -398,7 +396,7 @@ export function createCustomCommandsController(deps: CustomCommandsDeps) {
     const result = await apiPost<CustomCommandsApiResponse>('/api/custom-commands', runBody);
     if (!result.success) {
       if (resultEl) resultEl.textContent = '';
-      toast(errorMessage(result.error, t('Cannot run the command.')), true);
+      toastError(result.error, t('Cannot run the command.'));
       return;
     }
     if (resultEl) resultEl.textContent = '';

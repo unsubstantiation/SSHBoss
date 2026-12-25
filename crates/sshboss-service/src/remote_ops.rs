@@ -1,7 +1,36 @@
 //! Remote filesystem, S3, WebDAV, workspace, and keep-up-to-date operations.
 
 use super::*;
-use super::recursive_touch::{MAX_TOUCH_DEPTH, MAX_TOUCH_ITEMS};
+use crate::ops::scan_size_body;
+
+use super::recursive_touch::{collect_touch_targets, TouchWalk};
+
+/// Remote children for the postorder touch walk.
+struct RemoteTouchWalk<'a>(&'a dyn sshboss_proto::RemoteSession);
+
+impl TouchWalk for RemoteTouchWalk<'_> {
+    type Path = String;
+
+    async fn children(&self, path: &String) -> Result<Vec<(String, bool)>, (u16, String)> {
+        let list = self
+            .0
+            .list_dir(path)
+            .await
+            .map_err(|e| (400, e.to_string()))?;
+        let mut children = Vec::new();
+        for child in list {
+            if child.name == "." || child.name == ".." || child.is_symlink {
+                continue;
+            }
+            let Ok(leaf) = ops::validate_leaf_name(&child.name) else {
+                continue;
+            };
+            children.push((join_remote_path(path, &leaf), child.is_dir));
+        }
+        Ok(children)
+    }
+}
+
 
 /// Strict destination/leaf policy shared with the engine's tree walker. Error
 /// wording stays with each endpoint; the permitted single-component shape does
@@ -90,43 +119,12 @@ impl CommanderService {
         session: &dyn sshboss_proto::RemoteSession,
         root: &str,
     ) -> (u64, u64, u64, bool) {
-        const MAX_DEPTH: usize = 64;
-        const MAX_ENTRIES: usize = 25_000;
-        let mut total_size = 0u64;
-        let mut file_count = 0u64;
-        let mut dir_count = 0u64;
-        let mut scanned = 0usize;
-        let mut truncated = false;
-        let mut stack: Vec<(String, usize)> = vec![(root.to_string(), 0)];
-        while let Some((dir_path, depth)) = stack.pop() {
-            if depth > MAX_DEPTH {
-                truncated = true;
-                continue;
-            }
-            let Ok(children) = session.list_dir(&dir_path).await else {
-                truncated = true;
-                continue;
-            };
-            for child in children {
-                if child.name == "." || child.name == ".." || child.is_symlink {
-                    continue;
-                }
-                scanned += 1;
-                if scanned > MAX_ENTRIES {
-                    truncated = true;
-                    return (total_size, file_count, dir_count, truncated);
-                }
-                if child.is_dir {
-                    dir_count = dir_count.saturating_add(1);
-                    let sub = join_remote_path(&dir_path, &child.name);
-                    stack.push((sub, depth + 1));
-                } else {
-                    file_count = file_count.saturating_add(1);
-                    total_size = total_size.saturating_add(child.size);
-                }
-            }
-        }
-        (total_size, file_count, dir_count, truncated)
+        scan_size_body!(
+            root,
+            |dir: &str| session.list_dir(dir),
+            join_remote_path,
+            .await
+        )
     }
 
     pub(crate) async fn open_workspace_async(&self, body: Value) -> ApiReply {
@@ -1306,50 +1304,11 @@ impl CommanderService {
                 );
             }
             if recursive && entry.is_dir {
-                let mut stack: Vec<(String, usize, bool)> = vec![(root_path, 0, false)];
-                while let Some((cur_path, depth, visited_children)) = stack.pop() {
-                    if postorder_targets.len() >= MAX_TOUCH_ITEMS {
-                        return api_error(
-                            400,
-                            format!("Recursive timestamp limit ({MAX_TOUCH_ITEMS} entries) reached."),
-                        );
-                    }
-                    if visited_children {
-                        postorder_targets.push(cur_path);
-                        continue;
-                    }
-                    if depth >= MAX_TOUCH_DEPTH {
-                        return api_error(
-                            400,
-                            format!("Directory nesting limit ({MAX_TOUCH_DEPTH}) exceeded."),
-                        );
-                    }
-                    let children = match session.list_dir(&cur_path).await {
-                        Ok(list) => list,
-                        Err(error) => return api_error(400, error.to_string()),
-                    };
-                    stack.push((cur_path.clone(), depth, true));
-                    for child in children {
-                        if child.name == "." || child.name == ".." || child.is_symlink {
-                            continue;
-                        }
-                        let Ok(child_leaf) = ops::validate_leaf_name(&child.name) else {
-                            continue;
-                        };
-                        let child_path = join_remote_path(&cur_path, &child_leaf);
-                        if child.is_dir {
-                            stack.push((child_path, depth + 1, false));
-                        } else {
-                            if postorder_targets.len() >= MAX_TOUCH_ITEMS {
-                                return api_error(
-                                    400,
-                                    format!("Recursive timestamp limit ({MAX_TOUCH_ITEMS} entries) reached."),
-                                );
-                            }
-                            postorder_targets.push(child_path);
-                        }
-                    }
-                }
+                let walked = match collect_touch_targets(&RemoteTouchWalk(session), root_path).await {
+                    Ok(walked) => walked,
+                    Err((status, message)) => return api_error(status, message),
+                };
+                postorder_targets.extend(walked);
             } else {
                 postorder_targets.push(root_path);
             }

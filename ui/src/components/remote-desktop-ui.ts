@@ -10,6 +10,7 @@ import { isAndroidHost } from '../platform/capabilities.js';
 import {
   base64ShellCommand,
   copyScriptToClipboard,
+  applyInstallerScriptToolbar,
   installerScriptToolbarState,
   requestInstallerScriptSave,
 } from '../platform/installer-script.js';
@@ -21,6 +22,7 @@ import {
   hostWindow,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import type { DesktopCheckResponse } from '../types/api.js';
 
 export interface RemoteDesktopOptionLike {
@@ -190,6 +192,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     normalizeScriptText, utf8ToBase64, openTerminal, openModal, closeModal,
     toast, errorMessage, apiGet, apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
   const getWin = (): Window & { SSHBossCore?: RemoteDesktopCoreGlobals } =>
     hostWindow<Window & { SSHBossCore?: RemoteDesktopCoreGlobals }>(deps.win);
   const getDoc = (): Document => hostDocument(deps.doc);
@@ -384,12 +387,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const current = getScriptEditorValue('remoteDesktopScript');
     const info = activeRemoteDesktopScriptInfo();
     const toolbar = installerScriptToolbarState(current, info, t);
-    const stateEl = $('remoteDesktopScriptState');
-    const saveBtn = $('remoteDesktopSaveScriptBtn');
-    const resetBtn = $('remoteDesktopResetScriptBtn');
-    if (stateEl) stateEl.textContent = toolbar.message;
-    if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
-    if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
+    applyInstallerScriptToolbar(toolbar, $, {
+      state: 'remoteDesktopScriptState', save: 'remoteDesktopSaveScriptBtn', reset: 'remoteDesktopResetScriptBtn',
+    });
   }
 
   function onRemoteDesktopScriptInput(): void {
@@ -411,7 +411,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         is_custom?: boolean;
       }>('/api/desktop/install-script?kind=' + encodeURIComponent(target));
       if (!data || !data.success) {
-        toast(errorMessage(data && data.error, t('Cannot load the installer script.')), true);
+        toastError(data && data.error, t('Cannot load the installer script.'));
         return false;
       }
       remoteDesktopState.loadedScriptMeta = Object.assign({}, data, { target });
@@ -784,7 +784,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       session_id: sessionId,
     });
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot terminate the X2Go session.')), true);
+      toastError(res && res.error, t('Cannot terminate the X2Go session.'));
       return;
     }
     toast(t('Terminated X2Go session {session}.', { session: sessionId }));
@@ -913,7 +913,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const viewer = new Viewer(surface, { get: path => apiGet(path), post: (path, body) => apiPost(path, body) }, run.tab, error => {
         if (rdpViewerRun !== run) return;
         closeBuiltinRdp();
-        toast(errorMessage(error.message, t('The RDP viewer session ended.')), true);
+        toastError(error.message, t('The RDP viewer session ended.'));
       }, () => {
         if (rdpViewerRun !== run) return;
         const status = $('rdpViewerStatus'); if (status) status.textContent = t('RDP desktop');
@@ -935,7 +935,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     } catch (error) {
       if (rdpViewerRun !== run) return;
       closeBuiltinRdp();
-      toast(errorMessage(error instanceof Error ? error.message : '', t('Could not open the RDP viewer.')), true);
+      toastError(error instanceof Error ? error.message : '', t('Could not open the RDP viewer.'));
     }
   }
 
@@ -973,7 +973,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         generation: run.generation,
       });
       if (!res || !res.success) {
-        toast(errorMessage(res && res.error, t('Cannot suspend the X2Go session.')), true);
+        toastError(res && res.error, t('Cannot suspend the X2Go session.'));
       } else {
         toast(t('Suspended X2Go session.'));
       }
@@ -1060,7 +1060,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       text: text || '',
     });
     if (!res || !res.success) {
-      toast(errorMessage(res && res.error, t('Cannot send clipboard to X2Go.')), true);
+      toastError(res && res.error, t('Cannot send clipboard to X2Go.'));
     } else {
       toast(t('Clipboard sent to X2Go.'));
     }
@@ -1118,7 +1118,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         const endpoint = run.resumed && (failed || run.failed) ? '/api/x2go/suspend' : '/api/x2go/close';
         void apiPost<{ success?: boolean; error?: unknown }>(endpoint, { tab: run.tab, generation: run.generation })
           .then(result => {
-            if (!result || !result.success) toast(errorMessage(result && result.error, t('X2Go cleanup could not be confirmed.')), true);
+            if (!result || !result.success) toastError(result && result.error, t('X2Go cleanup could not be confirmed.'));
           })
           .catch(() => toast(t('X2Go cleanup could not be confirmed.'), true))
           .finally(() => {
@@ -1206,7 +1206,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
           if (!run.cancelled) run.timer = setTimeout(() => { void poll(); }, reply.message ? 0 : 100);
         } catch (error) {
           if (!run.cancelled) {
-            toast(errorMessage(String(error), t('The X2Go viewer session ended.')), true);
+            toastError(String(error), t('The X2Go viewer session ended.'));
             closeX2GoViewer(true);
           }
         }
@@ -1214,7 +1214,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       void poll();
     } catch (error) {
       if (!run.cancelled) {
-        toast(errorMessage(String(error), t('Could not open X2Go.')), true);
+        toastError(String(error), t('Could not open X2Go.'));
         closeX2GoViewer();
       }
       if (!run.opened && x2goViewerRun === run) x2goViewerRun = null;

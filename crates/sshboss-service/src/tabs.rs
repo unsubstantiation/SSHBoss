@@ -272,6 +272,24 @@ fn u16_field(obj: &Value, key: &str, default: u16) -> Result<u16, String> {
     u16::try_from(number).map_err(|_| format!("Port {number} is out of range (1..65535)."))
 }
 
+/// Trims a raw field already present in `spec`, rejecting control
+/// characters with `control_msg` and dropping the field when empty.
+fn normalize_raw_field(spec: &mut ParsedSiteSpec, key: &str, control_msg: &str) -> Result<(), String> {
+    let Some(val) = spec.raw_fields.get(key).cloned() else {
+        return Ok(());
+    };
+    let trimmed = val.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(control_msg.to_string());
+    }
+    if trimmed.is_empty() {
+        spec.raw_fields.remove(key);
+    } else {
+        spec.raw_fields.insert(key.to_string(), trimmed.to_string());
+    }
+    Ok(())
+}
+
 /// Parses a GUI session JSON object (optionally inheriting stored credentials
 /// from `site_name` when `password` is omitted) into a validated `ParsedSiteSpec`.
 pub fn parse_gui_session_spec(
@@ -608,16 +626,12 @@ pub fn parse_gui_session_spec(
     }
     if protocol != ProtocolScheme::Local {
         spec.raw_fields.remove("other_local_dir");
-    } else if let Some(other_dir) = spec.raw_fields.get("other_local_dir").cloned() {
-        let trimmed = other_dir.trim();
-        if trimmed.chars().any(char::is_control) {
-            return Err("The other_local_dir must not contain control characters.".to_string());
-        }
-        if trimmed.is_empty() {
-            spec.raw_fields.remove("other_local_dir");
-        } else {
-            spec.raw_fields.insert("other_local_dir".to_string(), trimmed.to_string());
-        }
+    } else {
+        normalize_raw_field(
+            &mut spec,
+            "other_local_dir",
+            "The other_local_dir must not contain control characters.",
+        )?;
     }
     if session.get("alt_hostname").is_some_and(|v| !v.is_string()) ||
         session.get("alt_fallback").is_some_and(|v| !v.is_boolean()) {
@@ -661,17 +675,11 @@ pub fn parse_gui_session_spec(
         "s3_sse_kms_key_id",
         "s3_metadata",
     ] {
-        if let Some(val) = spec.raw_fields.get(s3_opt).cloned() {
-            let trimmed = val.trim();
-            if trimmed.chars().any(char::is_control) {
-                return Err(format!("S3 option '{s3_opt}' contains invalid control characters."));
-            }
-            if trimmed.is_empty() {
-                spec.raw_fields.remove(s3_opt);
-            } else {
-                spec.raw_fields.insert(s3_opt.to_string(), trimmed.to_string());
-            }
-        }
+        normalize_raw_field(
+            &mut spec,
+            s3_opt,
+            &format!("S3 option '{s3_opt}' contains invalid control characters."),
+        )?;
     }
     if let Some(proto_val) = spec.raw_fields.get("s3_protocol").cloned() {
         let trimmed = proto_val.trim();
@@ -789,18 +797,11 @@ pub fn parse_gui_session_spec(
                 .insert("ftp_force_pasv_ip".to_string(), normalized.to_string());
         }
     }
-    if let Some(acct_val) = spec.raw_fields.get("ftp_account").cloned() {
-        let trimmed = acct_val.trim();
-        if trimmed.chars().any(char::is_control) {
-            return Err("FTP account must not contain control characters.".to_string());
-        }
-        if trimmed.is_empty() {
-            spec.raw_fields.remove("ftp_account");
-        } else {
-            spec.raw_fields
-                .insert("ftp_account".to_string(), trimmed.to_string());
-        }
-    }
+    normalize_raw_field(
+        &mut spec,
+        "ftp_account",
+        "FTP account must not contain control characters.",
+    )?;
     if let Some(color_val) = spec.raw_fields.get("color").cloned() {
         let trimmed = color_val.trim();
         if trimmed.is_empty() {
@@ -815,17 +816,11 @@ pub fn parse_gui_session_spec(
             return Err("Session color must be empty or a 6-digit hex color (#rrggbb).".to_string());
         }
     }
-    if let Some(note_val) = spec.raw_fields.get("note").cloned() {
-        let trimmed = note_val.trim();
-        if trimmed.chars().any(char::is_control) {
-            return Err("Session note must not contain control characters.".to_string());
-        }
-        if trimmed.is_empty() {
-            spec.raw_fields.remove("note");
-        } else {
-            spec.raw_fields.insert("note".to_string(), trimmed.to_string());
-        }
-    }
+    normalize_raw_field(
+        &mut spec,
+        "note",
+        "Session note must not contain control characters.",
+    )?;
     for desktop_opt in [
         "rdp_domain",
         "rdp_security",
@@ -834,17 +829,11 @@ pub fn parse_gui_session_spec(
         "x2go_link",
         "x2go_pack",
     ] {
-        if let Some(val) = spec.raw_fields.get(desktop_opt).cloned() {
-            let trimmed = val.trim();
-            if trimmed.chars().any(char::is_control) {
-                return Err(format!("Desktop option '{desktop_opt}' contains invalid control characters."));
-            }
-            if trimmed.is_empty() {
-                spec.raw_fields.remove(desktop_opt);
-            } else {
-                spec.raw_fields.insert(desktop_opt.to_string(), trimmed.to_string());
-            }
-        }
+        normalize_raw_field(
+            &mut spec,
+            desktop_opt,
+            &format!("Desktop option '{desktop_opt}' contains invalid control characters."),
+        )?;
     }
     if let Some(depth) = spec.raw_fields.get("rdp_color_depth").cloned() {
         let trimmed = depth.trim();
@@ -881,19 +870,11 @@ pub fn parse_gui_session_spec(
         "max_tls_version",
         "pinned_public_key",
     ] {
-        if let Some(val) = spec.raw_fields.get(tls_key).cloned() {
-            let trimmed = val.trim();
-            if trimmed.chars().any(char::is_control) {
-                return Err(format!(
-                    "TLS option '{tls_key}' contains invalid control characters."
-                ));
-            }
-            if trimmed.is_empty() {
-                spec.raw_fields.remove(tls_key);
-            } else {
-                spec.raw_fields.insert(tls_key.to_string(), trimmed.to_string());
-            }
-        }
+        normalize_raw_field(
+            &mut spec,
+            tls_key,
+            &format!("TLS option '{tls_key}' contains invalid control characters."),
+        )?;
     }
 
     if let Some(mosh_port) = spec.raw_fields.get("mosh_port").cloned() {

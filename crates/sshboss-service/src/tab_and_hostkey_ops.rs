@@ -598,10 +598,11 @@ impl CommanderService {
 
     pub(crate) fn handle_hostkeys_get(&self) -> ApiReply {
         let config_root = self.config_root();
-        match self.secret_vault.status(&config_root) {
-            Ok("unlocked") => {}
-            Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
-            Err(error) => return api_error(500, error.to_string()),
+        if let Err(reply) = self.require_unlocked_vault(
+            &config_root,
+            "Unlock the local vault before managing SSH host keys.",
+        ) {
+            return reply;
         }
         match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => ApiReply {
@@ -615,10 +616,11 @@ impl CommanderService {
     pub(crate) fn handle_hostkeys_post(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let config_root = self.config_root();
-        match self.secret_vault.status(&config_root) {
-            Ok("unlocked") => {}
-            Ok(_) => return api_error(423, "Unlock the local vault before managing SSH host keys."),
-            Err(error) => return api_error(500, error.to_string()),
+        if let Err(reply) = self.require_unlocked_vault(
+            &config_root,
+            "Unlock the local vault before managing SSH host keys.",
+        ) {
+            return reply;
         }
         let mut cache = match sshboss_engine::hostkeys::HostKeyCache::load(&config_root, self.secret_vault.as_ref()) {
             Ok(cache) => cache,

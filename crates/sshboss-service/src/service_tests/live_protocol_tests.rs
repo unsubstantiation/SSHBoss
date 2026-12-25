@@ -27,16 +27,15 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_port = dead.local_addr().unwrap().port();
     drop(dead);
-    let saved = svc.dispatch(request("/api/sessions/save", json!({"name": "fallback", "session": {
+    let saved = svc.dispatch(post("/api/sessions/save", json!({"name": "fallback", "session": {
         "protocol": "ftp", "host": "127.0.0.1", "port": dead_port, "username": "user",
         "alt_hostname": "127.0.0.1", "alt_port": port, "alt_fallback": true, "initial_dir": "/"
     }})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
-    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"name": "fallback", "site_name": "fallback", "session": {}}))).await;
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({"name": "fallback", "site_name": "fallback", "session": {}}))).await;
     assert_eq!(opened.status, 200, "{}", opened.payload);
     assert_eq!(opened.payload["tab"]["session"]["host"], "127.0.0.1");
     assert_eq!(opened.payload["tab"]["session"]["port"], port);
@@ -48,7 +47,7 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
     assert!(auto_reconnect::load(tmp.path(), svc.secret_vault.as_ref()).unwrap().contains_key("fallback"));
     assert!(svc.state.lock().unwrap().logs.iter().any(|entry| entry["text"].as_str().unwrap_or("").contains(&format!("trying alternate host 127.0.0.1:{port}"))));
 
-    let alt_direct = svc.dispatch_async(request("/api/tabs/open", json!({
+    let alt_direct = svc.dispatch_async(post("/api/tabs/open", json!({
         "name": "alt-direct",
         "site_name": "fallback",
         "session": {},
@@ -162,7 +161,6 @@ async fn live_s3_editor_conditional_save_rejects_changed_object() {
     let port = server.port();
     let ca_file = server.write_ca_cert(tmp.path());
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
-    let post = |path: &str, body: Value| ApiEnvelope { method:"POST".into(), path:path.into(), body };
     let open = svc.dispatch_async(post("/api/tabs/open", json!({"session":{"protocol":"s3", "host":"127.0.0.1", "port":port, "username":"AKIDTEST", "password":"testsecret42", "s3_region":"us-east-1", "ca_certificate_file":ca_file, "local_dir":tmp.path(), "initial_dir":"/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -199,8 +197,7 @@ async fn live_s3_resume_recovery() {
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/photos"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -208,7 +205,7 @@ async fn live_s3_resume_recovery() {
     sshboss_proto::upload_bytes(session.as_ref(), "/photos/resume-drop.bin", &data, Default::default()).await.unwrap();
     for retry in [false, true] {
         let idx = svc.queue.snapshot().0.len();
-        let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-drop.bin"], "resume": true}))).await;
+        let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-drop.bin"], "resume": true}))).await;
         assert_eq!(queued.status, 200, "{}", queued.payload);
         let mut terminal = false;
         for _ in 0..1000 {
@@ -248,11 +245,10 @@ async fn live_s3_remote_copy() {
     let dav = DavTestServer::start(DavServerConfig::default()).await;
     let dav_port = dav.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let source_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
+    let source_tab = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": s3_port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": tmp, "initial_dir": "/photos"}}))).await;
     assert_eq!(source_tab.status, 200, "{}", source_tab.payload);
     let source_id = source_tab.payload["tab"]["id"].as_u64().unwrap();
-    let dest_tab = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dav_port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
+    let dest_tab = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "dav", "host": "127.0.0.1", "port": dav_port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
     assert_eq!(dest_tab.status, 200, "{}", dest_tab.payload);
     let dest_id = dest_tab.payload["tab"]["id"].as_u64().unwrap();
     let source = svc.state.lock().unwrap().tabs.get(&source_id).unwrap().remote.as_ref().unwrap().clone();
@@ -261,7 +257,7 @@ async fn live_s3_remote_copy() {
     sshboss_proto::upload_bytes(source.as_ref(), "/photos/copy.txt", b"S3 source", Default::default()).await.unwrap();
     for (target, dir, dest_path) in [(dest_id, "/", "/copy.txt"), (source_id, "/photos/sub", "/photos/sub/copy.txt")] {
         let idx = svc.queue.snapshot().0.len();
-        let response = svc.dispatch_async(request("/api/remote/transfer", copy("copy.txt", target, dir))).await;
+        let response = svc.dispatch_async(post("/api/remote/transfer", copy("copy.txt", target, dir))).await;
         assert_eq!(response.status, 200, "{}", response.payload);
         let mut done = false;
         for _ in 0..1000 {
@@ -279,7 +275,7 @@ async fn live_s3_remote_copy() {
     sshboss_proto::upload_bytes(source.as_ref(), "/photos/target-race.txt", b"source", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let response = svc.dispatch_async(request("/api/remote/transfer", copy("target-race.txt", dest_id, "/"))).await;
+    let response = svc.dispatch_async(post("/api/remote/transfer", copy("target-race.txt", dest_id, "/"))).await;
     assert_eq!(response.status, 200);
     sshboss_proto::upload_bytes(dest.as_ref(), "/target-race.txt", b"other client", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -296,7 +292,7 @@ async fn live_s3_remote_copy() {
     sshboss_proto::upload_bytes(source.as_ref(), "/photos/source-race.txt", b"original", Default::default()).await.unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let response = svc.dispatch_async(request("/api/remote/transfer", copy("source-race.txt", dest_id, "/"))).await;
+    let response = svc.dispatch_async(post("/api/remote/transfer", copy("source-race.txt", dest_id, "/"))).await;
     assert_eq!(response.status, 200);
     sshboss_proto::upload_bytes(source.as_ref(), "/photos/source-race.txt", b"changed!", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -310,7 +306,7 @@ async fn live_s3_remote_copy() {
     assert!(failed);
     assert!(dest.stat("/source-race.txt").await.unwrap().is_none());
     let idx = svc.queue.snapshot().0.len();
-    let moved = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": source_id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["copy.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": source_id, "target": format!("tab:{dest_id}"), "directory": "/", "names": ["copy.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved.status, 200, "{}", moved.payload);
     // Note: `/copy.txt` already exists on `dest` from earlier copy, so exclusive move fails without deleting S3 source!
     let mut failed = false;
@@ -325,7 +321,7 @@ async fn live_s3_remote_copy() {
     // Moving to a fresh destination uploads conditionally and deletes the S3 source conditionally.
     dest.mkdir("/moved").await.unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let moved_ok = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": source_id, "target": format!("tab:{dest_id}"), "directory": "/moved", "names": ["copy.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
+    let moved_ok = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": source_id, "target": format!("tab:{dest_id}"), "directory": "/moved", "names": ["copy.txt"], "operation": "move", "accept_cross_move_risk": true}))).await;
     assert_eq!(moved_ok.status, 200, "{}", moved_ok.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -357,8 +353,7 @@ async fn live_s3_verified_resume() {
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
@@ -377,12 +372,12 @@ async fn live_s3_verified_resume() {
     std::fs::write(&other_checkpoint, b"other version").unwrap();
     let body = json!({"tab": id, "name": "versioned-resume.bin", "version_id": version_id, "local_dir": local, "target_name": "versioned-copy.bin", "resume": true});
     std::fs::write(&target, b"existing destination").unwrap();
-    let refusal = svc.dispatch_async(request("/api/s3/version-download", body.clone())).await;
+    let refusal = svc.dispatch_async(post("/api/s3/version-download", body.clone())).await;
     assert_eq!(refusal.status, 400, "{}", refusal.payload);
     assert_eq!(std::fs::read(&target).unwrap(), b"existing destination");
     std::fs::remove_file(&target).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/s3/version-download", body.clone())).await;
+    let queued = svc.dispatch_async(post("/api/s3/version-download", body.clone())).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut complete = false;
     for _ in 0..1000 {
@@ -401,7 +396,7 @@ async fn live_s3_verified_resume() {
     std::fs::remove_file(&target).unwrap();
     std::fs::write(&checkpoint, b"stale").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/s3/version-download", body)).await;
+    let queued = svc.dispatch_async(post("/api/s3/version-download", body)).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let mut failed = false;
     for _ in 0..1000 {
@@ -433,7 +428,7 @@ async fn live_s3_verified_resume() {
         let checkpoint = local.join(format!("{name}.filepart"));
         if let Some(data) = partial { std::fs::write(&checkpoint, data).unwrap(); }
         let idx = svc.queue.snapshot().0.len();
-        let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": [name], "resume": true}))).await;
+        let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": [name], "resume": true}))).await;
         assert_eq!(queued.status, 200, "{}", queued.payload);
         let mut terminal = false;
         for _ in 0..1000 {
@@ -457,7 +452,7 @@ async fn live_s3_verified_resume() {
     std::fs::write(local.join("resume-race.bin.filepart"), &bytes[..8]).unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-race.bin"], "resume": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-race.bin"], "resume": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/photos/resume-race.bin", b"changed S3 resume payload!", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -477,7 +472,7 @@ async fn live_s3_verified_resume() {
     std::fs::write(local.join("resume-ignore.bin.filepart"), &bytes[..8]).unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-ignore.bin"], "resume": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["resume-ignore.bin"], "resume": true}))).await;
     assert_eq!(queued.status, 200);
     sshboss_proto::upload_bytes(session.as_ref(), "/photos/resume-ignore.bin", b"verified DIFFERENT payload", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -517,8 +512,7 @@ async fn live_s3_gui_download() {
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     assert!(open.payload["tab"]["session"].get("password").is_none());
     let id = open.payload["tab"]["id"].as_u64().unwrap();
@@ -527,7 +521,7 @@ async fn live_s3_gui_download() {
     assert!(list.payload["entries"].as_array().unwrap().iter().any(|e| e["name"] == "seed.txt"));
     // Existing user partials must not be consumed or removed by a fresh download.
     std::fs::write(local.join("seed.txt.filepart"), b"unrelated partial").unwrap();
-    let download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["seed.txt"]}))).await;
+    let download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["seed.txt"]}))).await;
     assert_eq!(download.status, 200, "{}", download.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -541,7 +535,7 @@ async fn live_s3_gui_download() {
     assert_eq!(std::fs::read(local.join("seed.txt.filepart")).unwrap(), b"unrelated partial");
     assert!(!std::fs::read_dir(&local).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-download-")));
     std::fs::write(local.join("upload.txt"), b"S3 exclusive upload").unwrap();
-    let upload = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
+    let upload = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
     assert_eq!(upload.status, 200, "{}", upload.payload);
     let mut uploaded = false;
     for _ in 0..500 {
@@ -562,13 +556,13 @@ async fn live_s3_gui_download() {
     assert_eq!(seed, b"S3 verified download");
     // Capture the initial ETag, then change the object while the approved
     // request is queued; If-Match must preserve the concurrent contents.
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
     assert_eq!(conflict.status, 202, "{}", conflict.payload);
     let versions = conflict.payload["conflict_versions"].clone();
     assert!(versions["upload.txt"].as_str().is_some());
     svc.queue.pause();
     let race_index = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     sshboss_proto::upload_bytes(session.as_ref(), "/photos/upload.txt", b"changed after approval", Default::default()).await.unwrap();
     svc.queue.resume();
@@ -581,10 +575,10 @@ async fn live_s3_gui_download() {
     }
     assert!(failed, "changed object must reject the overwrite");
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/photos/upload.txt", Default::default()).await.unwrap(), b"changed after approval");
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
     let versions = conflict.payload["conflict_versions"].clone();
     let success_index = svc.queue.snapshot().0.len();
-    let approved = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
+    let approved = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": versions}))).await;
     assert_eq!(approved.status, 200, "{}", approved.payload);
     let mut completed = false;
     for _ in 0..500 {
@@ -625,14 +619,14 @@ async fn live_s3_gui_download() {
     let queued_file = local.join("multipart-queued.bin");
     std::fs::write(&queued_file, vec![63u8; 64 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["multipart-queued.bin"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["multipart-queued.bin"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let task_id = poll_task_running(&svc, idx, 1000, 5, "multipart upload finished before cancellation").await;
     // A second app session sharing the journal must not abort an upload
     // while its originating instance still holds the OS file lock.
-    let second = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let second = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(second.status, 200, "{}", second.payload);
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("multipart upload did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("multipart upload did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     let mut stopped = false;
     for _ in 0..1000 {
@@ -678,7 +672,7 @@ async fn live_s3_gui_download() {
     assert!(session.stat("/photos/multipart-abort-stall.bin").await.unwrap().is_none());
     let journaled = || svc.secret_vault.list_protected_domains(&svc.config_root(), "s3-cleanup:").unwrap();
     assert_eq!(journaled().len(), 1, "unconfirmed abort must remain journaled");
-    let retried = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let retried = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(retried.status, 200, "{}", retried.payload);
     assert!(journaled().is_empty(), "reconnection should resolve the timed-out abort");
     // If abort fails, report the upload ID for later inspection instead of
@@ -713,7 +707,7 @@ async fn live_s3_gui_download() {
     server.seed_unrelated_upload();
     // Reconnecting retries only the recorded upload ID; the fixture now
     // allows the abort. Existing destination objects remain untouched.
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     assert_eq!(journaled(), [foreign.clone()], "only this endpoint's upload is resolved");
     let state = server.state();
@@ -724,16 +718,16 @@ async fn live_s3_gui_download() {
     // NoSuchUpload response, but not treat an unrelated 404 as confirmation.
     add_record('b', &|_| ());
     let other = add_record('c', &|value| value["upload_id"] = json!("test-other-not-found"));
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "s3", "host": "127.0.0.1", "port": port, "username": "AKIDTEST", "password": "testsecret42", "s3_region": "us-east-1", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let mut unresolved = journaled();
     unresolved.sort();
     assert_eq!(unresolved, [foreign, other], "NoSuchUpload resolves a record, an unrelated 404 does not");
     // Enforce the supported upper bound (5 TiB S3 object limit) without an unconditional fallback.
     std::fs::OpenOptions::new().write(true).open(local.join("upload.txt")).unwrap().set_len(5u64 * 1024 * 1024 * 1024 * 1024 + 1).unwrap();
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"]}))).await;
     let large_index = svc.queue.snapshot().0.len();
-    let large = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": conflict.payload["conflict_versions"]}))).await;
+    let large = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["upload.txt"], "overwrite": "overwrite", "conflict_versions": conflict.payload["conflict_versions"]}))).await;
     assert_eq!(large.status, 200, "{}", large.payload);
     let mut large_failed = false;
     for _ in 0..500 {
@@ -745,10 +739,10 @@ async fn live_s3_gui_download() {
     assert!(large_failed);
     assert_eq!(sshboss_proto::download_bytes(session.as_ref(), "/photos/upload.txt", Default::default()).await.unwrap(), b"S3 exclusive upload");
     let slow_index = svc.queue.snapshot().0.len();
-    let slow = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["slow.bin"]}))).await;
+    let slow = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/photos", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200);
     let task_id = poll_task_running(&svc, slow_index, 500, 5, "S3 download finished before cancellation").await;
-    let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("S3 download did not start")}))).await;
+    let cancel = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("S3 download did not start")}))).await;
     assert_eq!(cancel.status, 200, "{}", cancel.payload);
     assert!(wait_task_status(&svc, slow_index, "Cancelled", 500, 10).await, "S3 cancellation was not observed");
     assert!(!local.join("slow.bin").exists());
@@ -778,14 +772,13 @@ async fn live_ftpes_gui_download() {
     let port = server.port();
     let ca_file = server.write_ca_cert(&tmp);
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
     assert_eq!(list.status, 200, "{}", list.payload);
     assert!(list.payload["entries"].as_array().unwrap().iter().any(|e| e["name"] == "download.txt"));
-    let download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["download.txt"]}))).await;
+    let download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["download.txt"]}))).await;
     assert_eq!(download.status, 200, "{}", download.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -814,7 +807,7 @@ async fn live_ftpes_gui_download() {
     assert!(!std::fs::read_dir(&local).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-download-")));
     let err = session.stat("/download.txt").await.expect_err("interrupted FTPS control channel must not be reused");
     assert!(err.to_string().contains("reconnect"), "{err}");
-    let reopened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
+    let reopened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "ftpes", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "ca_certificate_file": &ca_file, "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let new_id = reopened.payload["tab"]["id"].as_u64().unwrap();
     exercise_ftp_upload_cancellation(&svc, new_id, &local, &remote).await;
@@ -875,8 +868,7 @@ async fn live_ftp_reconnect_close_race() {
     .await;
     let port = server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": tmp, "initial_dir": "/"}}))).await;
     assert_eq!(opened.status, 200, "{}", opened.payload);
     let id = opened.payload["tab"]["id"].as_u64().unwrap();
     std::fs::remove_file(&gate).unwrap();
@@ -890,12 +882,12 @@ async fn live_ftp_reconnect_close_race() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     assert!(started, "reconnect did not start");
-    let duplicate = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let duplicate = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(duplicate.status, 409);
     // The dial is still waiting at the login, so the close cannot be the
     // call that lost a race: it lands first, by construction, and the
     // reconnect then answers for a tab that is already gone.
-    let closed = svc.dispatch_async(request("/api/tabs/close", json!({"tab": id}))).await;
+    let closed = svc.dispatch_async(post("/api/tabs/close", json!({"tab": id}))).await;
     assert_eq!(closed.status, 200);
     std::fs::write(&gate, b"released").unwrap();
     let response = task.await.unwrap();
@@ -938,14 +930,13 @@ async fn live_ftp_gui_download() {
     .await;
     let port = server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "ftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 200, "{}", open.payload);
     let id = open.payload["tab"]["id"].as_u64().unwrap();
     let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
     assert_eq!(list.status, 200, "{}", list.payload);
     assert!(list.payload["entries"].as_array().unwrap().iter().any(|e| e["name"] == "download.txt"));
-    let download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["download.txt"]}))).await;
+    let download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["download.txt"]}))).await;
     assert_eq!(download.status, 200, "{}", download.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -959,10 +950,10 @@ async fn live_ftp_gui_download() {
     exercise_ftp_uploads(&svc, id, &local, &remote).await;
     Box::pin(exercise_saved_remote_workspace(&local, port)).await;
     let slow_index = svc.queue.snapshot().0.len();
-    let slow = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
+    let slow = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200, "{}", slow.payload);
     let task_id = poll_task_running(&svc, slow_index, 1000, 5, "FTP download finished before cancellation").await;
-    let result = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("FTP download did not start")}))).await;
+    let result = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("FTP download did not start")}))).await;
     assert_eq!(result.status, 200, "{}", result.payload);
     let mut cancelled = false;
     for _ in 0..1000 {
@@ -979,7 +970,7 @@ async fn live_ftp_gui_download() {
     let session = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
     let err = session.stat("/download.txt").await.expect_err("interrupted FTP control channel must not be reused");
     assert!(err.to_string().contains("reconnect"), "{err}");
-    let reopened = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let reopened = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let new_id = reopened.payload["tab"]["id"].as_u64().unwrap();
     assert_eq!(new_id, id);
@@ -990,10 +981,10 @@ async fn live_ftp_gui_download() {
     // queue, poison the control connection, and retain the reported stage.
     std::fs::write(local.join("queued-ftp-cancel.bin"), vec![43u8; 32 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": new_id, "local_dir": local, "remote_dir": "/", "names": ["queued-ftp-cancel.bin"], "accept_ftp_rename_risk": true}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": new_id, "local_dir": local, "remote_dir": "/", "names": ["queued-ftp-cancel.bin"], "accept_ftp_rename_risk": true}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let task_id = poll_task_running(&svc, idx, 1000, 5, "FTP upload finished before cancellation").await;
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("queued FTP upload did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("queued FTP upload did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     let mut stopped = false;
     for _ in 0..1000 {
@@ -1009,13 +1000,13 @@ async fn live_ftp_gui_download() {
     }
     assert!(stopped, "running FTP upload did not cancel");
     assert!(!remote.join("queued-ftp-cancel.bin").exists());
-    let reopened = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": new_id}))).await;
+    let reopened = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": new_id}))).await;
     assert_eq!(reopened.status, 200, "{}", reopened.payload);
     let new_id = reopened.payload["tab"]["id"].as_u64().unwrap();
     assert_eq!(new_id, id);
     exercise_ftp_upload_cancellation(&svc, new_id, &local, &remote).await;
     drop(server);
-    let failed = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let failed = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_ne!(failed.status, 200, "offline reconnect must not report success");
     assert_eq!(svc.state.lock().unwrap().tabs.get(&id).unwrap().connected, false);
     let _ = std::fs::remove_dir_all(tmp);
@@ -1056,27 +1047,26 @@ async fn live_sftp_connection_hostkey_upload_download() {
     .await;
     let port = server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "live", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"name": "live", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
     let challenge = &open.payload["challenge"];
     let id = challenge["tab"].as_u64().unwrap();
     let fingerprint = challenge["fingerprint"].as_str().unwrap().to_string();
-    let bad = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": "wrong"}))).await;
+    let bad = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": "wrong"}))).await;
     assert_eq!(bad.status, 400);
-    let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+    let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
     assert!(connected.payload["tab"]["session"].get("password").is_none());
     assert!(svc.secret_vault.read_protected(&svc.config_root(), "ssh-host-keys").unwrap().is_none());
     Box::pin(exercise_remote_mkdir(&svc, id)).await;
     let previous = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
-    let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let reconnected = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
     let current = svc.state.lock().unwrap().tabs.get(&id).unwrap().remote.as_ref().unwrap().clone();
     assert!(!Arc::ptr_eq(&previous, &current), "reconnect reused the old connection");
     assert_eq!(reconnected.payload["tab"]["id"], id);
     std::fs::write(local.join("upload.txt"), b"hello from native").unwrap();
-    let upload = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"]}))).await;
+    let upload = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["upload.txt"]}))).await;
     assert_eq!(upload.status, 200, "{}", upload.payload);
     for _ in 0..500 {
         let (tasks, _) = svc.queue.snapshot();
@@ -1088,7 +1078,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let list = svc.dispatch_async(ApiEnvelope { method: "GET".into(), path: format!("/api/remote/list?tab={id}&path=%2F"), body: json!({}) }).await;
     assert_eq!(list.status, 200, "{}", list.payload);
     assert!(list.payload["entries"].as_array().unwrap().iter().any(|e| e["name"] == "upload.txt"));
-    let download = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["upload.txt"]}))).await;
+    let download = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["upload.txt"]}))).await;
     assert_eq!(download.status, 200, "{}", download.payload);
     for _ in 0..500 {
         let (tasks, _) = svc.queue.snapshot();
@@ -1196,7 +1186,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert!(std::fs::metadata(remote.join("shrinking.bin")).unwrap().len() < 512 * 1024);
     std::fs::write(local.join("another.txt"), b"new data").unwrap();
     std::fs::write(remote.join("another.txt.filepart"), b"unrelated partial").unwrap();
-    let blocked = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["another.txt"]}))).await;
+    let blocked = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["another.txt"]}))).await;
     assert_eq!(blocked.status, 200);
     assert!(wait_task_status(&svc, 2, "Failed", 500, 20).await, "an unrelated partial file must block a transfer");
     assert_eq!(std::fs::read(remote.join("another.txt.filepart")).unwrap(), b"unrelated partial");
@@ -1206,11 +1196,11 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(local.join("tree/empty")).unwrap();
     std::fs::write(local.join("tree/nested/data.txt"), b"directory roundtrip").unwrap();
     let upload_index = svc.queue.snapshot().0.len();
-    let tree_up = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree"]}))).await;
+    let tree_up = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree"]}))).await;
     assert_eq!(tree_up.status, 200, "{}", tree_up.payload);
     for index in [upload_index, upload_index + 1] {
         if index != upload_index {
-            let tree_down = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree"]}))).await;
+            let tree_down = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["tree"]}))).await;
             assert_eq!(tree_down.status, 200, "{}", tree_down.payload);
         }
         let mut done = false;
@@ -1231,7 +1221,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::write(remote.join("bad-tree/aaa-file"), b"partial data").unwrap();
     std::os::unix::fs::symlink(remote.join("upload.txt"), remote.join("bad-tree/zzz-link")).unwrap();
     let failed_index = svc.queue.snapshot().0.len();
-    let bad_tree = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["bad-tree"]}))).await;
+    let bad_tree = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["bad-tree"]}))).await;
     assert_eq!(bad_tree.status, 200, "{}", bad_tree.payload);
     assert!(wait_task_status(&svc, failed_index, "Failed", 500, 20).await);
     assert!(!downloaded.join("bad-tree").exists());
@@ -1241,7 +1231,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("slow-tree")).unwrap();
     std::fs::write(remote.join("slow-tree/large.bin"), vec![21u8; 4 * 1024 * 1024]).unwrap();
     let slow_tree_index = svc.queue.snapshot().0.len();
-    let slow_tree = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow-tree"]}))).await;
+    let slow_tree = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow-tree"]}))).await;
     assert_eq!(slow_tree.status, 200, "{}", slow_tree.payload);
     let mut tree_task_id = None;
     for _ in 0..1000 {
@@ -1253,7 +1243,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": tree_task_id.expect("tree download did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": tree_task_id.expect("tree download did not start")}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     assert!(wait_task_status(&svc, slow_tree_index, "Cancelled", 500, 10).await, "tree cancellation was not observed");
     assert!(!downloaded.join("slow-tree").exists());
@@ -1266,10 +1256,10 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(downloaded.join("merge-slow")).unwrap();
     std::fs::write(downloaded.join("merge-slow/keep"), b"keep merged tree").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-slow"], "merge_directories": ["merge-slow"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-slow"], "merge_directories": ["merge-slow"]}))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
     let task_id = poll_task_running(&svc, idx, 1000, 5, "merge finished before cancellation").await;
-    let cancel = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("merge did not start")}))).await;
+    let cancel = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("merge did not start")}))).await;
     assert_eq!(cancel.status, 200);
     assert!(wait_task_status(&svc, idx, "Cancelled", 500, 10).await);
     assert_eq!(std::fs::read(downloaded.join("merge-slow/keep")).unwrap(), b"keep merged tree");
@@ -1278,7 +1268,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     // A competing destination appearing during the copy must survive
     // atomic no-replace publication; the staged tree is then removed.
     let race_index = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow-tree"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["slow-tree"]}))).await;
     assert_eq!(queued.status, 200);
     let mut started = false;
     for _ in 0..1000 {
@@ -1304,7 +1294,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert_eq!(std::fs::read(downloaded.join("slow-tree/keep")).unwrap(), b"concurrent tree");
     assert!(!downloaded.join("slow-tree/large.bin").exists());
     assert!(!std::fs::read_dir(&downloaded).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".sshboss-tree-")));
-    let blocked_merge = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree"], "overwrite": "overwrite"}))).await;
+    let blocked_merge = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["tree"], "overwrite": "overwrite"}))).await;
     assert_eq!(blocked_merge.status, 409);
     // Merges require a separate, per-root approval and never overwrite files.
     std::fs::create_dir_all(local.join("merge-up/nested")).unwrap();
@@ -1312,11 +1302,11 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::write(local.join("merge-up/nested/new.txt"), b"new upload").unwrap();
     std::fs::write(remote.join("merge-up/nested/kept.txt"), b"keep remote").unwrap();
     let merge_body = || json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"]});
-    let ask = svc.dispatch_async(request("/api/transfer/upload", merge_body())).await;
+    let ask = svc.dispatch_async(post("/api/transfer/upload", merge_body())).await;
     assert_eq!(ask.status, 409, "{}", ask.payload);
     assert_eq!(ask.payload["directory_conflicts"], json!(["merge-up"]));
     let idx = svc.queue.snapshot().0.len();
-    let merged = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"], "merge_directories": ["merge-up"]}))).await;
+    let merged = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"], "merge_directories": ["merge-up"]}))).await;
     assert_eq!(merged.status, 200, "{}", merged.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -1331,7 +1321,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     // A file conflict fails and leaves the remote file intact.
     std::fs::write(local.join("merge-up/nested/kept.txt"), b"must not replace").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let conflict = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"], "merge_directories": ["merge-up"]}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["merge-up"], "merge_directories": ["merge-up"]}))).await;
     assert_eq!(conflict.status, 200);
     assert!(wait_task_status(&svc, idx, "Failed", 500, 20).await);
     assert_eq!(std::fs::read(remote.join("merge-up/nested/kept.txt")).unwrap(), b"keep remote");
@@ -1339,11 +1329,11 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(downloaded.join("merge-down/nested")).unwrap();
     std::fs::write(remote.join("merge-down/nested/new.txt"), b"new download").unwrap();
     std::fs::write(downloaded.join("merge-down/nested/kept.txt"), b"keep local").unwrap();
-    let ask = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"]}))).await;
+    let ask = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"]}))).await;
     assert_eq!(ask.status, 409, "{}", ask.payload);
     assert_eq!(ask.payload["directory_conflicts"], json!(["merge-down"]));
     let idx = svc.queue.snapshot().0.len();
-    let merged = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"], "merge_directories": ["merge-down"]}))).await;
+    let merged = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"], "merge_directories": ["merge-down"]}))).await;
     assert_eq!(merged.status, 200, "{}", merged.payload);
     let mut done = false;
     for _ in 0..500 {
@@ -1357,7 +1347,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert_eq!(std::fs::read(downloaded.join("merge-down/nested/kept.txt")).unwrap(), b"keep local");
     std::fs::write(remote.join("merge-down/nested/kept.txt"), b"must not replace").unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let conflict = svc.dispatch_async(request("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"], "merge_directories": ["merge-down"]}))).await;
+    let conflict = svc.dispatch_async(post("/api/transfer/download", json!({"tab": id, "local_dir": downloaded, "remote_dir": "/", "names": ["merge-down"], "merge_directories": ["merge-down"]}))).await;
     assert_eq!(conflict.status, 200);
     assert!(wait_task_status(&svc, idx, "Failed", 500, 20).await);
     assert_eq!(std::fs::read(downloaded.join("merge-down/nested/kept.txt")).unwrap(), b"keep local");
@@ -1367,7 +1357,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::write(local.join("new-root/data"), b"source data").unwrap();
     svc.queue.pause();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["new-root"], "merge_directories": ["other-root"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["new-root"], "merge_directories": ["other-root"]}))).await;
     assert_eq!(queued.status, 200);
     std::fs::create_dir_all(remote.join("new-root")).unwrap();
     std::fs::write(remote.join("new-root/keep"), b"concurrent data").unwrap();
@@ -1378,18 +1368,18 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(local.join("links")).unwrap();
     std::os::unix::fs::symlink(local.join("upload.txt"), local.join("links/link")).unwrap();
     let link_index = svc.queue.snapshot().0.len();
-    let link_up = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["links"]}))).await;
+    let link_up = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["links"]}))).await;
     assert_eq!(link_up.status, 200);
     assert!(wait_task_status(&svc, link_index, "Failed", 500, 20).await, "a directory containing a symlink must be rejected");
     assert!(!remote.join("links/link").exists());
     // Exercise cancellation through the public queue API while SFTP is running.
     std::fs::write(local.join("slow.bin"), vec![19u8; 4 * 1024 * 1024]).unwrap();
     let slow_index = svc.queue.snapshot().0.len();
-    let slow = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
+    let slow = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["slow.bin"]}))).await;
     assert_eq!(slow.status, 200);
     let task_id = poll_task_running(&svc, slow_index, 500, 5, "upload finished before cancellation").await;
     let task_id = task_id.expect("upload did not begin");
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id}))).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.payload);
     let mut stopped = false;
     for _ in 0..500 {
@@ -1406,13 +1396,13 @@ async fn live_sftp_connection_hostkey_upload_download() {
     // Cancellation must not unlink the other client's replacement.
     std::fs::write(local.join("replacement-race.bin"), vec![27u8; 4 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let queued = svc.dispatch_async(request("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["replacement-race.bin"]}))).await;
+    let queued = svc.dispatch_async(post("/api/transfer/upload", json!({"tab": id, "local_dir": local, "remote_dir": "/", "names": ["replacement-race.bin"]}))).await;
     assert_eq!(queued.status, 200);
     let task_id = poll_task_running(&svc, idx, 1000, 5, "upload finished before replacement").await;
     let task_id = task_id.expect("SFTP replacement test did not start");
     std::fs::rename(remote.join("replacement-race.bin"), remote.join("held-sftp-upload")).unwrap();
     std::fs::write(remote.join("replacement-race.bin"), b"replacement by another client").unwrap();
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id}))).await;
     assert_eq!(cancelled.status, 200);
     assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await, "SFTP replacement test did not cancel");
     assert_eq!(std::fs::read(remote.join("replacement-race.bin")).unwrap(), b"replacement by another client", "cancellation must not delete or alter a replacement");
@@ -1424,11 +1414,11 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("copy-tree/nested/empty")).unwrap();
     std::fs::write(remote.join("copy-file.txt"), b"source file").unwrap();
     std::fs::write(remote.join("copy-tree/nested/data"), b"tree data").unwrap();
-    let no_risk = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-tree"]}))).await;
+    let no_risk = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-tree"]}))).await;
     assert_eq!(no_risk.status, 409);
     assert_eq!(no_risk.payload["sftp_copy_risk"], true);
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-file.txt", "copy-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-file.txt", "copy-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copied.status, 200, "{}", copied.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -1443,7 +1433,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     assert!(remote.join("copy-target/copy-tree/nested/empty").is_dir());
     assert_eq!(std::fs::read(remote.join("copy-tree/nested/data")).unwrap(), b"tree data");
     let idx = svc.queue.snapshot().0.len();
-    let conflict = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-tree"], "accept_sftp_copy_risk": true}))).await;
+    let conflict = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(conflict.status, 200);
     let mut failed = false;
     for _ in 0..1000 {
@@ -1457,7 +1447,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("copy-link-tree")).unwrap();
     std::os::unix::fs::symlink(remote.join("copy-file.txt"), remote.join("copy-link-tree/link")).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copy = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-link-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copy = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-link-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copy.status, 200);
     let mut failed = false;
     for _ in 0..1000 {
@@ -1478,14 +1468,14 @@ async fn live_sftp_connection_hostkey_upload_download() {
     })
     .await;
     let port2 = second.port();
-    let opened = svc.dispatch_async(request("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port2, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({"session": {"protocol": "sftp", "host": "127.0.0.1", "port": port2, "username": "testuser", "password": "testpass", "local_dir": local, "initial_dir": "/"}}))).await;
     assert_eq!(opened.status, 409, "{}", opened.payload);
     let target_id = opened.payload["challenge"]["tab"].as_u64().unwrap();
     let key = opened.payload["challenge"]["fingerprint"].as_str().unwrap();
-    let verified = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": target_id, "role": "destination", "fingerprint": key, "remember": false}))).await;
+    let verified = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": target_id, "role": "destination", "fingerprint": key, "remember": false}))).await;
     assert_eq!(verified.status, 200, "{}", verified.payload);
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{target_id}"), "directory": "/", "names": ["copy-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{target_id}"), "directory": "/", "names": ["copy-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copied.status, 200, "{}", copied.payload);
     let mut done = false;
     for _ in 0..1000 {
@@ -1502,10 +1492,10 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("copy-cancel-tree")).unwrap();
     std::fs::write(remote.join("copy-cancel-tree/slow.bin"), vec![37u8; 4 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copy = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-cancel-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copy = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-cancel-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copy.status, 200);
     let task_id = poll_task_running(&svc, idx, 1000, 5, "tree copied before cancellation").await;
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("tree download did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("tree download did not start")}))).await;
     assert_eq!(cancelled.status, 200);
     assert!(wait_task_status(&svc, idx, "Cancelled", 1000, 10).await);
     assert!(!remote.join("copy-target/copy-cancel-tree").exists());
@@ -1515,7 +1505,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     std::fs::create_dir_all(remote.join("copy-publish-tree")).unwrap();
     std::fs::write(remote.join("copy-publish-tree/slow.bin"), vec![41u8; 4 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-publish-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-publish-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copied.status, 200);
     let target = remote.join("copy-target/copy-publish-tree/slow.bin");
     let mut task_id = None;
@@ -1528,7 +1518,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let cancelled = svc.dispatch_async(request("/api/queue/cancel", json!({"task_id": task_id.expect("tree publication did not start")}))).await;
+    let cancelled = svc.dispatch_async(post("/api/queue/cancel", json!({"task_id": task_id.expect("tree publication did not start")}))).await;
     assert_eq!(cancelled.status, 200);
     let mut stopped = false;
     for _ in 0..1000 {
@@ -1546,7 +1536,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
     let changing = remote.join("copy-shrinking-tree/large.bin");
     std::fs::write(&changing, vec![39u8; 4 * 1024 * 1024]).unwrap();
     let idx = svc.queue.snapshot().0.len();
-    let copied = svc.dispatch_async(request("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-shrinking-tree"], "accept_sftp_copy_risk": true}))).await;
+    let copied = svc.dispatch_async(post("/api/remote/transfer", json!({"tab": id, "target": format!("tab:{id}"), "directory": "/copy-target", "names": ["copy-shrinking-tree"], "accept_sftp_copy_risk": true}))).await;
     assert_eq!(copied.status, 200);
     let mut downloading = false;
     for _ in 0..1000 {
@@ -1664,14 +1654,13 @@ async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "shell", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"name": "shell", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass", "initial_dir": "/"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
     let tab = open.payload["challenge"]["tab"].as_u64().unwrap();
     let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
-    let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": tab, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+    let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": tab, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
-    let terminal = svc.dispatch_async(request("/api/session/terminal", json!({"tab": tab, "cols": 80, "rows": 24}))).await;
+    let terminal = svc.dispatch_async(post("/api/session/terminal", json!({"tab": tab, "cols": 80, "rows": 24}))).await;
     assert_eq!(terminal.status, 200, "{}", terminal.payload);
     let id = terminal.payload["terminal"].as_str().unwrap().to_string();
     let write = |data: &str| ApiEnvelope { method: "POST".into(), path: "/api/terminal/input".into(), body: json!({"terminal": id.as_str(), "data": BASE64_STD.encode(data)}) };
@@ -1748,14 +1737,13 @@ async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
     .await;
     let port = _server.port();
     let svc = unlocked_service(tmp.join("config"), Arc::new(NativeLocalFs::new()));
-    let request = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let open = svc.dispatch_async(request("/api/tabs/open", json!({"name": "drop-read", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass"}}))).await;
+    let open = svc.dispatch_async(post("/api/tabs/open", json!({"name": "drop-read", "session": {"protocol": "sftp", "host": "127.0.0.1", "port": port, "username": "testuser", "password": "testpass"}}))).await;
     assert_eq!(open.status, 409, "{}", open.payload);
     let id = open.payload["challenge"]["tab"].as_u64().unwrap();
     let fingerprint = open.payload["challenge"]["fingerprint"].as_str().unwrap().to_string();
-    let connected = svc.dispatch_async(request("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
+    let connected = svc.dispatch_async(post("/api/tabs/verify", json!({"tab": id, "role": "destination", "fingerprint": fingerprint, "remember": false}))).await;
     assert_eq!(connected.status, 200, "{}", connected.payload);
-    let queued = svc.dispatch_async(request("/api/transfer/download", json!({
+    let queued = svc.dispatch_async(post("/api/transfer/download", json!({
         "tab": id, "local_dir": local.to_string_lossy(), "remote_dir": "/", "names": ["blob.bin"],
     }))).await;
     assert_eq!(queued.status, 200, "{}", queued.payload);
@@ -1772,7 +1760,7 @@ async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
     assert!(!local.join("blob.bin").exists(), "the retry on the dead session published nothing either");
     // The reconnect re-binds the tab's jobs to the new session, so this
     // retry is a fresh download over a live connection.
-    let reconnected = svc.dispatch_async(request("/api/tabs/reconnect", json!({"tab": id}))).await;
+    let reconnected = svc.dispatch_async(post("/api/tabs/reconnect", json!({"tab": id}))).await;
     assert_eq!(reconnected.status, 200, "{}", reconnected.payload);
     assert!(svc.queue.retry(task_id));
     let done = wait_for_task(&svc, "Completed").await;

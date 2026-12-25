@@ -251,6 +251,39 @@ pub struct ImportedSite {
     pub proxy_command: Option<String>,
 }
 
+impl ImportedSite {
+    /// The identity every importer starts from: no secrets, no directories,
+    /// no tunnel, no proxy. Importers fill in `source` and whatever else
+    /// their format carries, usually through struct-update syntax.
+    pub fn new(
+        source: &str,
+        name: String,
+        protocol: ProtocolScheme,
+        host: String,
+        port: u16,
+        username: String,
+    ) -> Self {
+        Self {
+            source: source.to_string(),
+            name,
+            protocol,
+            host,
+            port,
+            username,
+            password: None,
+            private_key: None,
+            remote_directory: String::new(),
+            local_directory: String::new(),
+            tunnel_host: None,
+            tunnel_port: None,
+            tunnel_username: None,
+            tunnel_private_key: None,
+            tunnel_prior_hops: None,
+            proxy_command: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedImportEntry {
     pub label: String,
@@ -261,6 +294,17 @@ pub struct SkippedImportEntry {
 pub struct ImportReport {
     pub imported: Vec<ImportedSite>,
     pub skipped: Vec<SkippedImportEntry>,
+}
+
+impl ImportReport {
+    /// Records a candidate this importer refused, with the reason shown in
+    /// the import summary.
+    pub fn skip(&mut self, label: impl Into<String>, reason: impl Into<String>) {
+        self.skipped.push(SkippedImportEntry {
+            label: label.into(),
+            reason: reason.into(),
+        });
+    }
 }
 
 /// File or directory entry returned to either Commander panel.

@@ -4,6 +4,8 @@
 
 #[cfg(not(windows))]
 use crate::is_executable_file;
+#[cfg(target_os = "linux")]
+use crate::{detach_spawn, DetachStdio};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -63,35 +65,23 @@ pub fn install_cli_signal_handlers() -> Vec<String> {
         sa_int.sa_sigaction = handle_interrupt_signal as *const () as libc::sighandler_t;
         libc::sigemptyset(&mut sa_int.sa_mask);
         sa_int.sa_flags = libc::SA_RESTART;
-        for (sig, name, key) in [
-            (libc::SIGINT, "SIGINT", "Ctrl+C"),
-            (libc::SIGTERM, "SIGTERM", "a stop request"),
-        ] {
-            if libc::sigaction(sig, &sa_int, std::ptr::null_mut()) != 0 {
-                problems.push(format!(
-                    "{name} could not be handled ({}), so {key} will not stop the watch loop.",
-                    last_os_problem()
-                ));
-            }
-        }
+        push_signal_action_problems(
+            &mut problems,
+            &sa_int,
+            "could not be handled",
+            "will not stop the watch loop.",
+        );
     }
 
     #[cfg(windows)]
-    // SAFETY: Registers a `system` ABI console control callback for watch loops.
-    unsafe {
-        if windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
-            Some(windows_ctrl_handler),
-            1,
-        ) == 0
-        {
-            problems.push(format!(
-                "Console control events could not be handled ({}), so Ctrl+C and Ctrl+Break \
-                 will not stop the watch loop. Registering a console control handler needs an \
-                 interactive console session.",
-                last_os_problem()
-            ));
-        }
-    }
+    push_console_handler_problem(
+        &mut problems,
+        1,
+        "Console control events",
+        "handled",
+        "so Ctrl+C and Ctrl+Break will not stop the watch loop. Registering a \
+         console control handler needs an interactive console session.",
+    );
     problems
 }
 
@@ -109,36 +99,84 @@ pub fn restore_default_signal_handlers() -> Vec<String> {
         let mut dfl: libc::sigaction = std::mem::zeroed();
         dfl.sa_sigaction = libc::SIG_DFL;
         libc::sigemptyset(&mut dfl.sa_mask);
+        push_signal_action_problems(
+            &mut problems,
+            &dfl,
+            "could not be restored to its default action",
+            "may still be swallowed by a watch handler that no loop is reading.",
+        );
+    }
+
+    #[cfg(windows)]
+    push_console_handler_problem(
+        &mut problems,
+        0,
+        "The console control handler",
+        "removed",
+        "so Ctrl+C may still be swallowed by a watch handler that no loop is reading.",
+    );
+    problems
+}
+
+/// Applies `action` to SIGINT and SIGTERM, collecting one sentence per signal
+/// that refused it.
+///
+/// The wording is split into the two fragments each caller promised — install
+/// says a refused handler "will not stop the watch loop", restore says a
+/// refused disposition "may still be swallowed" — so both share one loop
+/// without changing a character of either sentence.
+#[cfg(unix)]
+fn push_signal_action_problems(
+    problems: &mut Vec<String>,
+    action: &libc::sigaction,
+    failed: &str,
+    consequence: &str,
+) {
+    // SAFETY: `action` points at a caller-built `sigaction` (zeroed, with an
+    // async-signal-safe handler and `SA_RESTART` on install, `SIG_DFL` on
+    // restore); applying those dispositions is valid across all POSIX targets.
+    unsafe {
         for (sig, name, key) in [
             (libc::SIGINT, "SIGINT", "Ctrl+C"),
             (libc::SIGTERM, "SIGTERM", "a stop request"),
         ] {
-            if libc::sigaction(sig, &dfl, std::ptr::null_mut()) != 0 {
+            if libc::sigaction(sig, action, std::ptr::null_mut()) != 0 {
                 problems.push(format!(
-                    "{name} could not be restored to its default action ({}), so {key} may still \
-                     be swallowed by a watch handler that no loop is reading.",
+                    "{name} {failed} ({}), so {key} {consequence}",
                     last_os_problem()
                 ));
             }
         }
     }
+}
 
-    #[cfg(windows)]
-    // SAFETY: Unregisters previously registered console control callback.
+/// Applies `SetConsoleCtrlHandler` with `onoff` (`1` install, `0` remove) and
+/// collects the failure sentence when the call is refused.
+///
+/// Subject, verb and consequence stay parameters because install and restore
+/// each promised their own wording down to the punctuation.
+#[cfg(windows)]
+fn push_console_handler_problem(
+    problems: &mut Vec<String>,
+    onoff: i32,
+    subject: &str,
+    verb: &str,
+    consequence: &str,
+) {
+    // SAFETY: Registers or unregisters a `system` ABI console control callback
+    // for watch loops.
     unsafe {
         if windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
             Some(windows_ctrl_handler),
-            0,
+            onoff,
         ) == 0
         {
             problems.push(format!(
-                "The console control handler could not be removed ({}), so Ctrl+C may still be \
-                 swallowed by a watch handler that no loop is reading.",
+                "{subject} could not be {verb} ({}), {consequence}",
                 last_os_problem()
             ));
         }
     }
-    problems
 }
 
 /// What a secret prompt says when the terminal will not stop echoing input.
@@ -818,14 +856,10 @@ pub fn launch_desktop_ssh_terminal(
         ];
         for (term, prefix_args, _backend) in terminals {
             if let Some(bin) = find_executable_on_path(term) {
-                Command::new(bin)
-                    .args(*prefix_args)
-                    .arg(&ssh_cmd)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("Failed to start terminal '{term}': {e}"))?;
+                detach_spawn(
+                    Command::new(bin).args(*prefix_args).arg(&ssh_cmd),
+                    &format!("Failed to start terminal '{term}'"),
+                )?;
                 return Ok(());
             }
         }

@@ -64,6 +64,20 @@ impl CommanderService {
         }
     }
 
+    /// Refuses with 423 while the local vault is locked (or 500 when its
+    /// status cannot be read); `locked_message` says why the caller needs it.
+    pub(super) fn require_unlocked_vault(
+        &self,
+        config_root: &Path,
+        locked_message: &str,
+    ) -> Result<(), ApiReply> {
+        match self.secret_vault.status(config_root) {
+            Ok("unlocked") => Ok(()),
+            Ok(_) => Err(api_error(423, locked_message)),
+            Err(error) => Err(api_error(500, error.to_string())),
+        }
+    }
+
     pub(super) fn handle_vault_status(&self) -> ApiReply {
         let config_root = self.config_root();
         match self.secret_vault.status(&config_root) {
@@ -187,10 +201,8 @@ impl CommanderService {
 
     pub(super) fn handle_vault_ssh_keys(&self) -> ApiReply {
         let config_root = self.config_root();
-        match self.secret_vault.status(&config_root) {
-            Ok("unlocked") => {}
-            Ok(_) => return api_error(423, "Unlock the local vault before choosing an SSH key."),
-            Err(error) => return api_error(500, error.to_string()),
+        if let Err(reply) = self.require_unlocked_vault(&config_root, "Unlock the local vault before choosing an SSH key.") {
+            return reply;
         }
         match self.secret_vault.list_ssh_keys(&config_root) {
             Ok(entries) => {
@@ -209,10 +221,8 @@ impl CommanderService {
     pub(super) fn handle_vault_ssh_key_delete(&self, body: Value) -> ApiReply {
         let _guard = self.session_key_lock.lock().expect("session key lock");
         let config_root = self.config_root();
-        match self.secret_vault.status(&config_root) {
-            Ok("unlocked") => {}
-            Ok(_) => return api_error(423, "Unlock the local vault before deleting an SSH key."),
-            Err(error) => return api_error(500, error.to_string()),
+        if let Err(reply) = self.require_unlocked_vault(&config_root, "Unlock the local vault before deleting an SSH key.") {
+            return reply;
         }
         if body.get("confirm").and_then(Value::as_bool) != Some(true) {
             return api_error(400, "Confirm SSH key deletion first.");

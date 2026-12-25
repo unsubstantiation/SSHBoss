@@ -403,6 +403,58 @@ fn mark_ancestor_retained(retained: &mut BTreeSet<String>, rel_dir: &str) {
     }
 }
 
+/// The per-entry filter shared by the local and remote tree collectors:
+/// dot entries, duplicate and invalid names, fileparts, symlinks and mask
+/// rejections are decided here. `Ok(Some(rel))` means the entry belongs to
+/// the tree; `Ok(None)` means it was skipped (marking ancestors retained
+/// where the skip requires it).
+fn tree_child_rel(
+    child: &FileEntry,
+    seen: &mut BTreeSet<String>,
+    rel_prefix: &str,
+    mask: &FileMask,
+    retained_dirs: &mut BTreeSet<String>,
+    root: &str,
+    remote: bool,
+) -> Result<Option<String>, String> {
+    if child.name == "." || child.name == ".." {
+        return Ok(None);
+    }
+    if !seen.insert(child.name.clone()) {
+        let label = if remote { "Remote directory" } else { "Directory" };
+        return Err(format!(
+            "{label} '{root}' contains multiple entries named '{}'; synchronization cannot distinguish them.",
+            child.name
+        ));
+    }
+    if !valid_sync_entry_name(&child.name) {
+        let msg = if remote {
+            "Invalid remote directory entry name."
+        } else {
+            "Invalid directory entry name."
+        };
+        return Err(msg.to_string());
+    }
+    if child.name.ends_with(".filepart") || child.name.contains(".filepart.v") {
+        mark_ancestor_retained(retained_dirs, rel_prefix);
+        return Ok(None);
+    }
+    if child.is_symlink {
+        mark_ancestor_retained(retained_dirs, rel_prefix);
+        return Ok(None);
+    }
+    let rel = if rel_prefix.is_empty() {
+        child.name.clone()
+    } else {
+        format!("{rel_prefix}/{}", child.name)
+    };
+    if !mask.accepts(&child.name, child.is_dir, child.size, child.mtime.max(0) as u64, &rel) {
+        mark_ancestor_retained(retained_dirs, rel_prefix);
+        return Ok(None);
+    }
+    Ok(Some(rel))
+}
+
 fn collect_local_tree_fs(
     fs: &dyn LocalFs,
     root_uri: &str,
@@ -416,32 +468,9 @@ fn collect_local_tree_fs(
     children.sort_by(|a, b| a.name.cmp(&b.name));
     let mut seen = BTreeSet::new();
     for child in children {
-        if child.name == "." || child.name == ".." {
+        let Some(rel) = tree_child_rel(&child, &mut seen, rel_prefix, mask, retained_dirs, root_uri, false)? else {
             continue;
-        }
-        if !seen.insert(child.name.clone()) {
-            return Err(format!("Directory '{root_uri}' contains multiple entries named '{}'; synchronization cannot distinguish them.", child.name));
-        }
-        if !valid_sync_entry_name(&child.name) {
-            return Err("Invalid directory entry name.".to_string());
-        }
-        if child.name.ends_with(".filepart") || child.name.contains(".filepart.v") {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
-        if child.is_symlink {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
-        let rel = if rel_prefix.is_empty() {
-            child.name.clone()
-        } else {
-            format!("{rel_prefix}/{}", child.name)
         };
-        if !mask.accepts(&child.name, child.is_dir, child.size, child.mtime.max(0) as u64, &rel) {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
         out.insert(
             rel.clone(),
             TreeEntry {
@@ -564,38 +593,9 @@ async fn collect_remote_tree(
         .map_err(|e| format!("Cannot list remote directory '{root}': {e}"))?;
     let mut seen = BTreeSet::new();
     for entry in entries {
-        if entry.name == "." || entry.name == ".." {
+        let Some(rel) = tree_child_rel(&entry, &mut seen, rel_prefix, mask, retained_dirs, root, true)? else {
             continue;
-        }
-        if !seen.insert(entry.name.clone()) {
-            return Err(format!("Remote directory '{root}' contains multiple entries named '{}'; synchronization cannot distinguish them.", entry.name));
-        }
-        if !valid_sync_entry_name(&entry.name) {
-            return Err("Invalid remote directory entry name.".to_string());
-        }
-        if entry.name.ends_with(".filepart") || entry.name.contains(".filepart.v") {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
-        if entry.is_symlink {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
-        let rel = if rel_prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{rel_prefix}/{}", entry.name)
         };
-        if !mask.accepts(
-            &entry.name,
-            entry.is_dir,
-            entry.size,
-            entry.mtime.max(0) as u64,
-            &rel,
-        ) {
-            mark_ancestor_retained(retained_dirs, rel_prefix);
-            continue;
-        }
         out.insert(
             rel.clone(),
             TreeEntry {

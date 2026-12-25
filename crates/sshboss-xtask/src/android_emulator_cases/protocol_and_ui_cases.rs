@@ -92,9 +92,7 @@ pub fn verifyAndroidIncomingShareIntent(cdp: &mut CdpSession) -> Result<Value, S
         ),
         json!({}),
     )?;
-    if read.get("content").and_then(Value::as_str) != Some("saf-edited") {
-        return Err("Shared document contents differ".to_string());
-    }
+    require_str(&read, "content", "saf-edited", "Shared document contents differ")?;
     invoke_ok(
         cdp,
         "POST",
@@ -200,9 +198,7 @@ pub fn verifyAndroidWebViewRendering(cdp: &mut CdpSession, root: &str) -> Result
             "content": "rendering fixture",
         }),
     )?;
-    if saved.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("Cannot create rendering fixture".to_string());
-    }
+    require_success(&saved, "Cannot create rendering fixture")?;
     let listing = invoke_ok(
         cdp,
         "GET",
@@ -360,9 +356,7 @@ pub fn verifyAndroidWebDavResumeRefusals(
             "/api/local/mkdir",
             json!({ "tab": tab, "name": dir }),
         )?;
-        if made.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err(format!("Cannot create resume safety directory: {dir}"));
-        }
+        require_success(&made, &format!("Cannot create resume safety directory: {dir}"))?;
         let saved = invoke_ok(
             cdp,
             "POST",
@@ -372,9 +366,7 @@ pub fn verifyAndroidWebDavResumeRefusals(
                 "content": partial,
             }),
         )?;
-        if saved.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err("Cannot create resume safety checkpoint".to_string());
-        }
+        require_success(&saved, "Cannot create resume safety checkpoint")?;
         Ok(())
     };
 
@@ -478,9 +470,7 @@ pub fn verifyAndroidWebDavResumeRefusals(
             "base_etag": original["info"]["etag"],
         }),
     )?;
-    if changed.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Cannot change the remote fixture: {changed}"));
-    }
+    require_success(&changed, &format!("Cannot change the remote fixture: {changed}"))?;
     invoke_ok(cdp, "POST", "/api/queue/resume", json!({}))?;
     let changed_task = wait_failed(cdp, 4)?;
     let etag_re = Regex::new(r"(?i)etag|precondition|changed|conditional prefix range").unwrap();
@@ -807,9 +797,7 @@ pub fn verifyAndroidLocalSymlinks(cdp: &mut CdpSession, root: &str) -> Result<()
         &format!("/api/local/edit?tab={sym_tab}&path=file-link.txt"),
         json!({}),
     )?;
-    if read_via_link.get("content").and_then(Value::as_str) != Some("android symlink target") {
-        return Err(format!("reading file symlink returned unexpected content: {read_via_link}"));
-    }
+    require_str(&read_via_link, "content", "android symlink target", &format!("reading file symlink returned unexpected content: {read_via_link}"))?;
     Ok(())
 }
 
@@ -826,9 +814,7 @@ pub fn verifyAndroidServerMonitor(cdp: &mut CdpSession, sftp_tab: i64) -> Result
         return Err(format!("monitor hosts did not list connected sftp_tab {sftp_tab}: {hosts}"));
     }
     let settings = invoke_ok(cdp, "GET", "/api/monitor/settings", json!({}))?;
-    if settings.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("monitor settings query failed: {settings}"));
-    }
+    require_success(&settings, &format!("monitor settings query failed: {settings}"))?;
     let sample = invoke_ok(
         cdp,
         "POST",
@@ -840,9 +826,7 @@ pub fn verifyAndroidServerMonitor(cdp: &mut CdpSession, sftp_tab: i64) -> Result
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .ok_or_else(|| format!("missing monitor sample reading: {sample}"))?;
-    if reading.get("status").and_then(Value::as_str) != Some("ok") {
-        return Err(format!("Android monitor sample did not return ok: {sample}"));
-    }
+    require_str(&reading, "status", "ok", &format!("Android monitor sample did not return ok: {sample}"))?;
     let snapshot = reading
         .get("snapshot")
         .ok_or_else(|| format!("missing monitor snapshot: {reading}"))?;
@@ -1051,9 +1035,7 @@ pub fn verifyAndroidTransferPreset(
         ),
         json!({}),
     )?;
-    if matched.get("matched").and_then(Value::as_str) != Some("android-auto-text") {
-        return Err(format!("Automatic preset ignored session rule: {matched}"));
-    }
+    require_str(&matched, "matched", "android-auto-text", &format!("Automatic preset ignored session rule: {matched}"))?;
 
     let old_tasks = transfer_ids(cdp)?;
     invoke_ok(
@@ -1486,9 +1468,7 @@ fn verifyNavigationGuard(
             "unexpected WebView document before the navigation probe: {before}"
         ));
     }
-    if before.get("transport").and_then(Value::as_str) != Some("tauri") {
-        return Err("WebView lost the Tauri transport before the navigation probe".to_string());
-    }
+    require_str(&before, "transport", "tauri", "WebView lost the Tauri transport before the navigation probe")?;
     if page_targets()?.len() != 1 {
         return Err("expected exactly one WebView page before the navigation probe".to_string());
     }
@@ -1505,15 +1485,9 @@ fn verifyNavigationGuard(
             "packaged WebView left the application document: {after}"
         ));
     }
-    if after.get("transport").and_then(Value::as_str) != Some("tauri") {
-        return Err(
-            "the application document lost its Tauri transport after a refused navigation"
-                .to_string(),
-        );
-    }
-    if after.get("ready").and_then(Value::as_str) != Some("complete") {
-        return Err(format!("WebView document after the navigation probe: {after}"));
-    }
+    require_str(&after, "transport", "tauri", &("the application document lost its Tauri transport after a refused navigation"
+                .to_string(),))?;
+    require_str(&after, "ready", "complete", &format!("WebView document after the navigation probe: {after}"))?;
     let targets = page_targets()?;
     if targets.len() != 1 {
         return Err(format!(
@@ -1571,9 +1545,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         "/api/local/mkdir",
         json!({ "name": "smoke-download" }),
     )?;
-    if mkdir.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Local mkdir failed: {mkdir}"));
-    }
+    require_success(&mkdir, &format!("Local mkdir failed: {mkdir}"))?;
     let save = invoke_ok(
         cdp,
         "POST",
@@ -1583,9 +1555,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
             "content": "Android Rust-backed transfer",
         }),
     )?;
-    if save.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Local save failed: {save}"));
-    }
+    require_success(&save, &format!("Local save failed: {save}"))?;
     let marker = invoke_ok(
         cdp,
         "POST",
@@ -1595,9 +1565,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
             "content": "android-smoke",
         }),
     )?;
-    if marker.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Marker write failed: {marker}"));
-    }
+    require_success(&marker, &format!("Marker write failed: {marker}"))?;
 
     verifyAndroidWebViewRendering(cdp, &root)?;
     verifyAndroidAgentRefusal(cdp, ctx, &root)?;
@@ -1767,9 +1735,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         "/api/local/mkdir",
         json!({ "tab": tab, "name": "smoke-resume" }),
     )?;
-    if resume_mkdir.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Resume mkdir failed: {resume_mkdir}"));
-    }
+    require_success(&resume_mkdir, &format!("Resume mkdir failed: {resume_mkdir}"))?;
     let partial_save = invoke_ok(
         cdp,
         "POST",
@@ -1779,9 +1745,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
             "content": "Android",
         }),
     )?;
-    if partial_save.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("Partial save failed: {partial_save}"));
-    }
+    require_success(&partial_save, &format!("Partial save failed: {partial_save}"))?;
     invoke_ok(
         cdp,
         "POST",
@@ -1809,9 +1773,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         &format!("/api/local/edit?tab={resumed_tab}&path=smoke-upload.txt"),
         json!({}),
     )?;
-    if resumed.get("content").and_then(Value::as_str) != Some("Android Rust-backed transfer") {
-        return Err("Resumed bytes differ".to_string());
-    }
+    require_str(&resumed, "content", "Android Rust-backed transfer", "Resumed bytes differ")?;
 
     verifyAndroidWebDavResumeRefusals(cdp, tab, &root)?;
     let sftp_tab = verifyAndroidSftpResume(cdp, ctx, &root)?;
@@ -1831,9 +1793,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
         &format!("/api/local/edit?tab={local}&path=smoke-upload.txt"),
         json!({}),
     )?;
-    if contents.get("content").and_then(Value::as_str) != Some("Android Rust-backed transfer") {
-        return Err("Downloaded bytes differ".to_string());
-    }
+    require_str(&contents, "content", "Android Rust-backed transfer", "Downloaded bytes differ")?;
     invoke_ok(
         cdp,
         "POST",
@@ -1895,9 +1855,7 @@ pub(super) fn run_fixture_initial(cdp: &mut CdpSession, ctx: &PhaseContext<'_>) 
             }
         }),
     )?;
-    if saved_site.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("Cannot save Android vault site".to_string());
-    }
+    require_success(&saved_site, "Cannot save Android vault site")?;
 
     verifyAndroidSiteManager(cdp, ctx, &root)?;
 

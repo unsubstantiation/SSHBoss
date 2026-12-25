@@ -16,6 +16,30 @@ use sshboss_types::{FileEntry, LocalRootEntry};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+/// Detached child processes get no inherited standard streams: they must
+/// not block on our pipes or write into our terminal.
+pub(crate) trait DetachStdio {
+    fn detach_stdio(self) -> Self;
+}
+
+impl DetachStdio for &mut std::process::Command {
+    fn detach_stdio(self) -> Self {
+        self.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+    }
+}
+
+/// Spawns `cmd` with detached stdio, naming `context` when the spawn fails.
+pub(crate) fn detach_spawn(
+    cmd: &mut std::process::Command,
+    context: &str,
+) -> Result<std::process::Child, String> {
+    cmd.detach_stdio()
+        .spawn()
+        .map_err(|e| format!("{context}: {e}"))
+}
+
 pub mod cli_args;
 pub mod url_registration;
 pub mod password_policy;

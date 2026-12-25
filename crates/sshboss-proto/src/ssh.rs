@@ -148,9 +148,6 @@ pub struct SshConnectConfig {
     /// Optional custom host-key verifier invoked during `check_server_key` before userauth.
     pub host_key_decision: Option<HostKeyDecisionCallback>,
     pub try_agent: bool,
-    /// Allow authentication without agent session binding. This weakens
-    /// destination restrictions and is disabled unless explicitly requested.
-    pub allow_unbound_ssh_agent: bool,
     pub agent_connector: Option<Arc<dyn SshAgentConnector>>,
     /// Attempt `gssapi-with-mic` opportunistically when the server advertises it (`AuthGSSAPI=1`).
     pub try_gssapi: bool,
@@ -195,7 +192,6 @@ impl Default for SshConnectConfig {
             danger_accept_any_host_key: false,
             host_key_decision: None,
             try_agent: false,
-            allow_unbound_ssh_agent: false,
             agent_connector: None,
             try_gssapi: false,
             request_gssapi: false,
@@ -249,8 +245,8 @@ pub fn compute_ssh_fingerprints(
     Ok((alg, sha256_fp, md5_fp))
 }
 
-/// Decodes an SSH private key from OpenSSH PEM, PKCS#8 PEM, RFC 1421
-/// `Proc-Type: 4,ENCRYPTED` PEM, or PuTTY `.ppk` v2/v3 text.
+/// Decodes an SSH private key from OpenSSH PEM, PKCS#8 PEM, or PuTTY
+/// `.ppk` v2/v3 text.
 pub fn load_private_key_text(
     raw_key_text: &str,
     passphrase: Option<&str>,
@@ -264,12 +260,10 @@ pub fn load_private_key_text(
             .map_err(|e| ProtoError::Transport(format!("Failed to decode converted PPK key: {e}")));
     }
 
-    if let Some(plain_pem) =
-        sshboss_crypto::ppk::decrypt_legacy_encrypted_pem(trimmed, passphrase.unwrap_or(""))
-            .map_err(|e| ProtoError::Transport(format!("Failed to decrypt SSH private key: {e}")))?
-    {
-        return decode_secret_key(plain_pem.as_str(), None)
-            .map_err(|e| ProtoError::Transport(format!("Failed to decode SSH private key: {e}")));
+    if trimmed.contains("Proc-Type:") && trimmed.contains("DEK-Info:") {
+        return Err(ProtoError::Transport(
+            "SSH private key uses legacy RFC 1421 PEM encryption, which is not supported; re-export it in OpenSSH or PKCS#8 format (for example with `ssh-keygen -p -m pkcs8 -f <key>`).".to_string(),
+        ));
     }
 
     decode_secret_key(trimmed, passphrase)
@@ -277,7 +271,7 @@ pub fn load_private_key_text(
 }
 
 /// Extracts an OpenSSH `authorized_keys` public-key line from an OpenSSH `.pub`
-/// file, OpenSSH PEM, PKCS#8 PEM, RFC 1421 PEM, or PuTTY `.ppk` v2/v3 key.
+/// file, OpenSSH PEM, PKCS#8 PEM, or PuTTY `.ppk` v2/v3 key.
 pub fn extract_openssh_public_key_line(
     raw_key_text: &str,
     passphrase: Option<&str>,
@@ -707,12 +701,6 @@ impl SshConnection {
                         if let Some(log) = &cfg.event_logger { log("SSH agent session binding succeeded."); }
                         true
                     },
-                    Err(error) if cfg.allow_unbound_ssh_agent => {
-                        if let Some(log) = &cfg.event_logger {
-                            log(&format!("{error} Continuing without destination binding because it was explicitly permitted."));
-                        }
-                        true
-                    }
                     Err(error) => {
                         if let Some(log) = &cfg.event_logger { log(&error); }
                         last_error = Some(error);

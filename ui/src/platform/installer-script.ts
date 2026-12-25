@@ -105,6 +105,24 @@ export function installerScriptToolbarState(
   };
 }
 
+/**
+ * Applies a computed toolbar state to its three elements: the status line,
+ * the Save button (`saveDisabled`) and the Reset button (`resetDisabled`).
+ * `byId` is the caller's element lookup; `ids` names the three elements.
+ */
+export function applyInstallerScriptToolbar(
+  toolbar: InstallerScriptToolbarState,
+  byId: (id: string) => { textContent: string | null; disabled: boolean } | null | undefined,
+  ids: { state: string; save: string; reset: string },
+): void {
+  const stateEl = byId(ids.state);
+  if (stateEl) stateEl.textContent = toolbar.message;
+  const saveBtn = byId(ids.save);
+  if (saveBtn) saveBtn.disabled = toolbar.saveDisabled;
+  const resetBtn = byId(ids.reset);
+  if (resetBtn) resetBtn.disabled = toolbar.resetDisabled;
+}
+
 export interface InstallerScriptSaveReply {
   success?: boolean;
   error?: unknown;

@@ -8,11 +8,11 @@
 
 import {
   hostClipboard,
-  hostConfirm,
-  hostDocument,
+  controllerEnv,
   type ClipboardWriterLike,
   type ConfirmDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 import { writeClipboardText } from '../platform/clipboard.js';
 import { escapeHtml, syncModePermissionsRow } from '../platform/html.js';
 import { sendAcceptingRisks } from '../platform/transfer-risks.js';
@@ -128,9 +128,9 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     errorMessage,
     apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
 
-  const doc = hostDocument(deps.doc);
-  const confirmUser = hostConfirm(deps.confirmDialog);
+  const { doc, confirmUser } = controllerEnv(deps);
   const getClipboard = (): ClipboardWriterLike | null => hostClipboard(deps.clipboard);
 
   let lastSearchMatches: SearchMatchEntry[] = [];
@@ -273,7 +273,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     const endpoint = isLocal ? '/api/local/search' : '/api/remote/search';
     const result = await apiPost<SearchApiResponse>(endpoint, searchPayload);
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot search.')), true);
+      toastError(result.error, t('Cannot search.'));
       return;
     }
     const matches = Array.isArray(result.matches) ? result.matches : [];
@@ -426,7 +426,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
       toast(tn('{count} transfer queued.', '{count} transfers queued.', 1));
       refreshQueue();
     } else if (res && res.error) {
-      toast(errorMessage(res.error, t('Cannot queue the transfer.')), true);
+      toastError(res.error, t('Cannot queue the transfer.'));
     }
   }
 
@@ -540,7 +540,7 @@ export function createSearchAndKudController(deps: SearchAndKudDeps) {
     if (riskRun.cancelled) return;
     const result = riskRun.reply;
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot start watching the directory.')), true);
+      toastError(result.error, t('Cannot start watching the directory.'));
       return;
     }
     closeModal('keepUpToDateModal');

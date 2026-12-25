@@ -6,12 +6,11 @@
  */
 
 import {
-  hostConfirm,
-  hostDocument,
-  hostPrompt,
+  controllerEnv,
   type ConfirmDialog,
   type PromptDialog,
 } from '../platform/host-deps.js';
+import { makeToastError } from '../platform/host-deps.js';
 
 export type BookmarkScopeSide = 'local' | 'remote' | 'both';
 
@@ -119,10 +118,9 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     apiGet,
     apiPost,
   } = deps;
+  const toastError = makeToastError(toast, errorMessage);
 
-  const doc = hostDocument(deps.doc);
-  const promptUser = hostPrompt(deps.promptDialog);
-  const confirmUser = hostConfirm(deps.confirmDialog);
+  const { doc, promptUser, confirmUser } = controllerEnv(deps);
 
   let bookmarkSide: BookmarkScopeSide = 'local';
   let cachedBookmarks: BookmarkEntry[] = [];
@@ -210,7 +208,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       });
     }
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot save the workspace.')), true);
+      toastError(result.error, t('Cannot save the workspace.'));
       return false;
     }
     toast(t('Saved workspace "{name}".', { name }));
@@ -251,7 +249,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     const payload = closeExisting ? { name, close_existing: true } : { name };
     const result = await apiPost<WorkspaceMutationResponse>('/api/workspaces/open', payload);
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot open the workspace.')), true);
+      toastError(result.error, t('Cannot open the workspace.'));
       return;
     }
     await refreshStatus();
@@ -313,7 +311,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       });
     }
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot rename the workspace.')), true);
+      toastError(result.error, t('Cannot rename the workspace.'));
       return;
     }
     toast(t('Renamed workspace to "{name}".', { name: next }));
@@ -324,7 +322,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     if (!confirmUser(t('Delete the workspace "{name}"?', { name }))) return;
     const result = await apiPost<WorkspaceMutationResponse>('/api/workspaces/delete', { name });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot delete the workspace.')), true);
+      toastError(result.error, t('Cannot delete the workspace.'));
       return;
     }
     await loadWorkspaces();
@@ -342,7 +340,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       '/api/bookmarks?side=' + encodeURIComponent(bookmarkSide),
     );
     if (!data.success) {
-      toast(errorMessage(data.error, t('Cannot read the bookmarks.')), true);
+      toastError(data.error, t('Cannot read the bookmarks.'));
       return;
     }
     cachedBookmarks = Array.isArray(data.bookmarks) ? data.bookmarks.slice() : [];
@@ -365,7 +363,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
       direction,
     });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot reorder the bookmark.')), true);
+      toastError(result.error, t('Cannot reorder the bookmark.'));
       return;
     }
     if (Array.isArray(result.bookmarks)) {
@@ -482,7 +480,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     bookmark: Record<string, unknown>,
   ): Promise<boolean> {
     const result = await apiPost<BookmarksResponse>('/api/bookmarks/save', { side, ...bookmark });
-    if (!result.success) toast(errorMessage(result.error, t('Cannot save the bookmark.')), true);
+    if (!result.success) toastError(result.error, t('Cannot save the bookmark.'));
     return !!result.success;
   }
 
@@ -539,7 +537,7 @@ export function createWorkspacesBookmarksController(deps: WorkspacesBookmarksDep
     if (!confirmUser(t('Delete the bookmark "{name}"?', { name }))) return;
     const result = await apiPost<BookmarksResponse>('/api/bookmarks/delete', { side, name });
     if (!result.success) {
-      toast(errorMessage(result.error, t('Cannot delete the bookmark.')), true);
+      toastError(result.error, t('Cannot delete the bookmark.'));
       return;
     }
     await openBookmarks(side);

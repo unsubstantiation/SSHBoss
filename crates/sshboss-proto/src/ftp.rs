@@ -14,7 +14,9 @@ use async_trait::async_trait;
 use sshboss_types::{FileEntry, ProtocolScheme};
 use rustls::pki_types::ServerName;
 use rustls::ClientConfig;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio_rustls::client::TlsStream;
@@ -188,6 +190,101 @@ impl Default for FtpConnectConfig {
     }
 }
 
+/// Reads one `\n`-terminated line from a control reader, capping its length.
+///
+/// Shared by the plain and TLS control streams, which differ only in the
+/// scheme word their failures carry ("FTP" vs "FTPS").
+async fn read_control_line<R>(reader: &mut R, scheme: &str) -> Result<String, ProtoError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::with_capacity(128);
+    loop {
+        let avail = reader.fill_buf().await.map_err(|e| {
+            ProtoError::Transport(format!("{scheme} control read failed: {e}"))
+        })?;
+        if avail.is_empty() {
+            return Err(ProtoError::Transport(
+                "FTP server closed control connection unexpectedly.".to_string(),
+            ));
+        }
+        if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+            buf.extend_from_slice(&avail[..=nl]);
+            let consumed = nl + 1;
+            reader.consume(consumed);
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let len = avail.len();
+        buf.extend_from_slice(avail);
+        reader.consume(len);
+        if buf.len() > MAX_FTP_LINE_BYTES {
+            return Err(ProtoError::Transport(
+                "FTP server reply line exceeded 16 KiB limit.".to_string(),
+            ));
+        }
+    }
+}
+
+/// Writes one command line to a control writer and flushes it.
+///
+/// Shared by the plain and TLS control streams; `scheme` is the word their
+/// failures carry ("FTP" vs "FTPS").
+async fn write_control_command<W>(writer: &mut W, wire: &[u8], scheme: &str) -> Result<(), ProtoError>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer
+        .write_all(wire)
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} write failed: {e}")))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} flush failed: {e}")))?;
+    Ok(())
+}
+
+/// Reads one chunk from a data stream, naming `scheme` in any failure.
+async fn read_data_chunk<R>(reader: &mut R, buf: &mut [u8], scheme: &str) -> Result<usize, ProtoError>
+where
+    R: AsyncRead + Unpin,
+{
+    reader
+        .read(buf)
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} data read failed: {e}")))
+}
+
+/// Writes one chunk to a data stream, naming `scheme` in any failure.
+async fn write_data_chunk<W>(writer: &mut W, buf: &[u8], scheme: &str) -> Result<(), ProtoError>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer
+        .write_all(buf)
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} data write failed: {e}")))
+}
+
+/// Flushes a data stream and shuts it down, naming `scheme` in any failure.
+///
+/// `shutdown_word` is "shutdown" for plain TCP and "close_notify" for TLS,
+/// whose shutdown sends the TLS close-notify alert.
+async fn finish_data_write<W>(writer: &mut W, scheme: &str, shutdown_word: &str) -> Result<(), ProtoError>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer
+        .flush()
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} data flush failed: {e}")))?;
+    writer
+        .shutdown()
+        .await
+        .map_err(|e| ProtoError::Transport(format!("{scheme} data {shutdown_word} failed: {e}")))?;
+    Ok(())
+}
+
 enum ControlStream {
     Plain(BufReader<TcpStream>),
     Tls(Box<BufReader<TlsStream<TcpStream>>>),
@@ -196,94 +293,24 @@ enum ControlStream {
 
 impl ControlStream {
     async fn read_line_capped(&mut self) -> Result<String, ProtoError> {
-        let mut buf = Vec::with_capacity(128);
-        loop {
-            let n = match self {
-                Self::Plain(r) => {
-                    let avail = r.fill_buf().await.map_err(|e| {
-                        ProtoError::Transport(format!("FTP control read failed: {e}"))
-                    })?;
-                    if avail.is_empty() {
-                        0
-                    } else if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
-                        buf.extend_from_slice(&avail[..=nl]);
-                        let consumed = nl + 1;
-                        r.consume(consumed);
-                        return Ok(String::from_utf8_lossy(&buf).into_owned());
-                    } else {
-                        let len = avail.len();
-                        buf.extend_from_slice(avail);
-                        r.consume(len);
-                        len
-                    }
-                }
-                Self::Tls(r) => {
-                    let avail = r.fill_buf().await.map_err(|e| {
-                        ProtoError::Transport(format!("FTPS control read failed: {e}"))
-                    })?;
-                    if avail.is_empty() {
-                        0
-                    } else if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
-                        buf.extend_from_slice(&avail[..=nl]);
-                        let consumed = nl + 1;
-                        r.consume(consumed);
-                        return Ok(String::from_utf8_lossy(&buf).into_owned());
-                    } else {
-                        let len = avail.len();
-                        buf.extend_from_slice(avail);
-                        r.consume(len);
-                        len
-                    }
-                }
-                Self::Transitioning => {
-                    return Err(ProtoError::Transport(
-                        "FTP control stream in invalid state.".to_string(),
-                    ));
-                }
-            };
-            if n == 0 {
-                return Err(ProtoError::Transport(
-                    "FTP server closed control connection unexpectedly.".to_string(),
-                ));
-            }
-            if buf.len() > MAX_FTP_LINE_BYTES {
-                return Err(ProtoError::Transport(
-                    "FTP server reply line exceeded 16 KiB limit.".to_string(),
-                ));
-            }
+        match self {
+            Self::Plain(r) => read_control_line(r, "FTP").await,
+            Self::Tls(r) => read_control_line(r, "FTPS").await,
+            Self::Transitioning => Err(ProtoError::Transport(
+                "FTP control stream in invalid state.".to_string(),
+            )),
         }
     }
 
     async fn write_command(&mut self, cmd_line: &str) -> Result<(), ProtoError> {
         let wire = format!("{cmd_line}\r\n");
         match self {
-            Self::Plain(r) => {
-                r.get_mut()
-                    .write_all(wire.as_bytes())
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTP write failed: {e}")))?;
-                r.get_mut()
-                    .flush()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTP flush failed: {e}")))?;
-            }
-            Self::Tls(r) => {
-                r.get_mut()
-                    .write_all(wire.as_bytes())
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTPS write failed: {e}")))?;
-                r.get_mut()
-                    .flush()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTPS flush failed: {e}")))?;
-            }
-            Self::Transitioning => {
-                return Err(ProtoError::Transport(
-                    "FTP control stream in invalid state.".to_string(),
-                ));
-            }
+            Self::Plain(r) => write_control_command(r.get_mut(), wire.as_bytes(), "FTP").await,
+            Self::Tls(r) => write_control_command(r.get_mut(), wire.as_bytes(), "FTPS").await,
+            Self::Transitioning => Err(ProtoError::Transport(
+                "FTP control stream in invalid state.".to_string(),
+            )),
         }
-        Ok(())
     }
 
     fn local_addr(&self) -> Option<SocketAddr> {
@@ -336,50 +363,23 @@ enum DataStream {
 impl DataStream {
     async fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, ProtoError> {
         match self {
-            Self::Plain(s) => s
-                .read(buf)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("FTP data read failed: {e}"))),
-            Self::Tls(s) => s
-                .read(buf)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("FTPS data read failed: {e}"))),
+            Self::Plain(s) => read_data_chunk(s, buf, "FTP").await,
+            Self::Tls(s) => read_data_chunk(s, buf, "FTPS").await,
         }
     }
 
     async fn write_all_chunk(&mut self, buf: &[u8]) -> Result<(), ProtoError> {
         match self {
-            Self::Plain(s) => s
-                .write_all(buf)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("FTP data write failed: {e}"))),
-            Self::Tls(s) => s
-                .write_all(buf)
-                .await
-                .map_err(|e| ProtoError::Transport(format!("FTPS data write failed: {e}"))),
+            Self::Plain(s) => write_data_chunk(s, buf, "FTP").await,
+            Self::Tls(s) => write_data_chunk(s, buf, "FTPS").await,
         }
     }
 
     async fn finish_write(mut self) -> Result<(), ProtoError> {
         match &mut self {
-            Self::Plain(s) => {
-                s.flush()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTP data flush failed: {e}")))?;
-                s.shutdown()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTP data shutdown failed: {e}")))?;
-            }
-            Self::Tls(s) => {
-                s.flush()
-                    .await
-                    .map_err(|e| ProtoError::Transport(format!("FTPS data flush failed: {e}")))?;
-                s.shutdown().await.map_err(|e| {
-                    ProtoError::Transport(format!("FTPS data close_notify failed: {e}"))
-                })?;
-            }
+            Self::Plain(s) => finish_data_write(s, "FTP", "shutdown").await,
+            Self::Tls(s) => finish_data_write(s, "FTPS", "close_notify").await,
         }
-        Ok(())
     }
 }
 
@@ -897,13 +897,7 @@ impl RemoteSession for FtpSession {
                 for line in &rep.lines {
                     if line.starts_with(' ') && line.contains('=') {
                         if let Ok(Some(mut parsed)) = parse_mlsx_line(line) {
-                            let leaf = remote_path
-                                .trim_end_matches('/')
-                                .rsplit('/')
-                                .next()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("/");
-                            parsed.name = leaf.to_string();
+                            parsed.name = crate::uri::remote_leaf(remote_path).to_string();
                             return Ok(Some(parsed.into_file_entry()));
                         }
                     }

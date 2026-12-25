@@ -366,6 +366,15 @@ impl CommanderService {
         }
     }
 
+    /// Maps an X2Go viewer input outcome onto its reply: success, or the
+    /// send failure as a 400.
+    fn input_reply(result: Result<(), &'static str>) -> ApiReply {
+        match result {
+            Ok(()) => api_success(),
+            Err(error) => api_error(400, error),
+        }
+    }
+
     pub(crate) async fn x2go_input(&self, body: Value) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
         let lookup_input = || {
@@ -382,10 +391,7 @@ impl CommanderService {
                 Err(err) => return api_error(400, err),
             };
             let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
-            return match input.send_desktop_input(event).await {
-                Ok(()) => api_success(),
-                Err(error) => api_error(400, error),
-            };
+            return Self::input_reply(input.send_desktop_input(event).await);
         }
         if let Some(geom) = body.get("geometry").and_then(Value::as_object) {
             let Some(width) = geom.get("width").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
@@ -399,10 +405,7 @@ impl CommanderService {
                 Err(err) => return api_error(400, err),
             };
             let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
-            return match input.write(packet).await {
-                Ok(()) => api_success(),
-                Err(error) => api_error(400, error),
-            };
+            return Self::input_reply(input.write(packet).await);
         }
         // 41 bytes encode to exactly 56 base64 characters; cap before decoding.
         let Some(encoded) = body.get("data").and_then(Value::as_str).filter(|s| s.len() == 56) else {
@@ -414,10 +417,7 @@ impl CommanderService {
                 None => return api_error(400, "Invalid KDrive input event."),
             };
         let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
-        match input.write(packet).await {
-            Ok(()) => api_success(),
-            Err(error) => api_error(400, error),
-        }
+        Self::input_reply(input.write(packet).await)
     }
 
     pub(crate) async fn x2go_clipboard(&self, body: Value) -> ApiReply {

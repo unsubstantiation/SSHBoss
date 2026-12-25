@@ -685,11 +685,9 @@ pub fn verifyAndroidKeySessionRoundTrip(cdp: &mut CdpSession) -> Result<Value, S
 
     let reviewed = reviewed_restore_body(cdp, "android roundtrip export password", data_b64, true)?;
     let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
-    if restored.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(format!(
+    require_success(&restored, &format!(
             "Key/session import did not restore both sites: {restored}"
-        ));
-    }
+        ))?;
 
     let stored = invoke_ok(cdp, "GET", "/api/sessions", json!({}))?;
     let empty_arr = Vec::new();
@@ -871,9 +869,7 @@ pub fn verifyAndroidBackupAcrossVaults(
     if phase == "portable-import" {
         let reviewed = reviewed_restore_body(cdp, "portable android backup password", &portable.backup_base64, false)?;
         let restored = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
-        if restored.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err("Portable backup restore failed".to_string());
-        }
+        require_success(&restored, "Portable backup restore failed")?;
         let before = invoke_ok(cdp, "GET", "/api/sessions", json!({}))?["sessions"].clone();
         let sel_b64 = portable
             .selective_base64
@@ -906,9 +902,7 @@ pub fn verifyAndroidBackupAcrossVaults(
         }
         let reviewed = reviewed_restore_body(cdp, "portable interchange password", sel_b64, true)?;
         let merged = invoke_ok(cdp, "POST", "/api/backup/commit", reviewed)?;
-        if merged.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err("Selective import failed".to_string());
-        }
+        require_success(&merged, "Selective import failed")?;
     }
 
     let sessions = invoke_ok(cdp, "GET", "/api/sessions", json!({}))?;
