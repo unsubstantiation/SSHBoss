@@ -1,143 +1,143 @@
 {
   "description": "Representative Rust/TypeScript status contract. Both sides decode this exact shape in their test suites.",
-  "status_response": {
-    "active_tab": 1,
-    "binary": "sshboss",
-    "connected": true,
-    "external_editor_supported": true,
-    "gssapi_available": false,
-    "is_local": false,
-    "local_dir": "/tmp",
-    "local_roots": [
-      {
-        "kind": "posix",
-        "label": "Home",
-        "path": "/tmp",
-        "read_only": false
-      }
-    ],
-    "other_local_dir": "/tmp/other",
-    "paused": false,
-    "preferences": {
-      "append": false,
-      "capture_upload": false,
-      "confirm_delete": true,
-      "confirm_overwrite": true,
-      "custom_install_scripts": {
-        "install": "echo install"
-      },
-      "filemask": "*.txt",
-      "newer_only": false,
-      "no_permissions": false,
-      "permissions": "0644",
-      "preserve_time": true,
-      "preserve_time_dirs": true,
-      "preset": "manual",
-      "preset_overrides": [
-        "speed"
-      ],
-      "priority": false,
-      "resume": true,
-      "resumesupport": "on",
-      "speed": 0,
-      "transfer": "binary",
-      "vault_auto_lock_minutes": 0,
-      "xml_log_enabled": true,
-      "xml_log_path": "/tmp/sshboss-actions.xml"
-    },
-    "protocol_default_ports": {
-      "dav": 80,
-      "ftp": 21,
-      "ftps": 990,
-      "local": 0,
-      "rdp": 3389,
-      "s3": 443,
-      "sftp": 22,
-      "webdav": 443
-    },
-    "remote_dir": "/srv",
-    "supported_encodings": [
-      "utf-8"
-    ],
-    "tabs": [
-      {
-        "can_install_ssh_key": true,
-        "connected": true,
-        "error": "",
-        "id": 1,
-        "is_desktop": false,
-        "is_local": false,
-        "local_dir": "/tmp",
-        "name": "Example",
-        "observed_hostkey": "SHA256:observed",
-        "other_local_dir": "/tmp/other",
-        "protocol": "sftp",
-        "remote_dir": "/srv",
-        "session": {
-          "host": "example.test",
-          "hostkey": "SHA256:example",
-          "initial_dir": "/srv",
-          "local_dir": "/tmp",
-          "name": "Example",
-          "port": 22,
-          "protocol": "sftp",
-          "username": "alice"
-        },
-        "site": "Example"
-      }
-    ],
-    "vault": "unlocked"
-  },
-  "tab_summary": {
-    "can_install_ssh_key": true,
-    "connected": true,
-    "error": "",
-    "id": 1,
-    "is_desktop": false,
-    "is_local": false,
-    "local_dir": "/tmp",
-    "name": "Example",
-    "observed_hostkey": "SHA256:observed",
-    "other_local_dir": "/tmp/other",
-    "protocol": "sftp",
-    "remote_dir": "/srv",
-    "session": {
-      "host": "example.test",
-      "hostkey": "SHA256:example",
-      "initial_dir": "/srv",
-      "local_dir": "/tmp",
-      "name": "Example",
-      "port": 22,
-      "protocol": "sftp",
-      "username": "alice"
-    },
-    "site": "Example"
-  },
   "user_preferences": {
-    "append": false,
-    "capture_upload": false,
-    "confirm_delete": true,
-    "confirm_overwrite": true,
-    "custom_install_scripts": {
-      "install": "echo install"
-    },
-    "filemask": "*.txt",
-    "newer_only": false,
-    "no_permissions": false,
-    "permissions": "0644",
-    "preserve_time": true,
-    "preserve_time_dirs": true,
     "preset": "manual",
     "preset_overrides": [
       "speed"
     ],
-    "priority": false,
-    "resume": true,
-    "resumesupport": "on",
-    "speed": 0,
     "transfer": "binary",
+    "filemask": "*.txt",
+    "speed": 0,
+    "resumesupport": "on",
+    "resume": true,
+    "preserve_time": true,
+    "newer_only": false,
+    "append": false,
+    "no_permissions": false,
+    "priority": false,
+    "capture_upload": false,
     "vault_auto_lock_minutes": 0,
+    "confirm_overwrite": true,
+    "confirm_delete": true,
+    "permissions": "0644",
+    "preserve_time_dirs": true,
     "xml_log_enabled": true,
-    "xml_log_path": "/tmp/sshboss-actions.xml"
+    "xml_log_path": "/tmp/sshboss-actions.xml",
+    "custom_install_scripts": {
+      "install": "echo install"
+    }
+  },
+  "tab_summary": {
+    "id": 1,
+    "name": "Example",
+    "connected": true,
+    "is_local": false,
+    "is_desktop": false,
+    "can_install_ssh_key": true,
+    "protocol": "sftp",
+    "local_dir": "/tmp",
+    "remote_dir": "/srv",
+    "other_local_dir": "/tmp/other",
+    "session": {
+      "name": "Example",
+      "protocol": "sftp",
+      "host": "example.test",
+      "port": 22,
+      "username": "alice",
+      "hostkey": "SHA256:example",
+      "initial_dir": "/srv",
+      "local_dir": "/tmp"
+    },
+    "site": "Example",
+    "observed_hostkey": "SHA256:observed",
+    "error": ""
+  },
+  "status_response": {
+    "connected": true,
+    "active_tab": 1,
+    "tabs": [
+      {
+        "id": 1,
+        "name": "Example",
+        "connected": true,
+        "is_local": false,
+        "is_desktop": false,
+        "can_install_ssh_key": true,
+        "protocol": "sftp",
+        "local_dir": "/tmp",
+        "remote_dir": "/srv",
+        "other_local_dir": "/tmp/other",
+        "session": {
+          "name": "Example",
+          "protocol": "sftp",
+          "host": "example.test",
+          "port": 22,
+          "username": "alice",
+          "hostkey": "SHA256:example",
+          "initial_dir": "/srv",
+          "local_dir": "/tmp"
+        },
+        "site": "Example",
+        "observed_hostkey": "SHA256:observed",
+        "error": ""
+      }
+    ],
+    "local_dir": "/tmp",
+    "local_roots": [
+      {
+        "path": "/tmp",
+        "label": "Home",
+        "kind": "posix",
+        "read_only": false
+      }
+    ],
+    "remote_dir": "/srv",
+    "other_local_dir": "/tmp/other",
+    "is_local": false,
+    "binary": "sshboss",
+    "paused": false,
+    "vault": "unlocked",
+    "preferences": {
+      "preset": "manual",
+      "preset_overrides": [
+        "speed"
+      ],
+      "transfer": "binary",
+      "filemask": "*.txt",
+      "speed": 0,
+      "resumesupport": "on",
+      "resume": true,
+      "preserve_time": true,
+      "newer_only": false,
+      "append": false,
+      "no_permissions": false,
+      "priority": false,
+      "capture_upload": false,
+      "vault_auto_lock_minutes": 0,
+      "confirm_overwrite": true,
+      "confirm_delete": true,
+      "permissions": "0644",
+      "preserve_time_dirs": true,
+      "xml_log_enabled": true,
+      "xml_log_path": "/tmp/sshboss-actions.xml",
+      "custom_install_scripts": {
+        "install": "echo install"
+      }
+    },
+    "gssapi_available": false,
+    "supported_encodings": [
+      "utf-8"
+    ],
+    "external_editor_supported": true,
+    "protocol_default_ports": {
+      "sftp": 22,
+      "ftp": 21,
+      "ftps": 990,
+      "dav": 80,
+      "webdav": 443,
+      "s3": 443,
+      "local": 0,
+      "rdp": 3389
+    }
   }
 }
