@@ -404,6 +404,94 @@ async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_
     );
 }
 
+/// Variables, conditions and loops: a script can keep answers, branch on
+/// them, and repeat work, while the stop-at-first-refusal rule and the
+/// parse-before-run guarantee stay exactly as they were for plain scripts.
+#[tokio::test]
+async fn automation_script_variables_conditions_and_loops_run_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = container_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let run = |lines: Vec<&str>| {
+        let svc = svc.clone();
+        async move {
+            let wire = serde_json::to_string(&ApiEnvelope {
+                method: "POST".into(),
+                path: "/api/automation/run".into(),
+                body: json!({ "lines": lines }),
+            })
+            .unwrap();
+            let (status, raw) = svc.dispatch_automation(&wire).await;
+            assert_eq!(status, 200, "{raw}");
+            let outer: Value = serde_json::from_str(&raw).unwrap();
+            outer["payload"].clone()
+        }
+    };
+
+    // capture + condition on the captured answer + repeat + foreach over a
+    // literal list: only the two status actions produce results.
+    let payload = run(vec![
+        "capture before vault-status",
+        "if $before.success == true",
+        "  repeat 2",
+        "    set seen=$status",
+        "  end",
+        "  foreach item in '[10, 20, 30]'",
+        "    set last=$item",
+        "  end",
+        "  if $last == 30",
+        "    capture after status",
+        "  end",
+        "else",
+        "  capture skipped status",
+        "end",
+    ])
+    .await;
+    assert_eq!(payload["success"], true, "{payload}");
+    assert!(payload["stopped_at"].is_null(), "{payload}");
+    let actions: Vec<&str> = payload["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["vault-status", "status"], "{payload}");
+
+    // The else branch runs when the condition is false.
+    let payload = run(vec![
+        "set flag=false",
+        "if $flag",
+        "  capture skipped status",
+        "else",
+        "  capture taken status",
+        "end",
+    ])
+    .await;
+    assert_eq!(payload["success"], true, "{payload}");
+    assert_eq!(payload["results"].as_array().unwrap().len(), 1, "{payload}");
+
+    // An unset variable stops the script at that line, with the reason
+    // recorded as that step's refusal; later lines do not run.
+    let payload = run(vec!["set broken=$missing", "status"]).await;
+    assert_eq!(payload["success"], false, "{payload}");
+    assert_eq!(payload["stopped_at"], 1, "{payload}");
+    let results = payload["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{payload}");
+    assert_eq!(results[0]["action"], "set", "{payload}");
+    assert!(results[0]["payload"]["error"].as_str().unwrap().contains("not set"), "{payload}");
+
+    // A syntax error anywhere refuses the whole script before anything
+    // runs (the status on line 1 must not execute).
+    let wire = serde_json::to_string(&ApiEnvelope {
+        method: "POST".into(),
+        path: "/api/automation/run".into(),
+        body: json!({ "lines": ["status", "if $status", "  status"] }),
+    })
+    .unwrap();
+    let (status, raw) = svc.dispatch_automation(&wire).await;
+    assert_eq!(status, 400, "{raw}");
+    assert!(raw.contains("missing its 'end'"), "{raw}");
+}
+
 
 #[cfg(target_os = "linux")]
 async fn exercise_remote_delete(svc: &CommanderService, id: u64) {

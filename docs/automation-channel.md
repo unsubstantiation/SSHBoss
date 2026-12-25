@@ -34,10 +34,48 @@ transfers
 - Put quotes around a value that contains spaces or JSON.
 - `true`, `false`, `null` and integers keep their type. A value that starts with
   `{` or `[` is JSON. Anything else is text, including `007`.
-- Blank lines and `#` comments are skipped. The limit is 64 lines.
+- Blank lines and `#` comments are skipped. The limit is 512 lines, and one
+  run may execute at most 4096 actions, loop iterations included.
 - The whole script is checked before anything runs. It then stops at the first
   refused request and reports that line in `stopped_at`.
-- There are no variables, conditions or loops.
+
+### Variables, conditions and loops
+
+Four directives (not actions; they make no request of their own except
+`capture`):
+
+```
+capture before vault-status
+set tab=7
+if $before.success == true
+  repeat 2
+    list-remote tab=$tab path=/photos
+  end
+  foreach item in $result.items
+    delete-remote tab=$tab path=$item.name
+  end
+else
+  status
+end
+```
+
+- `set name=value` stores a typed value (same typing as arguments).
+  `capture name <action> …` runs the action and stores its whole answer.
+  Every action also stores `$result` (its answer) and `$status` (its HTTP
+  status).
+- `$name`, `$name.field…` and `${name.field}` expand in argument values,
+  `set` values and conditions. A dotted step is taken only while the value
+  is an object or array, so `$name.txt` on a string keeps the literal
+  `.txt`. Objects and arrays expand to JSON text; `$$` is a literal dollar
+  sign. An unset variable or missing field stops the script at that line.
+- `if <value>` or `if <value> <op> <value>` with `==`, `!=`, `<`, `<=`,
+  `>`, `>=` (numbers compare numerically; text lexically), an optional
+  `else`, and a closing `end`. A bare value is true unless it is `false`,
+  `null`, `0`, or empty text, array or object.
+- `repeat <count>` (`end` to close) runs its body a fixed number of times
+  (at most 1000). `foreach <name> in <list>` (`end` to close) sets
+  `<name>` to each element of an array in turn. Blocks nest up to 16 deep.
+  Variables set inside a block remain set after it.
 
 ## Actions
 
