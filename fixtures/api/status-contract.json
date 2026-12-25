@@ -2,9 +2,7 @@
   "description": "Representative Rust/TypeScript status contract. Both sides decode this exact shape in their test suites.",
   "user_preferences": {
     "preset": "manual",
-    "preset_overrides": [
-      "speed"
-    ],
+    "preset_overrides": ["speed"],
     "transfer": "binary",
     "filemask": "*.txt",
     "speed": 0,
@@ -99,9 +97,7 @@
     "vault": "unlocked",
     "preferences": {
       "preset": "manual",
-      "preset_overrides": [
-        "speed"
-      ],
+      "preset_overrides": ["speed"],
       "transfer": "binary",
       "filemask": "*.txt",
       "speed": 0,
@@ -125,9 +121,7 @@
       }
     },
     "gssapi_available": false,
-    "supported_encodings": [
-      "utf-8"
-    ],
+    "supported_encodings": ["utf-8"],
     "external_editor_supported": true,
     "protocol_default_ports": {
       "sftp": 22,
