@@ -16,7 +16,7 @@
       "sshAgent": true,
       "gssapi": true,
       "gssapiKex": false,
-      "biometrics": false
+      "biometrics": true
     },
     "windows": {
       "transport": "tauri",
@@ -34,7 +34,7 @@
       "sshAgent": true,
       "gssapi": true,
       "gssapiKex": false,
-      "biometrics": false
+      "biometrics": true
     },
     "android": {
       "transport": "tauri",

@@ -126,7 +126,7 @@ export function hostDifferenceReason(
     return 'File sharing from other apps is not integrated in this build.';
   }
   if (capability === 'biometrics' && !caps.biometrics) {
-    return 'Biometric unlock is not available in this build; use the vault password.';
+    return 'Biometric unlock is not available; use the vault password.';
   }
   if ((capability === 'foregroundTransfers' || capability === 'backgroundTransfers') && !caps[capability]) {
     return 'Background transfer support is not available in this build.';

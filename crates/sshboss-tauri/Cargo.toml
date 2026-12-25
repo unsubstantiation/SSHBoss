@@ -11,7 +11,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = []
-native-shell = ["dep:tauri", "dep:tauri-build", "tauri/custom-protocol"]
+native-shell = ["dep:tauri", "dep:tauri-build", "tauri/custom-protocol", "sshboss-platform/desktop-biometrics"]
 
 [[bin]]
 name = "sshboss-gui"

@@ -81,8 +81,11 @@ jobs:
             APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
             timeout 120 sudo apt-get "${APT_FLAGS[@]}" update
             timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y --no-install-recommends \
-              pkg-config libglib2.0-dev libxml2-utils
+              pkg-config libglib2.0-dev libxml2-utils libdbus-1-dev
           '
+
+      - name: Exercise desktop biometric platform tests
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked --quiet -p sshboss-platform --features desktop-biometrics --lib
 
       # The tests the Debian job runs on master: a branch that fails one of them
       # should fail here, before it is merged, rather than in the run that
@@ -134,11 +137,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo build -q --locked -p sshboss-xtask
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked --quiet --no-fail-fast -p sshboss-platform -p sshboss-engine --lib -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked --quiet --no-fail-fast -p sshboss-platform -p sshboss-engine --features sshboss-platform/desktop-biometrics --lib -- --nocapture
       # Code left unused only on Windows is an error there, and nothing else
       # compiles all the tests of these two crates on Windows before the merge.
       - name: Check the platform and xtask crates with their tests
-        run: ./target/debug/sshboss-xtask run-cargo-ci cargo check --locked -p sshboss-platform -p sshboss-xtask --all-targets
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo check --locked -p sshboss-platform -p sshboss-xtask --features sshboss-platform/desktop-biometrics --all-targets
 
   # No other job here compiles the desktop window, or the Windows-only code of
   # the service. `generate_context!` embeds `ui/dist`, and a compile check does

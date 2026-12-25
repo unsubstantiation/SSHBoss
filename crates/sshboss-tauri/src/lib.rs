@@ -15,6 +15,8 @@ use sshboss_service::CommanderService;
 use sshboss_types::{ApiEnvelope, ApiReply, HostCapabilitiesResponse, HostPlatform};
 
 pub mod android;
+#[cfg(all(not(target_os = "android"), feature = "native-shell"))]
+pub mod desktop_biometric;
 pub mod navigation;
 
 #[derive(Clone)]
@@ -41,27 +43,26 @@ impl Default for TauriBridge {
 
 impl TauriBridge {
     pub fn new(service: CommanderService) -> Self {
-        Self {
-            service,
-            android: std::sync::Arc::new(android::AndroidState::new()),
-            launch_urls: Default::default(),
-            share_handoff: Default::default(),
-        }
+        Self::with_android_state(service, std::sync::Arc::new(android::AndroidState::new()))
     }
 
     pub fn with_android_state(service: CommanderService, android: std::sync::Arc<android::AndroidState>) -> Self {
+        // Every desktop construction path registers the same host cipher. An
+        // explicitly supplied bridge is preserved for embedders and tests.
+        #[cfg(all(not(target_os = "android"), feature = "native-shell"))]
+        if !android.biometric_bridge_available() {
+            desktop_biometric::register_desktop_biometric(&android, &service.config_root());
+        }
         Self { service, android, launch_urls: Default::default(), share_handoff: Default::default() }
     }
 
     /// Bridge for a windowed desktop host; local external editors are permitted.
     #[cfg(not(target_os = "android"))]
     pub fn for_desktop_window(service: CommanderService) -> Self {
-        Self {
-            service: service.with_desktop_spawn(true),
-            android: std::sync::Arc::new(android::AndroidState::new()),
-            launch_urls: Default::default(),
-            share_handoff: Default::default(),
-        }
+        Self::with_android_state(
+            service.with_desktop_spawn(true),
+            std::sync::Arc::new(android::AndroidState::new()),
+        )
     }
 
     /// Bridge for Android, where desktop external editors cannot be spawned.
@@ -217,7 +218,10 @@ fn host_capabilities_for(
         ssh_agent: desktop,
         gssapi: desktop && gssapi_available,
         gssapi_kex: false,
-        biometrics: android && bridges.biometrics,
+        // Every supported host registers a biometric bridge when it has one:
+        // Android Keystore, Windows Hello, or fprintd. Whether a biometric is
+        // enrolled is the runtime status, not this capability.
+        biometrics: bridges.biometrics,
     }
 }
 
@@ -257,55 +261,104 @@ pub mod commands {
     /// Biometric material stays inside the native bridge; the WebView never
     /// receives the recovered password. The ordinary vault gate still checks
     /// passwords, recovery journals, and configuration locking on both paths.
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "android"))]
     #[tauri::command]
-    pub async fn sshboss_biometric_status(state: tauri::State<'_, TauriBridge>) -> Result<serde_json::Value, String> {
-        let bridge = state.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
-        tauri::async_runtime::spawn_blocking(move || bridge.status().map_err(|e| e.to_string()))
-            .await.map_err(|e| e.to_string())?
+    pub async fn sshboss_biometric_status(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, TauriBridge>,
+    ) -> Result<serde_json::Value, String> {
+        let context = super::desktop_biometric::prompt_context(&window).map_err(|e| e.to_string())?;
+        status_biometric(state.inner().clone(), context).await
     }
 
     #[cfg(target_os = "android")]
+    #[tauri::command]
+    pub async fn sshboss_biometric_status(state: tauri::State<'_, TauriBridge>) -> Result<serde_json::Value, String> {
+        status_biometric(state.inner().clone(), Default::default()).await
+    }
+
+    async fn status_biometric(
+        app: TauriBridge,
+        context: sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<serde_json::Value, String> {
+        let bridge = app.android_state().biometric_bridge().ok_or_else(|| "Biometrics are unavailable".to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            bridge.status_with_context(&context).map_err(|e| e.to_string())
+        }).await.map_err(|e| e.to_string())?
+    }
+
     fn vault_is(app: &TauriBridge, state: &str) -> bool {
         let reply = app.invoke(ApiEnvelope { method: "GET".into(), path: "/api/vault/status".into(), body: json!({}) });
         reply.status == 200 && reply.payload["vault"] == state
     }
 
     /// Whether the shared service accepts `password` for the vault.
-    #[cfg(target_os = "android")]
     fn unlock_vault(app: &TauriBridge, password: &str) -> bool {
         let reply = app.invoke(ApiEnvelope { method: "POST".into(), path: "/api/vault/unlock".into(), body: json!({"password": password}) });
         reply.status == 200 && reply.payload["success"] == true
     }
 
+    #[cfg(not(target_os = "android"))]
+    #[tauri::command]
+    pub async fn sshboss_biometric_enroll(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, TauriBridge>,
+        password: String,
+    ) -> Result<serde_json::Value, String> {
+        let context = super::desktop_biometric::prompt_context(&window).map_err(|e| e.to_string())?;
+        enroll_biometric(state.inner().clone(), password, context).await
+    }
+
     #[cfg(target_os = "android")]
     #[tauri::command]
     pub async fn sshboss_biometric_enroll(state: tauri::State<'_, TauriBridge>, password: String) -> Result<serde_json::Value, String> {
-        let app = state.inner().clone();
-        let biometric = app.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
+        enroll_biometric(state.inner().clone(), password, Default::default()).await
+    }
+
+    async fn enroll_biometric(
+        app: TauriBridge,
+        password: String,
+        context: sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<serde_json::Value, String> {
+        let biometric = app.android_state().biometric_bridge().ok_or_else(|| "Biometrics are unavailable".to_string())?;
         let password = zeroize::Zeroizing::new(password);
         tauri::async_runtime::spawn_blocking(move || {
             if !vault_is(&app, "unlocked") { return Err("Unlock the vault with its password first".to_string()); }
             if !unlock_vault(&app, &password) { return Err("Vault password verification failed".to_string()); }
-            biometric.enroll(&password).map_err(|e| e.to_string())?;
+            biometric.enroll_with_context(&password, &context).map_err(|e| e.to_string())?;
             Ok(json!({"success": true}))
         }).await.map_err(|e| e.to_string())?
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tauri::command]
+    pub async fn sshboss_biometric_unlock(
+        window: tauri::WebviewWindow,
+        state: tauri::State<'_, TauriBridge>,
+    ) -> Result<serde_json::Value, String> {
+        let context = super::desktop_biometric::prompt_context(&window).map_err(|e| e.to_string())?;
+        unlock_biometric(state.inner().clone(), context).await
     }
 
     #[cfg(target_os = "android")]
     #[tauri::command]
     pub async fn sshboss_biometric_unlock(state: tauri::State<'_, TauriBridge>) -> Result<serde_json::Value, String> {
-        let app = state.inner().clone();
-        let biometric = app.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
+        unlock_biometric(state.inner().clone(), Default::default()).await
+    }
+
+    async fn unlock_biometric(
+        app: TauriBridge,
+        context: sshboss_platform::android::host::BiometricPromptContext,
+    ) -> Result<serde_json::Value, String> {
+        let biometric = app.android_state().biometric_bridge().ok_or_else(|| "Biometrics are unavailable".to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
             if !vault_is(&app, "locked") { return Err("The vault is not locked; use your password".to_string()); }
-            let password = biometric.unlock().map_err(|e| e.to_string())?;
+            let password = biometric.unlock_with_context(&context).map_err(|e| e.to_string())?;
             if !unlock_vault(&app, &password) { return Err("Biometric unlock failed; use your vault password".to_string()); }
             Ok(json!({"success": true}))
         }).await.map_err(|e| e.to_string())?
     }
 
-    #[cfg(target_os = "android")]
     #[tauri::command]
     pub async fn sshboss_biometric_disable(state: tauri::State<'_, TauriBridge>) -> Result<serde_json::Value, String> {
         let bridge = state.android_state().biometric_bridge().ok_or("Biometrics are unavailable")?;
@@ -848,13 +901,9 @@ fn build_native_app_with_bridge(
     });
     builder.invoke_handler(tauri::generate_handler![
             commands::sshboss_invoke,
-            #[cfg(target_os = "android")]
             commands::sshboss_biometric_status,
-            #[cfg(target_os = "android")]
             commands::sshboss_biometric_enroll,
-            #[cfg(target_os = "android")]
             commands::sshboss_biometric_unlock,
-            #[cfg(target_os = "android")]
             commands::sshboss_biometric_disable,
             #[cfg(target_os = "android")]
             commands::sshboss_take_launch_url,
@@ -1189,12 +1238,12 @@ mod tests {
         let profiles = json!({
             "linux": host_capabilities_for(
                 HostPlatform::Linux,
-                HostCapabilityBridges::default(),
+                HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
                 true,
             ),
             "windows": host_capabilities_for(
                 HostPlatform::Windows,
-                HostCapabilityBridges::default(),
+                HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
                 true,
             ),
             "android": host_capabilities_for(
@@ -1209,6 +1258,18 @@ mod tests {
             ),
         });
         assert_eq!(profiles, fixture["profiles"]);
+    }
+
+    #[test]
+    fn supported_hosts_fail_closed_without_a_biometric_bridge() {
+        for platform in [HostPlatform::Linux, HostPlatform::Windows, HostPlatform::Android] {
+            let profile = host_capabilities_for(
+                platform,
+                HostCapabilityBridges::default(),
+                false,
+            );
+            assert!(!profile.biometrics, "{platform:?} granted biometrics without a bridge");
+        }
     }
 
     #[test]
@@ -1246,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn host_capability_endpoint_reports_the_compiled_platform_and_fails_closed_without_android_bridges() {
+    fn host_capability_endpoint_reports_the_compiled_platform_and_registered_bridges() {
         let (_root, bridge) = scratch_bridge(sshboss_platform::NativeLocalFs::new());
         let reply = bridge.invoke(ApiEnvelope {
             method: "GET".to_string(),
@@ -1254,11 +1315,18 @@ mod tests {
             body: json!({}),
         });
         assert_eq!(reply.status, 200);
+        let android = bridge.android_state();
+        let registered = HostCapabilityBridges {
+            saf_trees: android.saf_bridge_available(),
+            share_intents: android.share_bridge_available(),
+            foreground_transfers: android.foreground_service_available(),
+            biometrics: android.biometric_bridge_available(),
+        };
         assert_eq!(
             reply.payload,
             serde_json::to_value(host_capabilities_for(
                 current_host_platform(),
-                HostCapabilityBridges::default(),
+                registered,
                 sshboss_platform::gssapi_sys::is_system_gssapi_available(),
             ))
             .unwrap()

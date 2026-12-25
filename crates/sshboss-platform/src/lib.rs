@@ -46,6 +46,8 @@ pub mod password_policy;
 pub mod local_blob;
 pub mod container_cipher;
 pub mod container_file;
+#[cfg(feature = "desktop-biometrics")]
+pub mod desktop_biometric;
 pub mod gssapi_sys;
 pub mod gui_os;
 pub mod harness_os;

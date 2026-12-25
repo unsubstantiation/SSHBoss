@@ -877,10 +877,10 @@ export default async function runSuite(ctx: ClientHarness) {
   doc.getElementById('vaultUnlockButton').disabled = false;
   doc.getElementById('vaultGateError').textContent = '';
 
-  {
+  for (const platform of ['android', 'linux', 'windows'] as const) {
     const originalCore = window.SSHBossCore;
     window.SSHBossCore = new Proxy(originalCore, { get(target, key) {
-      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities('android'));
+      if (key === 'hostCapabilities') return () => target.hostCapabilities(window.__testHostCapabilities(platform));
       return Reflect.get(target, key);
     }});
     const originalInvoke = window.__TAURI_INTERNALS__.invoke;
@@ -897,7 +897,7 @@ export default async function runSuite(ctx: ClientHarness) {
     responses['/api/vault/status'] = {success: true, vault: 'locked'};
     let gatePromise = window.requireLocalVaultUnlock();
     await wait(20);
-    check('Android vault offers biometric unlock only when enrolled', doc.getElementById('vaultBiometricButton').style.display !== 'none' && doc.getElementById('vaultBiometricEnrollRow').style.display === 'none');
+    check(`${platform} vault offers biometric unlock only when enrolled`, doc.getElementById('vaultBiometricButton').style.display !== 'none' && doc.getElementById('vaultBiometricEnrollRow').style.display === 'none');
     doc.getElementById('vaultBiometricButton').click();
     await wait(0);
     check('cancelled biometric authentication keeps the password gate open', doc.getElementById('vaultGate').style.display === 'flex' && text('vaultGateError').includes('password'));

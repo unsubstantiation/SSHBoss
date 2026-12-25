@@ -5461,6 +5461,7 @@ name = "sshboss-platform"
 version = "2026.11.15"
 dependencies = [
  "base64 0.23.1",
+ "dbus",
  "libc",
 "notify",
 "rand 0.10.5",
@@ -5469,6 +5470,8 @@ dependencies = [
 "sshboss-types",
  "thiserror 2.0.21",
  "tokio",
+ "windows",
+ "windows-future",
  "windows-sys 0.101.0",
  "zeroize",
 ]

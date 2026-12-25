@@ -102,6 +102,38 @@ For developers; `crates/sshboss-platform` is the reference.
 - **Locks** coordinate SSHBoss processes. They do not stop another program from
   replacing a file.
 
-CI tests wrong passwords, tampering, locking, permissions and moving backups
-between Linux and Windows. Power loss on every filesystem and physical Android
-devices are not verified.
+## Biometric unlock and recovery
+
+On desktop, the optional biometric envelope is `biometric-vault-v1` in the
+SSHBoss **configuration directory** (`~/.config/sshboss` by default on Linux and
+`%APPDATA%\SSHBoss` on Windows, unless overridden). Linux also creates
+`biometric-vault-v1.key` there. These are separate from `sshboss.dat` beside the
+executable. Android keeps its envelope in the app-private `no_backup` directory.
+
+Portable `.sshboss` backups contain normalized vault categories only. They do
+not include either desktop biometric file or the Android envelope/key, and a
+restore does not replace an existing biometric enrollment on the destination.
+Consequently, a biometric envelope can contain the password for a different or
+older vault after a restore or password change:
+
+1. Lock the vault (or restart SSHBoss) and choose **Disable biometric unlock**
+   at the password gate. Password unlock remains available if the prompt fails.
+2. At that gate, check **Enable biometric unlock on this device**, enter the
+   current vault password, and unlock. Enrollment happens only after the
+   password succeeds. If you unlock without enrolling, lock again and repeat
+   this step at the next password gate.
+
+Do not copy `biometric-vault-v1` or `biometric-vault-v1.key` between machines or
+user accounts. On Linux, install and start `fprintd`, enroll a fingerprint with
+the operating system, and allow the desktop user to verify through D-Bus. Without
+fprintd, a default device, or an enrolled fingerprint, SSHBoss simply offers
+password unlock. Windows uses the Windows Hello enrollment already configured
+for that user.
+
+The desktop files are protected against accidental disclosure and casual
+copying, not same-user malware; see [Security](security.md#biometric-unlock-is-an-application-gate).
+
+CI tests wrong passwords, tampering, locking, permissions, moving backups
+between Linux and Windows, and exclusion/preservation of biometric sentinel
+files. Power loss on every filesystem, physical biometric devices, and physical
+Android devices are not verified.

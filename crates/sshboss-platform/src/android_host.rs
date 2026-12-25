@@ -43,6 +43,53 @@ pub const BIOMETRIC_MAX_ENVELOPE_BYTES: usize = 8192;
 pub const KEYSTORE_IV_BYTES: usize = 12;
 pub const KEYSTORE_TAG_BYTES: usize = 16;
 
+/// The UI dispatcher used by a desktop biometric prompt. The closure is sent
+/// to the window's own UI thread; the biometric operation waits on a worker,
+/// never on that thread.
+#[cfg(windows)]
+pub type BiometricUiDispatch = Arc<
+    dyn Fn(Box<dyn FnOnce() + Send + 'static>) -> Result<(), PlatformError> + Send + Sync,
+>;
+
+/// Opaque prompt context passed through the shared credential store.
+///
+/// Android uses the default value and keeps its existing Keystore prompt. On
+/// Windows the context carries the HWND supplied by Tauri, a main-thread
+/// dispatcher, and a strong window owner for the asynchronous operation's
+/// lifetime. No foreground-window lookup is involved.
+#[derive(Clone, Default)]
+pub struct BiometricPromptContext {
+    #[cfg(windows)]
+    pub(crate) hwnd: Option<usize>,
+    #[cfg(windows)]
+    pub(crate) dispatch: Option<BiometricUiDispatch>,
+    #[cfg(windows)]
+    pub(crate) window_guard: Option<Arc<dyn Send + Sync>>,
+    #[cfg(windows)]
+    pub(crate) alive: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(windows)]
+impl BiometricPromptContext {
+    pub fn new(
+        hwnd: usize,
+        dispatch: BiometricUiDispatch,
+        window_guard: Arc<dyn Send + Sync>,
+    ) -> Self {
+        Self {
+            hwnd: (hwnd != 0).then_some(hwnd),
+            dispatch: Some(dispatch),
+            window_guard: Some(window_guard),
+            alive: Some(Arc::new(AtomicBool::new(true))),
+        }
+    }
+
+    pub fn with_alive_flag(mut self, alive: Arc<AtomicBool>) -> Self {
+        self.alive = Some(alive);
+        self
+    }
+}
+
 const PENDING_SET_HEADER: &str = "SSHBOSS-PENDING-V1";
 
 fn random_batch_id() -> Result<String, PlatformError> {
@@ -1042,6 +1089,32 @@ pub trait RawBiometricCipher: Send + Sync {
         ciphertext: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, PlatformError>;
     fn delete_key(&self) -> Result<(), PlatformError>;
+
+    /// Context-aware variants default to the original Android/Keystore path.
+    /// Desktop ciphers override only the operations that need a native window.
+    fn is_available_with_context(
+        &self,
+        _context: &BiometricPromptContext,
+    ) -> Result<bool, PlatformError> {
+        self.is_available()
+    }
+
+    fn encrypt_with_prompt_context(
+        &self,
+        plaintext: &[u8],
+        _context: &BiometricPromptContext,
+    ) -> Result<([u8; 12], Vec<u8>), PlatformError> {
+        self.encrypt_with_prompt(plaintext)
+    }
+
+    fn decrypt_with_prompt_context(
+        &self,
+        iv: &[u8; 12],
+        ciphertext: &[u8],
+        _context: &BiometricPromptContext,
+    ) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+        self.decrypt_with_prompt(iv, ciphertext)
+    }
 }
 
 pub struct BiometricCredentialStore {
@@ -1077,9 +1150,70 @@ impl BiometricCredentialStore {
         Ok(BusyReset(&self.busy))
     }
 
+    fn credential_error() -> PlatformError {
+        PlatformError::SecretVault(
+            "Biometric credential unavailable; use your vault password".to_string(),
+        )
+    }
+
+    /// Validate an existing destination without following a link or accepting
+    /// a hard-linked file. Re-enrollment may replace a valid private envelope,
+    /// but must never write through an attacker-selected pathname.
+    fn validate_credential_target(&self) -> Result<(), PlatformError> {
+        match std::fs::symlink_metadata(&self.credential_file) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(Self::credential_error());
+                }
+                let file = crate::open_private_file_no_follow(&self.credential_file)
+                    .map_err(|_| Self::credential_error())?;
+                drop(file);
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Self::credential_error()),
+        }
+    }
+
+    fn remove_credential_file(&self) -> Result<(), PlatformError> {
+        match std::fs::symlink_metadata(&self.credential_file) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(Self::credential_error());
+                }
+                let file = crate::open_private_file_no_follow(&self.credential_file)
+                    .map_err(|_| Self::credential_error())?;
+                let identity = crate::file_identity(&file).ok_or_else(Self::credential_error)?;
+                drop(file);
+                crate::remove_private_file_if_same(&self.credential_file, identity);
+                match std::fs::symlink_metadata(&self.credential_file) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        let _ = crate::sync_directory(crate::parent_dir(&self.credential_file));
+                        Ok(())
+                    }
+                    Ok(_) => Err(Self::credential_error()),
+                    Err(_) => Err(Self::credential_error()),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Self::credential_error()),
+        }
+    }
+
     pub fn status(&self, cipher: &dyn RawBiometricCipher) -> (bool, bool) {
-        let available = cipher.is_available().unwrap_or(false);
-        let enabled = self.credential_file.is_file();
+        self.status_with_context(cipher, &BiometricPromptContext::default())
+    }
+
+    pub fn status_with_context(
+        &self,
+        cipher: &dyn RawBiometricCipher,
+        context: &BiometricPromptContext,
+    ) -> (bool, bool) {
+        let available = cipher.is_available_with_context(context).unwrap_or(false);
+        // Do not follow a symlink, FIFO, or multiply-linked file when deciding
+        // whether enrollment exists. Status is advisory; unlock repeats all
+        // checks on the opened descriptor and caps the read.
+        let enabled = crate::open_private_file_no_follow(&self.credential_file).is_ok();
         (available, enabled)
     }
 
@@ -1088,14 +1222,24 @@ impl BiometricCredentialStore {
         password: &str,
         cipher: &dyn RawBiometricCipher,
     ) -> Result<(), PlatformError> {
+        self.enroll_with_context(password, cipher, &BiometricPromptContext::default())
+    }
+
+    pub fn enroll_with_context(
+        &self,
+        password: &str,
+        cipher: &dyn RawBiometricCipher,
+        context: &BiometricPromptContext,
+    ) -> Result<(), PlatformError> {
         let _busy = self.acquire_busy()?;
-        if !cipher.is_available().unwrap_or(false) {
+        self.validate_credential_target()?;
+        if !cipher.is_available_with_context(context).unwrap_or(false) {
             return Err(PlatformError::SecretVault(
                 "Strong biometrics are unavailable; use your vault password".to_string(),
             ));
         }
         let pt = Zeroizing::new(password.as_bytes().to_vec());
-        let (iv, ct) = cipher.encrypt_with_prompt(&pt)?;
+        let (iv, ct) = cipher.encrypt_with_prompt_context(&pt, context)?;
         let total_len = iv.len() + ct.len();
         if ct.len() < KEYSTORE_TAG_BYTES || !(BIOMETRIC_MIN_ENVELOPE_BYTES..=BIOMETRIC_MAX_ENVELOPE_BYTES).contains(&total_len) {
             return Err(PlatformError::SecretVault(
@@ -1112,17 +1256,33 @@ impl BiometricCredentialStore {
         &self,
         cipher: &dyn RawBiometricCipher,
     ) -> Result<Zeroizing<String>, PlatformError> {
+        self.unlock_with_context(cipher, &BiometricPromptContext::default())
+    }
+
+    pub fn unlock_with_context(
+        &self,
+        cipher: &dyn RawBiometricCipher,
+        context: &BiometricPromptContext,
+    ) -> Result<Zeroizing<String>, PlatformError> {
         let _busy = self.acquire_busy()?;
-        if !cipher.is_available().unwrap_or(false) {
+        if !cipher.is_available_with_context(context).unwrap_or(false) {
             return Err(PlatformError::SecretVault(
                 "Strong biometrics are unavailable; use your vault password".to_string(),
             ));
         }
-        let wrapped = std::fs::read(&self.credential_file).map_err(|_| {
+        let mut file = crate::open_private_file_no_follow(&self.credential_file).map_err(|_| {
             PlatformError::SecretVault(
                 "Biometric credential unavailable; use your vault password".to_string(),
             )
         })?;
+        let wrapped = crate::read_capped(&mut file, BIOMETRIC_MAX_ENVELOPE_BYTES)
+            .map_err(|_| {
+                PlatformError::SecretVault(
+                    "Biometric credential unavailable; use your vault password".to_string(),
+                )
+            })?
+            .ok_or_else(|| PlatformError::SecretVault("Invalid biometric credential".to_string()))?
+            .to_vec();
         if !(BIOMETRIC_MIN_ENVELOPE_BYTES..=BIOMETRIC_MAX_ENVELOPE_BYTES).contains(&wrapped.len()) {
             return Err(PlatformError::SecretVault(
                 "Invalid biometric credential".to_string(),
@@ -1130,7 +1290,7 @@ impl BiometricCredentialStore {
         }
         let mut iv = [0u8; 12];
         iv.copy_from_slice(&wrapped[..12]);
-        let plaintext = cipher.decrypt_with_prompt(&iv, &wrapped[12..])?;
+        let plaintext = cipher.decrypt_with_prompt_context(&iv, &wrapped[12..], context)?;
         let text = std::str::from_utf8(&plaintext).map_err(|_| {
             PlatformError::SecretVault(
                 "Biometric credential unavailable; use your vault password".to_string(),
@@ -1141,11 +1301,9 @@ impl BiometricCredentialStore {
 
     pub fn disable(&self, cipher: &dyn RawBiometricCipher) -> Result<(), PlatformError> {
         let _busy = self.acquire_busy()?;
-        if self.credential_file.exists() {
-            std::fs::remove_file(&self.credential_file).map_err(|_| {
-                PlatformError::SecretVault("Could not disable biometric unlock".to_string())
-            })?;
-        }
+        // Delete only the exact ordinary file that was opened. A symlink or a
+        // concurrent replacement is not silently removed as if it were ours.
+        self.remove_credential_file()?;
         cipher.delete_key().map_err(|_| {
             PlatformError::SecretVault("Could not disable biometric unlock".to_string())
         })
@@ -1756,6 +1914,40 @@ mod tests {
         assert!(bio.unlock(&MockBio).is_err());
         bio.disable(&MockBio).unwrap();
         assert_eq!(bio.status(&MockBio), (true, false));
+
+        // Re-enrollment remains supported, and an over-limit file is refused
+        // without being passed to the cipher or read without a bound.
+        bio.enroll("first password", &MockBio).unwrap();
+        bio.enroll("replacement password", &MockBio).unwrap();
+        assert_eq!(&*bio.unlock(&MockBio).unwrap(), "replacement password");
+        std::fs::write(
+            &bio.credential_file,
+            vec![0u8; BIOMETRIC_MAX_ENVELOPE_BYTES + 1],
+        )
+        .unwrap();
+        assert!(bio.unlock(&MockBio).is_err());
+        bio.disable(&MockBio).unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            std::fs::write(&outside, b"must survive").unwrap();
+            std::os::unix::fs::symlink(&outside, &bio.credential_file).unwrap();
+            assert_eq!(bio.status(&MockBio), (true, false));
+            assert!(bio.enroll("must not be written", &MockBio).is_err());
+            assert!(bio.unlock(&MockBio).is_err());
+            assert!(bio.disable(&MockBio).is_err());
+            assert_eq!(std::fs::read(&outside).unwrap(), b"must survive");
+            std::fs::remove_file(&bio.credential_file).unwrap();
+
+            std::fs::hard_link(&outside, &bio.credential_file).unwrap();
+            assert_eq!(bio.status(&MockBio), (true, false));
+            assert!(bio.enroll("must not be written", &MockBio).is_err());
+            assert!(bio.unlock(&MockBio).is_err());
+            assert!(bio.disable(&MockBio).is_err());
+            assert_eq!(std::fs::read(&outside).unwrap(), b"must survive");
+            std::fs::remove_file(&bio.credential_file).unwrap();
+        }
 
         struct MockKs;
         impl RawKeystoreCipher for MockKs {
