@@ -295,7 +295,7 @@ impl RdpConnection {
 }
 
 /// Forwards native-clipboard events into the session actor queue.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct SessionClipboardProxy {
     tx: mpsc::Sender<ClipboardMessage>,
 }
