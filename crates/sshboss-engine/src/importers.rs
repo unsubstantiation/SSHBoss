@@ -1845,9 +1845,11 @@ mod tests {
         let db = report.imported.iter().find(|s| s.name == "db").unwrap();
         assert_eq!(db.username, "dbadmin");
         assert_eq!(db.port, 2222);
+        // Separator-insensitive: the expanded path keeps the config's `/`
+        // after the home directory on every platform.
         assert_eq!(
-            db.private_key.as_deref(),
-            Some(Path::new("/home/alice/.ssh/db_key").to_string_lossy().as_ref())
+            db.private_key.as_deref().map(|p| p.replace('\\', "/")),
+            Some("/home/alice/.ssh/db_key".to_string())
         );
     }
 

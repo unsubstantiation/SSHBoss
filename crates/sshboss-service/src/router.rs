@@ -228,8 +228,10 @@ impl CommanderService {
                 }
                 Statement::If { line, condition, then_body, else_body } => {
                     match automation_script::eval_condition(condition, &state.vars) {
-                        Ok(true) => self.exec_automation_statements(then_body, state).await,
-                        Ok(false) => self.exec_automation_statements(else_body, state).await,
+                        // Boxed: each branch re-enters this function, and an
+                        // async fn cannot hold its own future by value.
+                        Ok(true) => Box::pin(self.exec_automation_statements(then_body, state)).await,
+                        Ok(false) => Box::pin(self.exec_automation_statements(else_body, state)).await,
                         Err(error) => Self::stop_automation_at(state, *line, "if", error),
                     }
                 }
@@ -244,7 +246,7 @@ impl CommanderService {
                                 if state.stopped_at.is_some() {
                                     break;
                                 }
-                                self.exec_automation_statements(body, state).await;
+                                Box::pin(self.exec_automation_statements(body, state)).await;
                             }
                         }
                         None => Self::stop_automation_at(
@@ -270,7 +272,7 @@ impl CommanderService {
                                     break;
                                 }
                                 state.vars.insert(name.clone(), item);
-                                self.exec_automation_statements(body, state).await;
+                                Box::pin(self.exec_automation_statements(body, state)).await;
                             }
                         }
                         None => Self::stop_automation_at(state, *line, "foreach", "'foreach' needs a list value".to_string()),
