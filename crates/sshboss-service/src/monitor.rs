@@ -14,7 +14,7 @@ use sshboss_types::date::unix_now_ms;
 use sshboss_types::{
     MonitorCpu, MonitorCpuCore, MonitorCpuThread, MonitorCustomMetric, MonitorCustomReading,
     MonitorDisk, MonitorGpu, MonitorMemory,
-    MonitorMetricParse, MonitorNetwork, MonitorNetworkInterface, MonitorSample, MonitorSettings, MonitorSettingsDocument,
+    MonitorHistoryPoint, MonitorMetricParse, MonitorNetwork, MonitorNetworkInterface, MonitorSample, MonitorSettings, MonitorSettingsDocument,
     MonitorSnapshot, MonitorSwap,
 };
 #[cfg(test)]
@@ -22,7 +22,17 @@ use sshboss_types::MonitorMetricDisplay;
 use serde_json::Value;
 
 pub const MAX_HOSTS: usize = 32;
-pub const HISTORY_POINTS: usize = 60;
+/// History is kept for the last hour of samples (by sample time), and at
+/// most this many points per series — the count cap binds only when the
+/// poll interval is far below the 5 s default.
+pub const HISTORY_WINDOW_MS: u64 = 3_600_000;
+pub const MAX_HISTORY_POINTS: usize = 3600;
+/// Persisted history is trimmed to this window per server, so the store
+/// stays small even at the fastest poll interval.
+pub const PERSISTED_HISTORY_WINDOW_MS: u64 = 900_000;
+const MAX_PERSISTED_HISTORY_KEYS: usize = 64;
+const MAX_PERSISTED_HISTORY_SERIES: usize = 16;
+const MAX_PERSISTED_POINTS: usize = 3600;
 pub const DEFAULT_INTERVAL_SECS: f64 = 5.0;
 pub const DEFAULT_TIMEOUT_SECS: f64 = 10.0;
 pub const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -100,6 +110,72 @@ pub fn validate_settings(doc: MonitorSettingsDocument) -> Result<MonitorSettings
     sshboss_engine::monitor_settings::validate_settings(doc)
 }
 
+/// Persisted monitor history, keyed by the same stable host key as the
+/// settings (`site:<name>` or `ssh:<host>:<port>`), so it survives
+/// restarts and reattaches to the same server.
+pub type PersistedMonitorHistory = BTreeMap<String, BTreeMap<String, Vec<MonitorHistoryPoint>>>;
+
+/// Trim persisted history to the persistence window ending at each
+/// series' newest point, enforcing the store caps. Non-finite values and
+/// zero timestamps never persist.
+pub fn trim_persisted_history(history: &mut PersistedMonitorHistory) {
+    while history.len() > MAX_PERSISTED_HISTORY_KEYS {
+        history.pop_first();
+    }
+    for series_map in history.values_mut() {
+        while series_map.len() > MAX_PERSISTED_HISTORY_SERIES {
+            series_map.pop_first();
+        }
+        for points in series_map.values_mut() {
+            points.retain(|p| p.t > 0 && p.v.is_finite());
+            if let Some(newest) = points.last().map(|p| p.t) {
+                let cutoff = newest.saturating_sub(PERSISTED_HISTORY_WINDOW_MS);
+                let mut drop = 0;
+                while drop < points.len() && points[drop].t < cutoff {
+                    drop += 1;
+                }
+                if drop > 0 {
+                    points.drain(0..drop);
+                }
+            }
+            if points.len() > MAX_PERSISTED_POINTS {
+                let excess = points.len() - MAX_PERSISTED_POINTS;
+                points.drain(0..excess);
+            }
+        }
+        series_map.retain(|_, points| !points.is_empty());
+    }
+    history.retain(|_, series_map| !series_map.is_empty());
+}
+
+pub fn load_persisted_history(
+    config_root: &Path,
+    vault: &dyn sshboss_platform::SecretVault,
+) -> Result<PersistedMonitorHistory, String> {
+    match sshboss_engine::protected_file::read_store(config_root, "monitor-history", vault)? {
+        None => Ok(BTreeMap::new()),
+        Some(bytes) => {
+            let mut history: PersistedMonitorHistory =
+                serde_json::from_slice(&bytes).map_err(|e| format!("Invalid monitor history: {e}"))?;
+            trim_persisted_history(&mut history);
+            Ok(history)
+        }
+    }
+}
+
+pub fn save_persisted_history(
+    config_root: &Path,
+    vault: &dyn sshboss_platform::SecretVault,
+    history: &PersistedMonitorHistory,
+) -> Result<(), String> {
+    let mut trimmed = history.clone();
+    trim_persisted_history(&mut trimmed);
+    let bytes = zeroize::Zeroizing::new(
+        serde_json::to_vec(&trimmed).map_err(|e| format!("Cannot encode monitor history: {e}"))?,
+    );
+    sshboss_engine::protected_file::write_store(config_root, "monitor-history", vault, &bytes)
+}
+
 pub fn build_probe_command(customs: &[MonitorCustomMetric], nonce: &str) -> String {
     let mut script = String::from(PROBE_COMMAND);
     for (idx, metric) in customs.iter().take(MAX_CUSTOM_METRICS).enumerate() {
@@ -153,7 +229,7 @@ struct MonitorState {
     outage_since_ms: Option<u64>,
     last_good_snapshot: Option<MonitorSnapshot>,
     last_good_sampled_at: Option<u64>,
-    history: BTreeMap<String, Vec<f64>>,
+    history: BTreeMap<String, Vec<MonitorHistoryPoint>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -187,6 +263,43 @@ impl Monitors {
 
     pub fn retain(&self, live: &BTreeSet<u64>) {
         self.inner.lock().expect("monitor registry").hosts.retain(|id, _| live.contains(id));
+    }
+
+    /// Seed a tab's history from the persisted store (recovered across a
+    /// restart) when this process has no history for the tab yet. Points
+    /// older than the retention window are dropped; a tab that already
+    /// sampled keeps its live history untouched.
+    pub fn seed_history(&self, tab: u64, series: BTreeMap<String, Vec<MonitorHistoryPoint>>) {
+        if series.is_empty() {
+            return;
+        }
+        let mut reg = self.inner.lock().expect("monitor registry");
+        let state = reg.hosts.entry(tab).or_default();
+        // Hold the per-tab lock only for this synchronous check-and-set;
+        // sampling takes the same lock around its await-free sections.
+        let Ok(mut state) = state.try_lock() else { return };
+        if !state.history.is_empty() || state.last_good_snapshot.is_some() {
+            return;
+        }
+        let now = state
+            .history
+            .values()
+            .flatten()
+            .map(|p| p.t)
+            .max()
+            .unwrap_or(0)
+            .max(series.values().flatten().map(|p| p.t).max().unwrap_or(0));
+        for (key, mut points) in series {
+            points.retain(|p| p.v.is_finite() && p.t > 0);
+            trim_history_series(&mut points, now);
+            if points.len() > MAX_HISTORY_POINTS {
+                let excess = points.len() - MAX_HISTORY_POINTS;
+                points.drain(0..excess);
+            }
+            if !points.is_empty() {
+                state.history.insert(key, points);
+            }
+        }
     }
 
     pub fn evaluate_alerts(
@@ -288,48 +401,73 @@ impl Monitors {
     }
 }
 
-fn push_history_point(history: &mut BTreeMap<String, Vec<f64>>, key: &str, value: Option<f64>) {
+fn push_history_point(
+    history: &mut BTreeMap<String, Vec<MonitorHistoryPoint>>,
+    key: &str,
+    value: Option<f64>,
+    sampled_at: u64,
+) {
     let Some(v) = value.filter(|n| n.is_finite()) else {
         return;
     };
     let series = history.entry(key.to_string()).or_default();
-    series.push(v);
-    if series.len() > HISTORY_POINTS {
-        series.drain(0..(series.len() - HISTORY_POINTS));
+    series.push(MonitorHistoryPoint { t: sampled_at, v });
+    trim_history_series(series, sampled_at);
+}
+
+/// Drop points older than the retention window ending at `now_ms`, and
+/// cap the count, keeping the newest points.
+fn trim_history_series(series: &mut Vec<MonitorHistoryPoint>, now_ms: u64) {
+    let cutoff = now_ms.saturating_sub(HISTORY_WINDOW_MS);
+    let mut drop = 0;
+    while drop < series.len() && series[drop].t < cutoff {
+        drop += 1;
+    }
+    if drop > 0 {
+        series.drain(0..drop);
+    }
+    if series.len() > MAX_HISTORY_POINTS {
+        let excess = series.len() - MAX_HISTORY_POINTS;
+        series.drain(0..excess);
     }
 }
 
 fn record_snapshot_history(state: &mut MonitorState, snapshot: &MonitorSnapshot, sampled_at: u64) {
     state.last_good_snapshot = Some(snapshot.clone());
     state.last_good_sampled_at = Some(sampled_at);
-    push_history_point(&mut state.history, "cpu", snapshot.cpu.percent);
+    push_history_point(&mut state.history, "cpu", snapshot.cpu.percent, sampled_at);
     push_history_point(
         &mut state.history,
         "mem",
         snapshot.memory.as_ref().map(|m| m.percent),
+        sampled_at,
     );
     push_history_point(
         &mut state.history,
         "swap",
         snapshot.swap.as_ref().map(|s| s.percent),
+        sampled_at,
     );
-    push_history_point(&mut state.history, "disk", snapshot.disk_max_percent);
+    push_history_point(&mut state.history, "disk", snapshot.disk_max_percent, sampled_at);
     push_history_point(
         &mut state.history,
         "load",
         snapshot.load_average.first().copied(),
+        sampled_at,
     );
     push_history_point(
         &mut state.history,
         "net_in",
         snapshot.network.as_ref().and_then(|n| n.rx_bytes_per_sec),
+        sampled_at,
     );
     push_history_point(
         &mut state.history,
         "net_out",
         snapshot.network.as_ref().and_then(|n| n.tx_bytes_per_sec),
+        sampled_at,
     );
-    push_history_point(&mut state.history, "gpu", snapshot.gpu_mean_percent);
+    push_history_point(&mut state.history, "gpu", snapshot.gpu_mean_percent, sampled_at);
 
     let active_custom: BTreeSet<String> = snapshot
         .custom
@@ -340,7 +478,7 @@ fn record_snapshot_history(state: &mut MonitorState, snapshot: &MonitorSnapshot,
         .history
         .retain(|key, _| !key.starts_with("custom:") || active_custom.contains(key));
     for item in &snapshot.custom {
-        push_history_point(&mut state.history, &format!("custom:{}", item.id), item.value);
+        push_history_point(&mut state.history, &format!("custom:{}", item.id), item.value, sampled_at);
     }
 }
 
@@ -941,11 +1079,11 @@ pub fn format_custom_reading(reading: &MonitorCustomReading) -> String {
 }
 
 pub fn compute_sparkline_points(
-    values: &[f64],
+    points: &[MonitorHistoryPoint],
     fixed_min: Option<f64>,
     fixed_max: Option<f64>,
 ) -> Option<String> {
-    let finite: Vec<f64> = values.iter().copied().filter(|n| n.is_finite()).collect();
+    let finite: Vec<f64> = points.iter().map(|p| p.v).filter(|n| n.is_finite()).collect();
     if finite.len() < 2 {
         return None;
     }
@@ -953,11 +1091,10 @@ pub fn compute_sparkline_points(
     let raw_high =
         fixed_max.unwrap_or_else(|| finite.iter().copied().fold(f64::NEG_INFINITY, f64::max));
     let high = if raw_high > low { raw_high } else { low + 1.0 };
-    let span = (HISTORY_POINTS.saturating_sub(1)).max(1) as f64;
-    let offset = HISTORY_POINTS.saturating_sub(finite.len());
+    let span = (finite.len().saturating_sub(1)).max(1) as f64;
     let mut coords = Vec::with_capacity(finite.len());
     for (idx, value) in finite.iter().enumerate() {
-        let x = ((offset + idx) as f64 / span) * 400.0;
+        let x = (idx as f64 / span) * 400.0;
         let y = 47.0 - ((value - low) / (high - low)).clamp(0.0, 1.0) * 46.0;
         coords.push(format!("{x:.1},{y:.1}"));
     }
@@ -1234,9 +1371,13 @@ mod tests {
             let snap = parse_snapshot_with_customs(&out, &mut state, &customs, nonce, 1000 + tick * 1000).unwrap();
             record_snapshot_history(&mut state, &snap, 1000 + tick * 1000);
         }
-        assert_eq!(state.history["mem"].len(), HISTORY_POINTS);
-        assert_eq!(state.history["cpu"].len(), HISTORY_POINTS);
-        assert_eq!(state.history["custom:sessions"].len(), HISTORY_POINTS);
+        // 65 samples inside the retention window: all are kept, timestamped.
+        assert_eq!(state.history["mem"].len(), 65);
+        assert_eq!(state.history["cpu"].len(), 65);
+        assert_eq!(state.history["custom:sessions"].len(), 65);
+        assert_eq!(state.history["cpu"].first().map(|p| p.t), Some(1000));
+        assert_eq!(state.history["cpu"].last().map(|p| p.t), Some(65_000));
+        assert!(state.history["cpu"].iter().all(|p| p.v.is_finite()));
         assert_eq!(
             state.last_good_snapshot.as_ref().unwrap().custom[0].display_text,
             "8.00 users"
@@ -1292,6 +1433,81 @@ mod tests {
         assert_eq!(later[0].notice_tone.as_deref(), Some("success"));
         assert!(!later[0].should_beep);
         assert!(later[1].should_beep, "beep re-arms after cooldown window");
+    }
+
+    #[test]
+    fn history_retention_drops_points_older_than_the_window() {
+        let mut history: BTreeMap<String, Vec<MonitorHistoryPoint>> = BTreeMap::new();
+        // One point per minute for two hours: only the last hour survives.
+        for minute in 0..120u64 {
+            push_history_point(&mut history, "cpu", Some(minute as f64), minute * 60_000);
+        }
+        let cpu = &history["cpu"];
+        assert!(cpu.len() <= 61, "retention window keeps about an hour, got {}", cpu.len());
+        assert_eq!(cpu.last().map(|p| p.t), Some(119 * 60_000));
+        assert!(cpu.first().map(|p| p.t).is_some_and(|t| t >= 119 * 60_000 - HISTORY_WINDOW_MS));
+        // Non-finite values never enter history.
+        push_history_point(&mut history, "cpu", Some(f64::NAN), 120 * 60_000);
+        push_history_point(&mut history, "cpu", Some(f64::INFINITY), 120 * 60_000);
+        push_history_point(&mut history, "cpu", None, 120 * 60_000);
+        assert_eq!(history["cpu"].last().map(|p| p.t), Some(119 * 60_000));
+    }
+
+    #[test]
+    fn persisted_history_round_trips_and_trims_to_the_persistence_window() {
+        let root = std::env::temp_dir().join(format!("sshboss-monitor-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vault = sshboss_test_support::UnlockedVault;
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut history: PersistedMonitorHistory = BTreeMap::new();
+        // Points every minute for an hour under one server key: only the
+        // 15 minutes ending at the newest point may persist.
+        let cpu: Vec<MonitorHistoryPoint> = (0..60u64)
+            .map(|minute| MonitorHistoryPoint { t: 3_600_000 + minute * 60_000, v: minute as f64 })
+            .collect();
+        history.insert("ssh:example.test:22".into(), BTreeMap::from([("cpu".to_string(), cpu)]));
+        save_persisted_history(&root, &vault, &history).unwrap();
+
+        let loaded = load_persisted_history(&root, &vault).unwrap();
+        let cpu = &loaded["ssh:example.test:22"]["cpu"];
+        assert_eq!(cpu.last().map(|p| p.t), Some(3_600_000 + 59 * 60_000));
+        assert!(cpu.first().map(|p| p.t).is_some_and(|t| t >= 3_600_000 + 59 * 60_000 - PERSISTED_HISTORY_WINDOW_MS));
+        assert!(cpu.len() <= 16, "15-minute window at 1-minute spacing, got {}", cpu.len());
+
+        // Junk points (zero time, non-finite) never persist.
+        history["ssh:example.test:22"]["cpu"].push(MonitorHistoryPoint { t: 0, v: 1.0 });
+        history["ssh:example.test:22"]["cpu"].push(MonitorHistoryPoint { t: 9_999_999, v: f64::NAN });
+        save_persisted_history(&root, &vault, &history).unwrap();
+        let reloaded = load_persisted_history(&root, &vault).unwrap();
+        let cpu = &reloaded["ssh:example.test:22"]["cpu"];
+        assert!(cpu.iter().all(|p| p.t > 0 && p.v.is_finite()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn seed_history_recovers_points_once_and_never_overwrites_live_history() {
+        let monitors = Monitors::default();
+        let recovered: BTreeMap<String, Vec<MonitorHistoryPoint>> = BTreeMap::from([(
+            "cpu".to_string(),
+            vec![
+                MonitorHistoryPoint { t: 1000, v: 10.0 },
+                MonitorHistoryPoint { t: 2000, v: 20.0 },
+            ],
+        )]);
+        monitors.seed_history(7, recovered.clone());
+        {
+            let reg = monitors.inner.lock().unwrap();
+            let state = reg.hosts[&7].try_lock().unwrap();
+            assert_eq!(state.history["cpu"].len(), 2);
+            assert_eq!(state.history["cpu"][1].v, 20.0);
+        }
+        // A second seed (e.g. the next poll batch) must not duplicate or
+        // replace what is already there.
+        monitors.seed_history(7, recovered);
+        let reg = monitors.inner.lock().unwrap();
+        let state = reg.hosts[&7].try_lock().unwrap();
+        assert_eq!(state.history["cpu"].len(), 2);
     }
 
     #[test]

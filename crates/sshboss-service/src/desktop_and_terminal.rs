@@ -109,6 +109,16 @@ impl CommanderService {
             if !ids.insert(id) { return api_error(400, "Duplicate monitor tab ID."); }
         }
         let settings = match monitor::load_settings(&self.config_root(), self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        // Saved monitor history seeds tabs that have not sampled yet in
+        // this process, so charts survive restarts. A damaged store is
+        // logged and replaced by fresh history rather than blocking polls.
+        let mut persisted_history = match monitor::load_persisted_history(&self.config_root(), self.secret_vault.as_ref()) {
+            Ok(value) => value,
+            Err(error) => {
+                self.add_log(&format!("[Monitor] Could not load saved monitor history: {error}"), "error");
+                monitor::PersistedMonitorHistory::new()
+            }
+        };
         let threshold = settings.settings.outage_threshold;
         let (monitors_registry, targets) = {
             let state = self.state.lock().expect("state mutex");
@@ -131,6 +141,9 @@ impl CommanderService {
             }).collect::<Vec<_>>();
             (state.monitors.clone(), targets)
         };
+        for (monitors, id, key, ..) in &targets {
+            monitors.seed_history(*id, persisted_history.get(key).cloned().unwrap_or_default());
+        }
         let mut jobs = tokio::task::JoinSet::new();
         for (monitors, id, key, name, host, port, protocol, connected, ssh, customs) in targets {
             jobs.spawn(async move {
@@ -150,6 +163,23 @@ impl CommanderService {
             }
         }
         samples.sort_by_key(|sample: &sshboss_types::MonitorSample| ids.iter().position(|id| *id == sample.tab).unwrap_or(usize::MAX));
+        // Persist fresh history, throttled to one write per server key
+        // per minute, so the charts survive a restart.
+        let mut history_dirty = false;
+        for sample in &samples {
+            if sample.snapshot.is_none() || sample.key.is_empty() || sample.history.is_empty() { continue; }
+            let newest = sample.history.values().flatten().map(|p| p.t).max().unwrap_or(0);
+            let persisted_newest = persisted_history.get(&sample.key).and_then(|m| m.values().flatten().map(|p| p.t).max()).unwrap_or(0);
+            if newest > persisted_newest && newest - persisted_newest >= 60_000 {
+                persisted_history.insert(sample.key.clone(), sample.history.clone());
+                history_dirty = true;
+            }
+        }
+        if history_dirty {
+            if let Err(error) = monitor::save_persisted_history(&self.config_root(), self.secret_vault.as_ref(), &persisted_history) {
+                self.add_log(&format!("[Monitor] Could not save monitor history: {error}"), "error");
+            }
+        }
         monitors_registry.evaluate_alerts(&mut samples, &settings.settings, sshboss_types::date::unix_now_ms());
         for sample in &samples {
             if sample.outage_started {

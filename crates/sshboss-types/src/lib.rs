@@ -780,6 +780,16 @@ pub struct MonitorSnapshot {
     pub warnings: Vec<String>,
 }
 
+/// One point of a monitor history series: a value at a sample time
+/// (milliseconds since the Unix epoch).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct MonitorHistoryPoint {
+    #[serde(default)]
+    pub t: u64,
+    #[serde(default)]
+    pub v: f64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonitorSample {
     pub tab: u64,
@@ -802,9 +812,12 @@ pub struct MonitorSample {
     /// Timestamp (ms) of the last successful sample for this server.
     #[serde(default)]
     pub last_good_sampled_at: Option<u64>,
-    /// Rolling 60-sample history series maintained by the backend engine.
+    /// Rolling history series maintained by the backend engine and
+    /// persisted per server across restarts (see the monitor docs for the
+    /// retention window). Points carry their sample time so series with
+    /// gaps stay aligned.
     #[serde(default)]
-    pub history: std::collections::BTreeMap<String, Vec<f64>>,
+    pub history: std::collections::BTreeMap<String, Vec<MonitorHistoryPoint>>,
     /// Precomputed 400x48 SVG polyline coordinate lists per series key.
     #[serde(default)]
     pub sparklines: std::collections::BTreeMap<String, String>,

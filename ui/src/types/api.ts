@@ -359,6 +359,7 @@ export interface MonitorSnapshot {
   custom?: MonitorCustomReading[];
   warnings: string[];
 }
+export interface MonitorHistoryPoint { t: number; v: number }
 export interface MonitorSample {
   tab: number;
   key?: string;
@@ -373,7 +374,7 @@ export interface MonitorSample {
   snapshot: MonitorSnapshot | null;
   stale_snapshot?: MonitorSnapshot | null;
   last_good_sampled_at?: number | null;
-  history?: Record<string, number[]>;
+  history?: Record<string, MonitorHistoryPoint[]>;
   sparklines?: Record<string, string>;
   consecutive_failures?: number;
   outage_since_ms?: number | null;
