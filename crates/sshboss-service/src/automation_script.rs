@@ -33,6 +33,7 @@ use serde_json::{json, Map, Value};
 use sshboss_types::ApiEnvelope;
 
 /// One named action: what a script writes, and the route it performs.
+#[derive(Debug)]
 pub struct Action {
     pub name: &'static str,
     pub method: &'static str,
@@ -416,6 +417,7 @@ fn variable_text(value: &Value) -> String {
 
 /// One statement of a parsed script. Action lines keep their tokens so
 /// `$variable` expansion happens at execution time, once per iteration.
+#[derive(Debug)]
 pub enum Statement {
     Action { line: usize, action: &'static Action, args: Vec<String> },
     Set { line: usize, name: String, raw_value: String },
@@ -427,6 +429,7 @@ pub enum Statement {
 
 /// An `if` condition: a value, optionally compared with another. Both
 /// sides are expanded and typed like argument values when evaluated.
+#[derive(Debug)]
 pub struct Condition {
     pub lhs_raw: String,
     pub op: Option<String>,

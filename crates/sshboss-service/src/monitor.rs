@@ -1476,8 +1476,10 @@ mod tests {
         assert!(cpu.len() <= 16, "15-minute window at 1-minute spacing, got {}", cpu.len());
 
         // Junk points (zero time, non-finite) never persist.
-        history["ssh:example.test:22"]["cpu"].push(MonitorHistoryPoint { t: 0, v: 1.0 });
-        history["ssh:example.test:22"]["cpu"].push(MonitorHistoryPoint { t: 9_999_999, v: f64::NAN });
+        if let Some(cpu) = history.get_mut("ssh:example.test:22").and_then(|m| m.get_mut("cpu")) {
+            cpu.push(MonitorHistoryPoint { t: 0, v: 1.0 });
+            cpu.push(MonitorHistoryPoint { t: 9_999_999, v: f64::NAN });
+        }
         save_persisted_history(&root, &vault, &history).unwrap();
         let reloaded = load_persisted_history(&root, &vault).unwrap();
         let cpu = &reloaded["ssh:example.test:22"]["cpu"];

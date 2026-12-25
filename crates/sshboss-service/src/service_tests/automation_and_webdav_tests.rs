@@ -411,25 +411,22 @@ async fn every_named_automation_action_runs_against_its_fixture_and_answers_its_
 async fn automation_script_variables_conditions_and_loops_run_end_to_end() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = container_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
-    let run = |lines: Vec<&str>| {
-        let svc = svc.clone();
-        async move {
-            let wire = serde_json::to_string(&ApiEnvelope {
-                method: "POST".into(),
-                path: "/api/automation/run".into(),
-                body: json!({ "lines": lines }),
-            })
-            .unwrap();
-            let (status, raw) = svc.dispatch_automation(&wire).await;
-            assert_eq!(status, 200, "{raw}");
-            let outer: Value = serde_json::from_str(&raw).unwrap();
-            outer["payload"].clone()
-        }
-    };
+    async fn run(svc: &CommanderService, lines: Vec<&str>) -> Value {
+        let wire = serde_json::to_string(&ApiEnvelope {
+            method: "POST".into(),
+            path: "/api/automation/run".into(),
+            body: json!({ "lines": lines }),
+        })
+        .unwrap();
+        let (status, raw) = svc.dispatch_automation(&wire).await;
+        assert_eq!(status, 200, "{raw}");
+        let outer: Value = serde_json::from_str(&raw).unwrap();
+        outer["payload"].clone()
+    }
 
     // capture + condition on the captured answer + repeat + foreach over a
     // literal list: only the two status actions produce results.
-    let payload = run(vec![
+    let payload = run(&svc, vec![
         "capture before vault-status",
         "if $before.success == true",
         "  repeat 2",
@@ -457,7 +454,7 @@ async fn automation_script_variables_conditions_and_loops_run_end_to_end() {
     assert_eq!(actions, ["vault-status", "status"], "{payload}");
 
     // The else branch runs when the condition is false.
-    let payload = run(vec![
+    let payload = run(&svc, vec![
         "set flag=false",
         "if $flag",
         "  capture skipped status",
@@ -471,7 +468,7 @@ async fn automation_script_variables_conditions_and_loops_run_end_to_end() {
 
     // An unset variable stops the script at that line, with the reason
     // recorded as that step's refusal; later lines do not run.
-    let payload = run(vec!["set broken=$missing", "status"]).await;
+    let payload = run(&svc, vec!["set broken=$missing", "status"]).await;
     assert_eq!(payload["success"], false, "{payload}");
     assert_eq!(payload["stopped_at"], 1, "{payload}");
     let results = payload["results"].as_array().unwrap();
