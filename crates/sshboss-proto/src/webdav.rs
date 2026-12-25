@@ -1417,8 +1417,62 @@ impl RemoteSession for WebDavSession {
         crate::unsupported_symlink(self.cfg.scheme)
     }
 
-    async fn chmod(&self, _remote_path: &str, _mode: u32) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("chmod", self.cfg.scheme))
+    async fn chmod(&self, remote_path: &str, mode: u32) -> Result<(), ProtoError> {
+        // Attempt the DAV:permissions PROPPATCH (Apache mod_dav style
+        // "rwed" alphabet) derived from the owner permission bits. Many
+        // servers keep the property read-only; the refusal is surfaced
+        // with its HTTP status instead of a blanket capability error.
+        let mut perms = String::new();
+        if mode & 0o400 != 0 {
+            perms.push('r');
+        }
+        if mode & 0o200 != 0 {
+            perms.push('w');
+        }
+        if mode & 0o100 != 0 {
+            perms.push('e');
+        }
+        if mode & 0o200 != 0 {
+            perms.push('d');
+        }
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+             <d:propertyupdate xmlns:d=\"DAV:\" xmlns:lp1=\"http://apache.org/dav/props/\">\
+             <d:set><d:prop><lp1:permissions>{perms}</lp1:permissions></d:prop></d:set>\
+             </d:propertyupdate>"
+        );
+        let req = self
+            .apply_auth(
+                self.no_redirect_client
+                    .request(dav_method("PROPPATCH"), self.url_for(remote_path, false)),
+            )
+            .header("Content-Type", XML_CONTENT_TYPE)
+            .body(body);
+        let resp = self.send_conditional("PROPPATCH", remote_path, req).await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Err(ProtoError::Transport("No such file or directory.".to_string()));
+        }
+        if status == 200 || status == 204 {
+            return Ok(());
+        }
+        if status == 207 {
+            let xml = resp.text().await.unwrap_or_default();
+            reject_xxe_declarations(&xml)?;
+            let lower = xml.to_ascii_lowercase();
+            if [" 403 ", " 404 ", " 409 ", " 423 ", " 424 "]
+                .iter()
+                .any(|marker| lower.contains(marker))
+            {
+                return Err(ProtoError::Transport(format!(
+                    "WebDAV server refused to set permissions on '{remote_path}' (PROPPATCH 207 multistatus failure)"
+                )));
+            }
+            return Ok(());
+        }
+        Err(ProtoError::Transport(format!(
+            "WebDAV server refused to set permissions on '{remote_path}' (PROPPATCH {status})"
+        )))
     }
 
     async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
@@ -1442,9 +1496,6 @@ impl RemoteSession for WebDavSession {
         if status == 404 {
             return Err(ProtoError::Transport("No such file or directory.".to_string()));
         }
-        if matches!(status, 403 | 405 | 409 | 501) {
-            return Err(ProtoError::UnsupportedCapability("set_mtime", self.cfg.scheme));
-        }
         if status == 200 || status == 204 {
             return Ok(());
         }
@@ -1452,12 +1503,21 @@ impl RemoteSession for WebDavSession {
             let xml = resp.text().await.unwrap_or_default();
             reject_xxe_declarations(&xml)?;
             let lower = xml.to_ascii_lowercase();
-            if lower.contains(" 200 ") && !lower.contains(" 403 ") && !lower.contains(" 409 ") && !lower.contains(" 424 ") {
-                return Ok(());
+            if [" 403 ", " 404 ", " 409 ", " 423 ", " 424 "]
+                .iter()
+                .any(|marker| lower.contains(marker))
+            {
+                return Err(ProtoError::Transport(format!(
+                    "WebDAV server refused to set the modification time of '{remote_path}' (PROPPATCH 207 multistatus failure)"
+                )));
             }
-            return Err(ProtoError::UnsupportedCapability("set_mtime", self.cfg.scheme));
+            return Ok(());
         }
-        Err(dav_http_failed("PROPPATCH", remote_path, resp.status()))
+        // Attempted and refused: surface the server's status rather than
+        // a blanket capability error.
+        Err(ProtoError::Transport(format!(
+            "WebDAV server refused to set the modification time of '{remote_path}' (PROPPATCH {status})"
+        )))
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {

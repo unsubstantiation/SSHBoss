@@ -1016,6 +1016,76 @@ impl S3Session {
         Ok(Some(resp))
     }
 
+    /// S3 has no native chmod/utime, so the attempt is a self-copy with
+    /// `MetadataDirective=REPLACE` carrying SSHBoss metadata headers
+    /// (`x-amz-meta-sshmode`, `x-amz-meta-sshmtime`). Existing user
+    /// metadata and the object's cache headers are preserved from the
+    /// HEAD response. A refusal (missing copy permission, unsupported
+    /// metadata directive, …) surfaces the server's own S3 error.
+    async fn set_object_meta(
+        &self,
+        remote_path: &str,
+        meta: &[(&str, &str)],
+    ) -> Result<(), ProtoError> {
+        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
+            return Err(ProtoError::Transport(
+                "S3 object path requires bucket and key.".to_string(),
+            ));
+        };
+        if key.is_empty() {
+            return Err(ProtoError::Transport(
+                "S3 object key must not be empty.".to_string(),
+            ));
+        }
+        let Some(head) = self.head_object(remote_path, &[]).await? else {
+            return Err(ProtoError::Transport(format!(
+                "No such S3 object '{remote_path}'."
+            )));
+        };
+        let mut headers = self.write_headers_vec();
+        for name in [
+            "content-type",
+            "cache-control",
+            "content-disposition",
+            "content-encoding",
+            "content-language",
+            "content-length",
+            "expires",
+        ] {
+            if let Some(value) = header_text(&head, name) {
+                headers.push((name.to_string(), value.to_string()));
+            }
+        }
+        for (name, value) in head.headers().iter() {
+            let lowered = name.as_str().to_ascii_lowercase();
+            if lowered.starts_with("x-amz-meta-") {
+                if let Ok(value) = value.to_str() {
+                    headers.push((lowered, value.to_string()));
+                }
+            }
+        }
+        for (name, value) in meta {
+            headers.push((format!("x-amz-meta-{name}"), (*value).to_string()));
+        }
+        headers.push((
+            "x-amz-copy-source".to_string(),
+            encode_path(&format!("/{bucket}/{key}")),
+        ));
+        headers.push((
+            "x-amz-metadata-directive".to_string(),
+            "REPLACE".to_string(),
+        ));
+        let resp = self
+            .send_signed(Method::PUT, Some(&bucket), &key, &[], &headers, Vec::new())
+            .await?;
+        let status = resp.status();
+        let xml = resp.text().await.unwrap_or_default();
+        if !status.is_success() || xml.contains("<Error>") {
+            return Err(parse_s3_error_xml(status, &xml));
+        }
+        Ok(())
+    }
+
     pub async fn stat_version(
         &self,
         remote_path: &str,
@@ -2057,12 +2127,16 @@ impl RemoteSession for S3Session {
         crate::unsupported_symlink(ProtocolScheme::S3)
     }
 
-    async fn chmod(&self, _remote_path: &str, _mode: u32) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("chmod", ProtocolScheme::S3))
+    async fn chmod(&self, remote_path: &str, mode: u32) -> Result<(), ProtoError> {
+        let mode_s = format!("{:04o}", mode & 0o7777);
+        self.set_object_meta(remote_path, &[("sshmode", &mode_s)])
+            .await
     }
 
-    async fn set_mtime(&self, _remote_path: &str, _mtime: i64) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("set_mtime", ProtocolScheme::S3))
+    async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
+        let mtime_s = mtime.max(0).to_string();
+        self.set_object_meta(remote_path, &[("sshmtime", &mtime_s)])
+            .await
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {

@@ -50,6 +50,9 @@ struct MockFtpServerState {
     /// When `true`, advertises `MLST` in `FEAT` (if `dialect == ListDialect::Mlsd`)
     /// but answers `502` on `MLSD` so fallback/required modes can be tested.
     refuse_mlsd: bool,
+    /// When `true`, refuses every SITE copy form (CPFR/CPTO/COPY) and MFMT,
+    /// so refusal surfacing can be tested.
+    refuse_site_copy: bool,
     seen_commands: Vec<String>,
 }
 
@@ -69,6 +72,7 @@ impl MockFtpServerState {
             dialect,
             simulate_unroutable_pasv,
             refuse_mlsd: false,
+            refuse_site_copy: false,
             seen_commands: Vec::new(),
         }
     }
@@ -214,6 +218,24 @@ async fn start_mock_ftp_server(
     port
 }
 
+async fn start_mock_ftp_server_refusing_site_copy() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut state = MockFtpServerState::new(ListDialect::Mlsd, false);
+    state.refuse_site_copy = true;
+    let state = Arc::new(Mutex::new(state));
+
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                let _ = run_mock_ftp_client(tcp, false, None, st).await;
+            });
+        }
+    });
+    port
+}
+
 async fn run_mock_ftp_client(
     tcp: TcpStream,
     implicit_tls: bool,
@@ -233,6 +255,7 @@ async fn run_mock_ftp_client(
     let mut prot_p = false;
     let mut rest_offset = 0usize;
     let mut rnfr_path: Option<String> = None;
+    let mut pending_copy_from: Option<String> = None;
     let mut pending_data: Option<PendingData> = None;
 
     loop {
@@ -532,12 +555,70 @@ async fn run_mock_ftp_client(
                 }
                 ctrl.send("550 Rename failed\r\n").await?;
             }
+            "MFMT" => {
+                // arg is "<stamp> <path>".
+                let path_s = arg.rsplit_once(' ').map(|(_, p)| p).unwrap_or("");
+                let refuse = state.lock().await.refuse_site_copy;
+                if refuse {
+                    ctrl.send("502 MFMT not implemented on this mock\r\n").await?;
+                } else if state.lock().await.nodes.contains_key(&norm_ftp(path_s)) {
+                    ctrl.send("213 Modify=ok\r\n").await?;
+                } else {
+                    ctrl.send("550 No such file\r\n").await?;
+                }
+            }
             "SITE" => {
-                let mut sp = arg.splitn(3, ' ');
-                let sub = sp.next().unwrap_or("");
-                let mode_s = sp.next().unwrap_or("0644");
-                let path_s = sp.next().unwrap_or("");
+                let (sub, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                if sub.eq_ignore_ascii_case("CPFR") {
+                    let mut guard = state.lock().await;
+                    if guard.refuse_site_copy {
+                        ctrl.send("502 SITE CPFR not implemented on this mock\r\n").await?;
+                    } else if guard.nodes.contains_key(&norm_ftp(rest)) {
+                        pending_copy_from = Some(norm_ftp(rest));
+                        ctrl.send("200 Ready for CPTO\r\n").await?;
+                    } else {
+                        ctrl.send("550 No such file\r\n").await?;
+                    }
+                    continue;
+                }
+                if sub.eq_ignore_ascii_case("CPTO") {
+                    let mut guard = state.lock().await;
+                    if guard.refuse_site_copy {
+                        ctrl.send("502 SITE CPTO not implemented on this mock\r\n").await?;
+                    } else if let Some(src) = pending_copy_from.take() {
+                        match guard.nodes.get(&src).cloned() {
+                            Some(node) => {
+                                guard.nodes.insert(norm_ftp(rest), node);
+                                ctrl.send("250 Copy successful\r\n").await?;
+                            }
+                            None => ctrl.send("550 No such file\r\n").await?,
+                        }
+                    } else {
+                        ctrl.send("550 CPFR required first\r\n").await?;
+                    }
+                    continue;
+                }
+                if sub.eq_ignore_ascii_case("COPY") {
+                    let mut guard = state.lock().await;
+                    if guard.refuse_site_copy {
+                        ctrl.send("502 SITE COPY not implemented on this mock\r\n").await?;
+                    } else if let Some((from_s, to_s)) = rest.split_once(' ') {
+                        match guard.nodes.get(&norm_ftp(from_s)).cloned() {
+                            Some(node) => {
+                                guard.nodes.insert(norm_ftp(to_s), node);
+                                ctrl.send("250 Copy successful\r\n").await?;
+                            }
+                            None => ctrl.send("550 No such file\r\n").await?,
+                        }
+                    } else {
+                        ctrl.send("501 COPY needs source and destination\r\n").await?;
+                    }
+                    continue;
+                }
                 if sub.eq_ignore_ascii_case("CHMOD") {
+                    let mut sp = rest.splitn(2, ' ');
+                    let mode_s = sp.next().unwrap_or("0644");
+                    let path_s = sp.next().unwrap_or("");
                     if let Some(n) = state.lock().await.nodes.get_mut(&norm_ftp(path_s)) {
                         n.mode = u32::from_str_radix(mode_s, 8).unwrap_or(0o644);
                         ctrl.send("200 SITE CHMOD ok\r\n").await?;
@@ -1031,4 +1112,84 @@ async fn ftp_mlsd_policy_off_fallback_and_required_modes_are_enforced() {
     assert!(err2.contains("FTP MLSD refused by server (FtpUseMlsd=2)"), "{err2}");
     assert_eq!(state_refused.lock().await.seen_commands, vec!["MLSD"]);
     sess_req2.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_ftp_copy_and_mtime_attempts_succeed_and_surface_refusals() {
+    // Against a server that implements the SITE copy forms and MFMT, the
+    // client attempts them and they succeed.
+    let port = start_mock_ftp_server(false, None, ListDialect::Mlsd, false).await;
+    let ftp = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .expect("connect plain FTP");
+    upload_bytes(
+        &ftp,
+        "/incoming/orig.txt",
+        b"copy me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    ftp.copy_file("/incoming/orig.txt", "/incoming/dup.txt")
+        .await
+        .unwrap();
+    let dup = download_bytes(&ftp, "/incoming/dup.txt", TransferRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(dup, b"copy me");
+    ftp.set_mtime("/incoming/orig.txt", 1_700_000_000).await.unwrap();
+    ftp.close().await.unwrap();
+
+    // Against a server that refuses every form, the error carries the
+    // server's own replies from each attempt instead of a blanket
+    // capability refusal.
+    let port = start_mock_ftp_server_refusing_site_copy().await;
+    let ftp = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .expect("connect refusing FTP");
+    upload_bytes(
+        &ftp,
+        "/incoming/orig.txt",
+        b"copy me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    let copy_err = ftp
+        .copy_file("/incoming/orig.txt", "/incoming/dup.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(copy_err.contains("SITE CPFR"), "{copy_err}");
+    assert!(copy_err.contains("SITE COPY"), "{copy_err}");
+    let mtime_err = ftp
+        .set_mtime("/incoming/orig.txt", 1_700_000_000)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(mtime_err.contains("MFMT"), "{mtime_err}");
+    assert!(mtime_err.contains("SITE UTIME"), "{mtime_err}");
+    ftp.close().await.unwrap();
 }
