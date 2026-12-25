@@ -29,9 +29,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
 
+      # A failed release or smoke attempt should still leave useful compiled
+      # dependencies for the next retry. The workspace test job does the same.
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-portable-v2
+          cache-on-failure: true
 
       - uses: actions/setup-node@v7
         with:

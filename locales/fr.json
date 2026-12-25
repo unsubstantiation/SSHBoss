@@ -1715,6 +1715,7 @@
     "This page only runs inside the SSHBoss application.": "Cette page ne s’exécute que dans l’application SSHBoss.",
     "This plan deletes files. In \"both\" mode only files that the record of the previous synchronization proves were removed on the other side are deleted, and nothing is deleted while a conflict is unresolved.": "Ce plan supprime des fichiers. En mode « Les deux », seuls sont supprimés les fichiers dont l’enregistrement de la synchronisation précédente prouve qu’ils ont été supprimés de l’autre côté, et rien n’est supprimé tant qu’un conflit n’est pas résolu.",
     "This site has no stored password.": "Ce site n’a pas de mot de passe enregistré.",
+    "This site's saved RDP security mode is not supported by the built-in viewer; NLA will be tried instead.": "Le mode de sécurité RDP enregistré pour ce site n’est pas pris en charge par le visualiseur intégré ; NLA sera essayé à la place.",
     "This window cannot decode X2Go desktop images.": "Cette fenêtre ne peut pas décoder les images du bureau X2Go.",
     "Tick the box to include the stored password.": "Cochez la case pour inclure le mot de passe enregistré.",
     "Time and contents": "Date et contenu",

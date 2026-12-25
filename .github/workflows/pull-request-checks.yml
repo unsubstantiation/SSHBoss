@@ -128,10 +128,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
-      # Written by the backup portability workflow, which compiles these crates.
+      # The Windows workspace job on master writes this cache. As with the
+      # Linux workspace job above, a pull request only restores it.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: service-tests
+          shared-key: workspace-tests
           save-if: false
       - name: Exercise Windows engine and platform unit tests
         run: |
@@ -151,9 +152,9 @@ jobs:
 
   # No other job here compiles the desktop window, or the Windows-only code of
   # the service. `generate_context!` embeds `ui/dist`, and a compile check does
-  # not care which page it finds there. This job starts without a cache on every
-  # new pull request, so it reports its errors itself instead of building xtask
-  # for that.
+  # not care which page it finds there. Restore the Windows workspace cache
+  # read-only: a separate PR cache would only push master's caches out of the
+  # repository quota.
   windows-gui:
     name: Check the GUI crate on Windows
     runs-on: windows-latest
@@ -163,8 +164,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
-          key: pr-windows-gui
-          cache-on-failure: true
+          shared-key: workspace-tests
+          save-if: false
       - name: Check the GUI crate on Windows
         run: |
           set -euo pipefail
@@ -207,10 +208,12 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      # Restore the existing entry when it matches, but do not create another
+      # cache on every pull request; those entries compete with master's caches.
       - uses: Swatinem/rust-cache@v2
         with:
           key: pr-android-target
-          cache-on-failure: true
+          save-if: false
 
       - name: Build and test the shared UI
         run: |
