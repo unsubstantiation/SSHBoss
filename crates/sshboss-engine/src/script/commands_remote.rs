@@ -1000,7 +1000,7 @@ impl ScriptInterpreter {
         let exec_cmd = if cwd != "/" && !cwd.is_empty() {
             format!("cd -- '{}' && {}", cwd.replace('\'', "'\\''"), command_str)
         } else {
-            command_str.clone()
+            command_str.to_string()
         };
 
         let out = match self.slots[self.active_slot]
