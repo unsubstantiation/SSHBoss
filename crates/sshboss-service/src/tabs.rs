@@ -245,8 +245,11 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
     obj.insert(
         "has_s3_session_token".into(),
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
-        // Expiry is not a secret: the page needs it to warn before the
-        // provider starts rejecting the token.
+    );
+    // Expiry is not a secret: the page needs it as a number to warn before
+    // the provider starts rejecting the token (the generic extra_fields
+    // copy below would otherwise surface it as a string).
+    obj.insert(
         "s3_session_token_expires_at".into(),
         json!(site
             .extra_fields
