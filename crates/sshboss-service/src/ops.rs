@@ -925,7 +925,7 @@ fn search_saf_walk(
             let bytes = fs.read_bytes(path).ok();
             let length = bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
             (bytes.filter(|_| length <= budget), length.min(budget))
-        }
+        },
     )
 }
 

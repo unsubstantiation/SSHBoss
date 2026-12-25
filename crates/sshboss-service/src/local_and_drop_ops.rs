@@ -532,7 +532,7 @@ impl CommanderService {
             return scan_size_body!(
                 root,
                 |dir: &str| self.local_fs.list_dir(dir),
-                sshboss_platform::append_saf_child_uri
+                sshboss_platform::append_saf_child_uri,
             );
         }
         let mut stack: Vec<(PathBuf, usize)> = vec![(PathBuf::from(root), 0)];
