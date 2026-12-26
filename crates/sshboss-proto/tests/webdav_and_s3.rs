@@ -2581,3 +2581,177 @@ async fn webdav_chmod_and_mtime_proppatch_attempts_are_accepted_by_mock() {
     assert!(missing.contains("No such file or directory"), "{missing}");
     dav.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn webdav_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let pki = common::generate_test_tls_pki(7);
+    let store = Arc::new(Mutex::new(MockDavStore::new()));
+    let router = Router::new()
+        .fallback(handle_mock_dav)
+        .with_state(Arc::clone(&store));
+    let port = spawn_https_router(router, &pki).await;
+    let dav = WebDavSession::connect(
+        WebDavConnectConfig {
+            scheme: ProtocolScheme::Webdavs,
+            host: "localhost".to_string(),
+            port,
+            base_path: "/dav".to_string(),
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                min_version: Some(TlsVersion::Tls13),
+                max_version: Some(TlsVersion::Tls13),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(&dav, "/src.txt", b"move me", TransferRequest::default())
+        .await
+        .unwrap();
+    upload_bytes(&dav, "/taken.txt", b"mine", TransferRequest::default())
+        .await
+        .unwrap();
+
+    let same = dav
+        .rename_no_replace("/src.txt", "/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = dav
+        .rename_no_replace("/src.txt", "/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(&dav, "/src.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert_eq!(
+        download_bytes(&dav, "/taken.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"mine"
+    );
+
+    dav.rename_no_replace("/src.txt", "/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(&dav, "/moved.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert!(dav.stat("/src.txt").await.unwrap().is_none());
+    dav.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn s3_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let pki = common::generate_test_tls_pki(8);
+    let state = Arc::new(Mutex::new(MockS3State::new()));
+    let port = spawn_https_router(
+        Router::new()
+            .fallback(handle_mock_s3)
+            .with_state(Arc::clone(&state)),
+        &pki,
+    )
+    .await;
+    let s3 = S3Session::connect(
+        S3ConnectConfig {
+            use_https: true,
+            host: "localhost".into(),
+            port,
+            region: Some("us-east-1".into()),
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+            path_style: true,
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/alpha-bucket/dir/src.txt",
+        b"move me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/alpha-bucket/dir/taken.txt",
+        b"mine",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+
+    let same = s3
+        .rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = s3
+        .rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/src.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"move me"
+    );
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/taken.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"mine"
+    );
+
+    s3.rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/moved.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"move me"
+    );
+    assert!(s3.stat("/alpha-bucket/dir/src.txt").await.unwrap().is_none());
+    s3.close().await.unwrap();
+}

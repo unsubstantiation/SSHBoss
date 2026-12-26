@@ -2125,6 +2125,61 @@ impl RemoteSession for S3Session {
         Ok(())
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        if self.stat_version(to, "").await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        // Exact-object case: one conditional copy (If-None-Match: *) refuses
+        // server-side if the destination appeared after the check above.
+        // Prefix renames fall through to `rename`, whose per-key copies run
+        // after this same destination check.
+        let (Some(src_bucket), src_key) = self.split_bucket_and_key(from)? else {
+            return self.rename(from, to).await;
+        };
+        let (Some(dst_bucket), dst_key) = self.split_bucket_and_key(to)? else {
+            return self.rename(from, to).await;
+        };
+        if src_key.trim_matches('/').is_empty()
+            || dst_key.trim_matches('/').is_empty()
+            || src_key.ends_with('/')
+            || self.stat_version(from, "").await?.is_none()
+        {
+            return self.rename(from, to).await;
+        }
+        let copy_source = encode_path(&format!("/{src_bucket}/{src_key}"));
+        let mut headers = self.write_headers_vec();
+        headers.push(("x-amz-copy-source".to_string(), copy_source));
+        headers.push(("If-None-Match".to_string(), "*".to_string()));
+        let resp = self
+            .send_signed(
+                Method::PUT,
+                Some(&dst_bucket),
+                &dst_key,
+                &[],
+                &headers,
+                Vec::new(),
+            )
+            .await?;
+        let status = resp.status();
+        let xml = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 412 {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        if !status.is_success() || xml.contains("<Error>") {
+            return Err(parse_s3_error_xml(status, &xml));
+        }
+        self.remove_file(from).await
+    }
+
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
         crate::unsupported_symlink(ProtocolScheme::S3)
     }

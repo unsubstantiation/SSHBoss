@@ -1071,6 +1071,25 @@ impl RemoteSession for FtpSession {
         Ok(())
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        validate_ftp_arg(from)?;
+        validate_ftp_arg(to)?;
+        // FTP has no conditional rename: RNFR/RNTO replaces an existing
+        // destination on most servers, so the existence check is the whole
+        // guard (the trait's documented check-then-act window).
+        if self.stat(to).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        self.rename(from, to).await
+    }
+
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
         validate_ftp_arg(from)?;
         validate_ftp_arg(to)?;

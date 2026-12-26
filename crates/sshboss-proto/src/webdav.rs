@@ -1396,6 +1396,36 @@ impl RemoteSession for WebDavSession {
         Ok(())
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        if self.propfind_single(to).await?.0.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        // Overwrite: F makes the server refuse a destination that appeared
+        // after the check above, where the server honors the header.
+        let has_etag = self.has_etag_precondition(from).await;
+        let req = self
+            .apply_auth(self.client.request(dav_method("MOVE"), self.url_for(from, false)))
+            .header("Destination", self.url_for(to, false))
+            .header("Overwrite", "F");
+        let resp = self.send_conditional("MOVE", from, req).await?;
+        if !resp.status().is_success() {
+            return Err(change_refused(
+                resp.status(),
+                "MOVE",
+                &format!("'{from}' -> '{to}'"),
+                has_etag,
+            ));
+        }
+        Ok(())
+    }
+
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
         let req = self.relocate_request("COPY", from, to);
         let resp = self.send_conditional("COPY", to, req).await?;

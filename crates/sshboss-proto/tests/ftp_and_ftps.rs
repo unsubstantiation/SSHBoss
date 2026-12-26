@@ -1193,3 +1193,76 @@ async fn plain_ftp_copy_and_mtime_attempts_succeed_and_surface_refusals() {
     assert!(mtime_err.contains("SITE UTIME"), "{mtime_err}");
     ftp.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn plain_ftp_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let port = start_mock_ftp_server(false, None, ListDialect::Mlsd, false).await;
+    let ftp = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .expect("connect plain FTP");
+    upload_bytes(
+        &ftp,
+        "/incoming/src.txt",
+        b"move me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &ftp,
+        "/incoming/taken.txt",
+        b"mine",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+
+    let same = ftp
+        .rename_no_replace("/incoming/src.txt", "/incoming/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = ftp
+        .rename_no_replace("/incoming/src.txt", "/incoming/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(&ftp, "/incoming/src.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert_eq!(
+        download_bytes(&ftp, "/incoming/taken.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"mine"
+    );
+
+    ftp.rename_no_replace("/incoming/src.txt", "/incoming/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(&ftp, "/incoming/moved.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert!(ftp.stat("/incoming/src.txt").await.unwrap().is_none());
+    ftp.close().await.unwrap();
+}
