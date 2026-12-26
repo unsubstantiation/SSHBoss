@@ -405,13 +405,8 @@ impl CommanderService {
         if let Err(error) = std::fs::create_dir_all(&dir) {
             return Self::x2go_nx_fail(agent, format!("Could not create the NX session directory: {error}")).await;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for path in [&root, &dir] {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-            }
-        }
+        sshboss_platform::nx_backends::restrict_directory_permissions(&root);
+        sshboss_platform::nx_backends::restrict_directory_permissions(&dir);
         let (tunnel, local_port) = match sshboss_proto::x2go_transport::serve_nx_tunnel(ssh.clone(), graphics_port, sound_port, sshfs_port).await {
             Ok(pair) => pair,
             Err(error) => return Self::x2go_nx_fail(agent, error.to_string()).await,
@@ -451,9 +446,8 @@ impl CommanderService {
                 return Self::x2go_nx_fail(agent, format!("Could not start nxproxy ({}): {error}", nx_program.display())).await;
             }
         };
-        #[cfg(unix)]
-        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            self.add_log("[NX] DISPLAY is not set in this process's environment; nxproxy draws into a local X server, so the desktop window needs one (start SSHBoss from a desktop session or set DISPLAY).", "error");
+        if !sshboss_platform::nx_backends::local_x_display_configured() {
+            self.add_log("[NX] No DISPLAY is set in this process's environment; nxproxy draws into a local X server, so the desktop window needs one (start SSHBoss from a desktop session, run an X server such as VcXsrv/XQuartz, or set DISPLAY).", "error");
         }
         self.add_log(&format!("[NX] Started {} for session {session_id_out} (display :{display}); the desktop opens in an nxproxy window on this computer.", nx_program.display()), "info");
         if let Err(error) = proxy.wait_ready(std::time::Duration::from_secs(30)).await {

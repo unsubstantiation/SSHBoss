@@ -130,6 +130,26 @@ pub fn find_nxproxy() -> Option<PathBuf> {
     )
 }
 
+/// Whether an X server endpoint is configured for nxproxy to draw into:
+/// `DISPLAY` everywhere, plus `WAYLAND_DISPLAY` on Unix desktops that
+/// export only that (XWayland provides the matching `DISPLAY` in practice,
+/// so this is a hint, not a gate).
+pub fn local_x_display_configured() -> bool {
+    let has = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    has("DISPLAY") || has("WAYLAND_DISPLAY")
+}
+
+/// Best-effort owner-only permissions for the NX session directory, which
+/// holds the nxproxy options file with the session cookie. Unix-only;
+/// other platforms rely on the per-user temp directory.
+pub fn restrict_directory_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
 /// Human-readable installs hint used in capability refusals and logs.
 pub fn nxproxy_install_hint() -> &'static str {
     "Install X2Go Client or the nxproxy package on this computer, or point SSHBOSS_NXPROXY at an nxproxy binary."
