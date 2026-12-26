@@ -76,6 +76,14 @@ impl CommanderService {
         };
         let body_width = match dimension("width") { Ok(v) => v, Err(reply) => return reply };
         let body_height = match dimension("height") { Ok(v) => v, Err(reply) => return reply };
+        // When both dimensions are present they are bounded before any tab
+        // lookup or connection attempt, as before; a lone absent dimension
+        // falls back to the saved site size and is bounded once resolved.
+        if let (Some(width), Some(height)) = (body_width, body_height) {
+            if width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > u64::from(MAX_RDP_PIXELS) {
+                return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+            }
+        }
         let tls_only = match body.get("tls_only") {
             None | Some(Value::Null) => None,
             Some(Value::Bool(value)) => Some(*value),
