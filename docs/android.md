@@ -1,8 +1,8 @@
 # Android
 
 The Android application uses the same Rust service and interface as the desktop,
-inside the system WebView. It needs Android 8 (API 26) and a WebView that supports
-ES2025; an old device may need a WebView update.
+inside the system WebView. It needs Android 8 (API 26) and a WebView that
+supports ES2025; an old device may need a WebView update.
 
 CI builds the application and verifies the signed APK. It does **not** run it on
 an emulator or a device.
@@ -36,13 +36,12 @@ DPAPI; neither desktop mechanism is hardware-bound key release. See
 ## Links and sharing
 
 SSHBoss offers to open `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`,
-`davs`, `webdav`, `webdavs` and `s3` links. You review the connection before it
-is made.
+`davs`, `webdav`, `webdavs` and `s3` links; you review the connection first.
 
-Files shared to SSHBoss are staged until you confirm the upload. The limit is 100
-items and 512 MiB; if one fails, the whole selection is refused. Android can
-remove staged files, or a provider can withdraw them, before you confirm. After a
-crash, check whether the share arrived.
+Files shared to SSHBoss are staged until you confirm the upload: at most 100
+items and 512 MiB, and if one fails the whole selection is refused. Android can
+remove staged files, or a provider can withdraw them, before you confirm; after
+a crash, check whether the share arrived.
 
 ## Building
 
@@ -61,8 +60,8 @@ cargo xtask tauri android build --ci --apk --target aarch64 --features native-sh
 cargo xtask verify-android-apk --build-type release
 ```
 
-The application ID is `com.fairuniversal.sshboss`, set in
-`crates/sshboss-tauri/tauri.conf.json`.
+The application ID is `com.fairuniversal.sshboss`
+(`crates/sshboss-tauri/tauri.conf.json`).
 
 ## Signing
 

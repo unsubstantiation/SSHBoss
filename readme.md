@@ -3,7 +3,7 @@
 # SSHBoss
 
 SSHBoss is an experimental, noncommercial file-transfer client for Linux, Windows
-and Android. It has local and remote panes, saved sites, a transfer queue,
+and Android: local and remote panes, saved sites, a transfer queue,
 synchronization, a remote editor, an SSH terminal and a Linux server monitor.
 
 **It is not ready for production transfers.** A failed or cancelled transfer can
@@ -35,23 +35,22 @@ move, mirror or delete anything important.
 ## Run
 
 Extract `sshboss-windows-YY-MM-DD-HH.zip` or `sshboss-debian-YY-MM-DD-HH.zip` to a
-**writable folder you trust**, and start `sshboss-gui` in `sshboss/`. There is no
-installer. Windows needs the WebView2 runtime; Linux needs
+**writable folder you trust** and run `sshboss/sshboss-gui` (`.exe` on Windows).
+There is no installer. Windows needs the WebView2 runtime; Linux needs
 [a few libraries](docs/build-and-release.md#debian-and-portable-linux). Keep the
-WebView up to date: SSHBoss needs ES2025.
+WebView up to date (SSHBoss needs ES2025).
 
 The first start creates the vault `sshboss.dat` beside the executable. Keep them
 together and back the vault up.
 
-Other settings are in `~/.config/sshboss` on Linux, `%APPDATA%\SSHBoss` on Windows
-and private storage on Android. `SSHBOSS_CONFIG_DIR` changes the location.
-
+Other settings live in `~/.config/sshboss` (Linux), `%APPDATA%\SSHBoss` (Windows)
+or app-private storage (Android); `SSHBOSS_CONFIG_DIR` overrides the location.
 **Actions** in the top bar, or Ctrl+Shift+P, searches every command.
 
 ```sh
 sshboss-gui                                  # open the window
 sshboss-gui URL                              # review a session URL, then connect
-sshboss-gui --install-shell-integration      # add "Upload with SSHBoss" for this user
+sshboss-gui --install-shell-integration      # per-user "Upload with SSHBoss"
 sshboss-gui --uninstall-shell-integration
 sshboss-gui --install-url-handlers           # Windows only
 sshboss-gui --uninstall-url-handlers         # Windows only
@@ -59,17 +58,16 @@ sshboss-gui --shell-upload FILE...           # stage files for upload; must come
 ```
 
 `--help` lists the rest. The upload action works in Dolphin, GNOME Files, Nemo and
-the Windows *Send To* menu. It only stages files; you confirm the upload in the
-window.
+the Windows *Send To* menu; it only stages files — you confirm in the window.
 
 ## Build
 
-Install Rust 1.100.1 and Node.js 26 with npm. You also need:
+Install Rust 1.100.1 and Node.js 26 with npm, plus:
 
 - **Debian:** `pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
   libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev`
-  (plus the optional `fprintd` runtime package for fingerprint unlock)
-- **Windows:** the MSVC build tools and the WebView2 runtime
+  (optional runtime: `fprintd` for fingerprint unlock)
+- **Windows:** MSVC build tools and the WebView2 runtime
 
 ```sh
 npm --prefix ui ci
@@ -77,7 +75,7 @@ npm --prefix ui run build
 cargo build --locked --release -p sshboss-tauri --features native-shell
 ```
 
-The result is `target/release/sshboss-gui`. To test:
+Result: `target/release/sshboss-gui`. To test:
 
 ```sh
 cargo test --locked --workspace --all-targets

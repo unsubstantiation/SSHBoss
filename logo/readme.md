@@ -1,12 +1,11 @@
 # SSHBoss logo
 
-The current app icon is the close-cropped terminal and tunnel artwork selected
-for SSHBoss. `sshboss-mark.png` is the 1024-square production source used by
-Tauri and the README. The web and Debian icons, Windows ICO and Android launcher
-resources are derived from this artwork. Android resources were generated with
-Tauri CLI 2.13.0 and are copied into the generated project after Android init.
+`sshboss-mark.png` (1024×1024) is the production source used by Tauri and the
+README. The web and Debian icons, the Windows ICO and the Android launcher
+resources are derived from it; the Android resources were generated with Tauri
+CLI 2.13.0 and are copied into the generated project after Android init.
 
-The other files in this directory contain earlier, unreferenced penguin artwork.
+The other files in this directory are earlier, unreferenced artwork.
 
 ## Licence
 

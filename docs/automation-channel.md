@@ -1,7 +1,7 @@
 # Automation
 
-Scripts can drive the **running** SSHBoss window on Linux and Windows. They use
-the same requests as the window, so the same rules apply: vault lock, overwrite
+Scripts can drive the **running** SSHBoss window on Linux and Windows, using the
+same requests as the window — so the same rules apply: vault lock, overwrite
 confirmation and hidden secrets. A script cannot run a shell or reach anything
 outside `/api/`.
 
@@ -31,12 +31,12 @@ list-remote tab=7 path=/photos
 transfers
 ```
 
-- Put quotes around a value that contains spaces or JSON.
-- `true`, `false`, `null` and integers keep their type. A value that starts with
-  `{` or `[` is JSON. Anything else is text, including `007`.
-- Blank lines and `#` comments are skipped. The limit is 512 lines, and one
-  run may execute at most 4096 actions, loop iterations included.
-- The whole script is checked before anything runs. It then stops at the first
+- Quote values that contain spaces or JSON.
+- `true`, `false`, `null` and integers keep their type; a value starting with
+  `{` or `[` is JSON; anything else is text, including `007`.
+- Blank lines and `#` comments are skipped. Limits: 512 lines, and at most 4096
+  executed actions per run, loop iterations included.
+- The whole script is checked before anything runs; it then stops at the first
   refused request and reports that line in `stopped_at`.
 
 ### Variables, conditions and loops
@@ -63,19 +63,19 @@ end
   `capture name <action> …` runs the action and stores its whole answer.
   Every action also stores `$result` (its answer) and `$status` (its HTTP
   status).
-- `$name`, `$name.field…` and `${name.field}` expand in argument values,
-  `set` values and conditions. A dotted step is taken only while the value
-  is an object or array, so `$name.txt` on a string keeps the literal
-  `.txt`. Objects and arrays expand to JSON text; `$$` is a literal dollar
-  sign. An unset variable or missing field stops the script at that line.
-- `if <value>` or `if <value> <op> <value>` with `==`, `!=`, `<`, `<=`,
-  `>`, `>=` (numbers compare numerically; text lexically), an optional
-  `else`, and a closing `end`. A bare value is true unless it is `false`,
-  `null`, `0`, or empty text, array or object.
-- `repeat <count>` (`end` to close) runs its body a fixed number of times
-  (at most 1000). `foreach <name> in <list>` (`end` to close) sets
-  `<name>` to each element of an array in turn. Blocks nest up to 16 deep.
-  Variables set inside a block remain set after it.
+- `$name`, `$name.field…` and `${name.field}` expand in argument values, `set`
+  values and conditions. A dotted step is taken only while the value is an
+  object or array, so `$name.txt` on a string keeps the literal `.txt`.
+  Objects and arrays expand to JSON text; `$$` is a literal dollar sign. An
+  unset variable or missing field stops the script at that line.
+- `if <value>` or `if <value> <op> <value>` with `==`, `!=`, `<`, `<=`, `>`,
+  `>=` (numbers compare numerically, text lexically), an optional `else`, and a
+  closing `end`. A bare value is true unless it is `false`, `null`, `0`, or
+  empty text, array or object.
+- `repeat <count>` (`end` to close) runs its body a fixed number of times (at
+  most 1000). `foreach <name> in <list>` (`end` to close) sets `<name>` to each
+  element of an array in turn. Blocks nest up to 16 deep; variables set inside a
+  block remain set after it.
 
 ## Actions
 
