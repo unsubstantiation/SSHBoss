@@ -669,9 +669,10 @@ mod tests {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
         apply_desktop_options(&mut config, Some(8), false);
-        let error = negotiate(stream, config, None, Duration::from_secs(1)).await
-            .map_err(|error| error.to_string())
-            .unwrap_err();
+        let error = match negotiate(stream, config, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("unsupported color depth must be refused before sending data"),
+            Err(error) => error.to_string(),
+        };
         assert!(error.contains("color depth"), "{error}");
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
