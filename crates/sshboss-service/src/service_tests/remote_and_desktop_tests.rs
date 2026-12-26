@@ -123,7 +123,7 @@ async fn x2go_bridge_endpoints_poll_write_and_close_the_right_tab() {
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, mut server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
-    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
+    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)) });
     let missing = svc.dispatch(request("GET", "/api/x2go/poll?tab=8", json!({})));
     assert_eq!(missing.status, 400);
     let mut header = [0u8; sshboss_proto::kdrive_wire::SERVER_HEADER_SIZE];
@@ -169,13 +169,13 @@ async fn x2go_reopen_reaps_finished_abandoned_bridge() {
     let (client, server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().unwrap().x2go.insert(7, X2GoRegistered {
-        generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal),
+        generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)),
     });
     drop(server);
     cleanup.await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if svc.state.lock().unwrap().x2go.get(&7).unwrap().bridge.is_finished() { break; }
+            if svc.state.lock().unwrap().x2go.get_mut(&7).unwrap().viewer.is_finished() { break; }
             tokio::task::yield_now().await;
         }
     }).await.unwrap();
@@ -192,7 +192,7 @@ async fn x2go_reopen_waits_for_cancelled_suspend_cleanup() {
     let (started, observed) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
     svc.state.lock().unwrap().x2go.insert(7, X2GoRegistered {
-        generation: "1".into(), bridge: x2go_bridge::test_blocked_bridge(client, started, wait),
+        generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_blocked_bridge(client, started, wait)),
     });
     let other = svc.clone();
     let request = tokio::spawn(async move {
@@ -220,7 +220,7 @@ async fn closing_a_tab_releases_its_x2go_bridge() {
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, _server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
-    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
+    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)) });
     let reply = svc.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/tabs/close".into(), body:json!({"tab":7}) });
     assert_eq!(reply.status, 200);
     assert!(tokio::time::timeout(std::time::Duration::from_secs(2), cleanup).await.unwrap().is_ok());
