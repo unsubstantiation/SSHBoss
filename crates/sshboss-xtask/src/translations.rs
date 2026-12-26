@@ -121,7 +121,7 @@ fn validate_domain_map(
     Ok(())
 }
 
-/// Load and validate unified catalogs (`locales/{de,en,es,fr,ja,uk,zh}.json`).
+/// Load and validate unified catalogs (`locales/{de,en,es,fr,ja,ko,uk,zh}.json`).
 /// Returns `language -> domain ("cli" | "gui") -> source -> translation`.
 pub fn load_unified_catalogs(
     directory: &Path,
@@ -970,7 +970,7 @@ mod tests {
             "  ftpriskypublish on', as a 'put' does."
         )));
         let catalogs = load_cli_catalogs(&root).unwrap();
-        for locale in ["es", "de", "fr", "ja", "zh", "uk"] {
+        for locale in ["es", "de", "fr", "ja", "zh", "uk", "ko"] {
             for message in &messages {
                 assert!(
                     catalogs[locale].contains_key(message),
@@ -1212,6 +1212,12 @@ mod tests {
                 // for the Telnet protocol.
                 BTreeSet::from(["English", "Telnet"]),
             ),
+            (
+                "ko",
+                // Korean likewise keeps the English word for the language itself and
+                // for the Telnet protocol.
+                BTreeSet::from(["English", "Telnet"]),
+            ),
         ]);
         for (locale, allowed) in reviewed {
             let identical: BTreeSet<&str> = gui_catalogs[locale]
@@ -1225,7 +1231,7 @@ mod tests {
                 "{locale} unreviewed identical labels: {diff:?}"
             );
         }
-        for locale in ["de", "fr", "ja", "zh", "uk"] {
+        for locale in ["de", "fr", "ja", "zh", "uk", "ko"] {
             for label in ["Sparkline", "Swap"] {
                 assert_ne!(gui_catalogs[locale][label], label);
             }
@@ -1385,7 +1391,7 @@ mod tests {
         let unified = load_unified_catalogs(&root.join("locales")).unwrap();
         assert_eq!(
             unified.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from(["de", "en", "es", "fr", "ja", "uk", "zh"])
+            BTreeSet::from(["de", "en", "es", "fr", "ja", "ko", "uk", "zh"])
         );
     }
 }
