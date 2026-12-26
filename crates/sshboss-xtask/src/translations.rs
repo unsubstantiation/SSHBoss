@@ -1373,7 +1373,7 @@ mod tests {
         let unified = load_unified_catalogs(&root.join("locales")).unwrap();
         assert_eq!(
             unified.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from(["de", "en", "es", "fr"])
+            BTreeSet::from(["de", "en", "es", "fr", "ja"])
         );
     }
 }
