@@ -1,8 +1,8 @@
 # Localization
 
-SSHBoss ships in English, Spanish, German, French, Japanese and Simplified
-Chinese. The catalogs
-in `locales/*.json` are built into the application, and every interface message
+SSHBoss ships in English, Spanish, German, French, Japanese, Simplified
+Chinese and Ukrainian. The catalogs in `locales/*.json` are built into the
+application, and every interface message
 is translated in each shipped language. A handful of words that are spelled
 the same in a language — protocol names such as Telnet, or cognates such as
 French `Mode` — intentionally stay identical; the xtask translation checks
@@ -82,3 +82,17 @@ its confirmation letters. Only singular and plural forms are supported.
   sentence reads correctly.
 - Sentence punctuation is fullwidth (`。`, `：`, `，`); quoted literals stay
   as they are.
+
+**Ukrainian**
+
+- Ukrainian has three plural categories in `Intl.PluralRules`
+  (`one`/`few`/`many`), but only singular and plural forms are supported, so
+  messages with `{count}` avoid case agreement: both `tn` forms carry the
+  same wording (for example `{count} записів`).
+- Keep protocol, option and command tokens in Latin script (`ETag`, `MLSD`,
+  `nxproxy`, switch names, enum values such as `on`/`off`); localize example
+  values (`приклад`, `користувач`).
+- Operation fragments in composed failure messages are infinitive verb
+  phrases (`копіювати`, `відправити до`) so the assembled sentence reads
+  correctly.
+- The apostrophe is U+02BC (`ʼ`) in words such as `обʼєкт`.
