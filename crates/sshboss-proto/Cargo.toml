@@ -30,7 +30,7 @@ ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d
 ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 tracing = "0.1"
 sshboss-crypto.workspace = true
-sshboss-platform.workspace = true
+sshboss-platform = { workspace = true, features = ["rdp-backends"] }
 sshboss-types.workspace = true
 md-5.workspace = true
 rand.workspace = true

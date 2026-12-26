@@ -12,6 +12,10 @@ default = []
 # not acquire desktop D-Bus/WinRT dependencies merely by depending on this
 # crate; CI enables it explicitly for the desktop implementation tests.
 desktop-biometrics = ["dep:dbus", "dep:windows", "dep:windows-future"]
+# Native RDP session backends (clipboard/audio/drives). Enabled by
+# sshboss-proto; host tools such as sshboss-xtask depend on this crate
+# without it and must not acquire CPAL/ALSA merely by doing so.
+rdp-backends = ["dep:tracing", "dep:ironrdp-cliprdr", "dep:ironrdp-cliprdr-native", "dep:ironrdp-dvc", "dep:ironrdp-rdpeai", "dep:ironrdp-rdpdr", "dep:ironrdp-rdpdr-native", "dep:ironrdp-rdpsnd", "dep:ironrdp-rdpsnd-native", "dep:ironrdp-svc"]
 
 [dependencies]
 base64.workspace = true
@@ -22,20 +26,20 @@ rand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
-tracing = "0.1"
-ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-rdpeai = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-rdpdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-rdpdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
-ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+tracing = { version = "0.1", optional = true }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-cliprdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-rdpeai = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-rdpdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-rdpdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
 
 # Native audio devices (CPAL) are desktop-only in this build; other targets
 # negotiate RDPSND with a logging no-op backend instead of failing to link.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["capture"] }
+ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["capture"], optional = true }
 
 # The SAF bridge is compiled everywhere so a desktop host can test the
 # `content://` paths against a mock bridge; its file operations are POSIX.
