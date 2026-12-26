@@ -111,7 +111,7 @@ function sideLabel(side: any): string {
 const LANGUAGE_NAMES: Record<string, string> = {en:'English', es:'Español', de:'Deutsch', fr:'Français',
   it:'Italiano', pt:'Português', pt_BR:'Português (Brasil)', nl:'Nederlands',
   pl:'Polski', cs:'Čeština', ru:'Русский', ja:'日本語', zh:'中文（简体）',
-  zh_TW:'中文（繁體）', ko:'한국어', th:'ไทย', sv:'Svenska', da:'Dansk', fi:'Suomi',
+  zh_TW:'中文（繁體）', ko:'한국어', th:'ไทย', hi:'हिन्दी', sv:'Svenska', da:'Dansk', fi:'Suomi',
   hu:'Magyar', ro:'Română', tr:'Türkçe', uk:'Українська', ca:'Català',
   hr:'Hrvatski', sk:'Slovenčina', sl:'Slovenščina', lt:'Lietuvių',
   be:'Беларуская', mk:'Македонски', sr:'Српски', ta:'தமிழ்', nb:'Norsk'};
