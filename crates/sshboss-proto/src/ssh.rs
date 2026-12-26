@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
-use crate::gssapi::{ensure_gssapi_available, GssapiTokenProvider};
+use crate::gssapi::{GssapiKexProvider, ensure_gssapi_available, GssapiTokenProvider};
 use crate::proxy::{connect_stream_maybe_proxied, connect_tcp_maybe_proxied, ProxyConfig, ProxyKind};
 use crate::{evaluate_host_key_extended, ProtoError};
 
@@ -1172,6 +1172,15 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
     fn russh_client_config_uses_keepalive_probes_without_blind_inactivity_cutoff() {
         let cfg = build_russh_client_config();
         assert_eq!(
+            cfg.inactivity_timeout, None,
+            "blind inactivity_timeout kills healthy SSH terminals after mobile suspend/app-switch"
+        );
+        assert_eq!(cfg.keepalive_interval, Some(Duration::from_secs(20)));
+        assert_eq!(cfg.keepalive_max, 6);
+        assert!(cfg.nodelay);
+    }
+}
+eq!(
             cfg.inactivity_timeout, None,
             "blind inactivity_timeout kills healthy SSH terminals after mobile suspend/app-switch"
         );

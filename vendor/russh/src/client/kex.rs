@@ -9,6 +9,7 @@ use ssh_encoding::{Decode, Decoder, Encode};
 use ssh_key::{Algorithm, Certificate, Mpint, PublicKey, Signature};
 
 use super::IncomingSshPacket;
+use crate::auth::{GssapiKexProvider, GssapiStep};
 use crate::client::{Config, NewKeys};
 use crate::kex::dh::groups::DhGroup;
 use crate::kex::{KEXES, KexAlgorithm, KexAlgorithmImplementor, KexCause, KexProgress};
@@ -168,6 +169,53 @@ impl ClientKex {
                         msg::KEXINIT,
                         input.seqn.0 as usize - 1,
                     ));
+                }
+
+                // RFC 4462 GSSAPI methods are not in the KEXES registry:
+                // they run the inner algorithm's DH/ECDH exchange while a
+                // GSSAPI context authenticates the exchange hash. Start
+                // that exchange here; the token loop lives in the
+                // WaitingForGssapiReply state.
+                if let Some((inner_name, suffix)) =
+                    crate::kex::gssapi::parse_gssapi_kex_name(names.kex.as_ref())
+                {
+                    let factory = self.config.gssapi_kex_provider.as_ref().ok_or(Error::KexInit)?;
+                    let mut provider = factory();
+                    let mechanism = provider
+                        .mechanism_for_suffix(suffix)
+                        .ok_or(Error::KexInit)?;
+                    let inner = crate::kex::Name::try_from(inner_name)
+                        .map_err(|_| Error::UnknownAlgo)?;
+                    let mut kex = KEXES.get(&inner).ok_or(Error::UnknownAlgo)?.make();
+                    // Generate the ephemeral exactly as the plain exchange
+                    // would; the INIT packet it writes is discarded because
+                    // the GSS INIT carries (token, e) instead.
+                    let mut sink = CryptoVec::new();
+                    kex.client_dh(&mut self.exchange.client_ephemeral, &mut sink)?;
+                    let (token, complete) =
+                        gssapi_step(&mut provider, Some(mechanism), None)?;
+                    let token = token
+                        .filter(|t| !t.is_empty())
+                        .ok_or(Error::KexInit)?;
+                    output.write_packet(|w| {
+                        msg::KEXGSS_INIT.encode(w)?;
+                        token.encode(w)?;
+                        self.exchange.client_ephemeral.as_slice().encode(w)?;
+                        Ok(())
+                    })?;
+                    self.state = ClientKexState::WaitingForGssapiReply {
+                        names,
+                        kex,
+                        provider,
+                        host_key_blob: None,
+                        server_host_key: None,
+                        server_host_certificate: None,
+                        context_complete: complete,
+                    };
+                    return Ok(KexProgress::NeedsReply {
+                        kex: self,
+                        reset_seqn: false,
+                    });
                 }
 
                 let mut kex = KEXES.get(&names.kex).ok_or(Error::UnknownAlgo)?.make();
@@ -410,6 +458,254 @@ impl ClientKex {
                     reset_seqn,
                 })
             }
+            ClientKexState::WaitingForGssapiReply {
+                mut names,
+                mut kex,
+                mut provider,
+                mut host_key_blob,
+                mut server_host_key,
+                mut server_host_certificate,
+                mut context_complete,
+            } => {
+                let Some(input) = input else {
+                    return Err(Error::KexInit);
+                };
+
+                if names.ignore_guessed {
+                    debug!("ignoring guessed kex");
+                    names.ignore_guessed = false;
+                    self.state = ClientKexState::WaitingForGssapiReply {
+                        names,
+                        kex,
+                        provider,
+                        host_key_blob,
+                        server_host_key,
+                        server_host_certificate,
+                        context_complete,
+                    };
+                    return Ok(KexProgress::NeedsReply {
+                        kex: self,
+                        reset_seqn: false,
+                    });
+                }
+
+                #[allow(clippy::indexing_slicing)] // length checked by first()
+                match input.buffer.first() {
+                    Some(&msg::KEXGSS_HOSTKEY) => {
+                        let r = &mut Decoder::new(&input.buffer[1..])?;
+                        let blob = Bytes::decode(r)?;
+                        ensure_end(r)?;
+                        let (certificate, key) = if names.host_key_is_certificate {
+                            crate::keys::key::check_cert_nesting(&blob)?;
+                            let certificate = Certificate::from_bytes(&blob)?;
+                            if !certificate.cert_type().is_host() {
+                                debug!("server presented a non-host certificate as its host key");
+                                return Err(Error::UnknownKey);
+                            }
+                            let key =
+                                PublicKey::new(certificate.public_key().clone(), "");
+                            (Some(certificate), key)
+                        } else {
+                            (None, parse_public_key(&blob)?)
+                        };
+                        host_key_blob = Some(blob);
+                        server_host_certificate = certificate;
+                        server_host_key = Some(key);
+                        self.state = ClientKexState::WaitingForGssapiReply {
+                            names,
+                            kex,
+                            provider,
+                            host_key_blob,
+                            server_host_key,
+                            server_host_certificate,
+                            context_complete,
+                        };
+                        Ok(KexProgress::NeedsReply {
+                            kex: self,
+                            reset_seqn: false,
+                        })
+                    }
+                    Some(&msg::KEXGSS_CONTINUE) => {
+                        // RFC 4462: CONTINUE after the client context
+                        // completed is a protocol error.
+                        if context_complete {
+                            return Err(Error::KexInit);
+                        }
+                        let r = &mut Decoder::new(&input.buffer[1..])?;
+                        let token = Bytes::decode(r)?;
+                        ensure_end(r)?;
+                        let (out, complete) =
+                            gssapi_step(&mut provider, None, Some(&token))?;
+                        let out = out.filter(|t| !t.is_empty()).ok_or(Error::KexInit)?;
+                        if complete {
+                            context_complete = true;
+                        }
+                        output.write_packet(|w| {
+                            msg::KEXGSS_CONTINUE.encode(w)?;
+                            out.encode(w)?;
+                            Ok(())
+                        })?;
+                        self.state = ClientKexState::WaitingForGssapiReply {
+                            names,
+                            kex,
+                            provider,
+                            host_key_blob,
+                            server_host_key,
+                            server_host_certificate,
+                            context_complete,
+                        };
+                        Ok(KexProgress::NeedsReply {
+                            kex: self,
+                            reset_seqn: false,
+                        })
+                    }
+                    Some(&msg::KEXGSS_COMPLETE) => {
+                        let r = &mut Decoder::new(&input.buffer[1..])?;
+                        let server_ephemeral = Bytes::decode(r)?;
+                        let server_mic = Bytes::decode(r)?;
+                        let has_final_token = u8::decode(r)? != 0;
+                        let final_token = if has_final_token {
+                            Some(Bytes::decode(r)?)
+                        } else {
+                            None
+                        };
+                        ensure_end(r)?;
+
+                        if context_complete {
+                            if has_final_token {
+                                return Err(Error::KexInit);
+                            }
+                        } else {
+                            // RFC 4462 step 5: consume the server's final
+                            // token; it must complete the context without
+                            // producing another token.
+                            let Some(final_token) = final_token else {
+                                return Err(Error::KexInit);
+                            };
+                            let (_, complete) =
+                                gssapi_step(&mut provider, None, Some(&final_token))?;
+                            if !complete {
+                                return Err(Error::KexInit);
+                            }
+                            context_complete = true;
+                        }
+
+                        self.exchange.server_ephemeral.clear();
+                        self.exchange
+                            .server_ephemeral
+                            .extend_from_slice(&server_ephemeral);
+                        kex.compute_shared_secret(&self.exchange.server_ephemeral)?;
+
+                        let mut pubkey_vec = Vec::new();
+                        match &host_key_blob {
+                            Some(blob) => blob.encode(&mut pubkey_vec)?,
+                            None => {
+                                // No HOSTKEY message: the exchange hash
+                                // uses the empty string for K_S (RFC 4462
+                                // Section 2.1), which is only legitimate
+                                // with the "null" host key algorithm.
+                                if names.key.to_string() != "null" {
+                                    return Err(Error::KexInit);
+                                }
+                                b"".encode(&mut pubkey_vec)?;
+                            }
+                        }
+
+                        let exchange = &self.exchange;
+                        let hash = HASH_BUFFER.with(|buffer| {
+                            let mut buffer = buffer.borrow_mut();
+                            buffer.clear();
+                            kex.compute_exchange_hash(&pubkey_vec, exchange, &mut buffer)
+                        })?;
+
+                        let our_mic = provider.mic(&hash).map_err(|e| {
+                            warn!("GSSAPI kex MIC computation failed: {e}");
+                            Error::KexInit
+                        })?;
+                        if our_mic.as_slice() != server_mic.as_slice() {
+                            debug!("GSSAPI kex MIC mismatch");
+                            return Err(Error::WrongServerSig);
+                        }
+
+                        let newkeys = compute_keys(
+                            hash,
+                            kex,
+                            names.clone(),
+                            self.exchange.clone(),
+                            self.cause.session_id(),
+                        )?;
+
+                        output.write_packet(|w| {
+                            msg::NEWKEYS.encode(w)?;
+                            Ok(())
+                        })?;
+
+                        let reset_seqn =
+                            newkeys.names.strict_kex() || self.cause.is_strict_rekey();
+
+                        self.state = match server_host_key {
+                            Some(server_host_key) => {
+                                ClientKexState::WaitingForNewKeys {
+                                    server_host_key,
+                                    server_host_certificate,
+                                    // GSSAPI kex has no host-key signature,
+                                    // so there is no agent session binding.
+                                    agent_session_binding: None,
+                                    newkeys,
+                                }
+                            }
+                            None => ClientKexState::WaitingForNewKeysNoHostKey { newkeys },
+                        };
+
+                        Ok(KexProgress::NeedsReply {
+                            kex: self,
+                            reset_seqn,
+                        })
+                    }
+                    Some(&msg::KEXGSS_ERROR) => {
+                        let r = &mut Decoder::new(&input.buffer[1..])?;
+                        let major = u32::decode(r)?;
+                        let minor = u32::decode(r)?;
+                        let message = Bytes::decode(r)?;
+                        warn!(
+                            "GSSAPI kex error from server (major {major:#x}, minor {minor:#x}): {}",
+                            String::from_utf8_lossy(&message)
+                        );
+                        Err(Error::KexInit)
+                    }
+                    other => {
+                        error!(
+                            "Unexpected kex message at this stage: {:?}",
+                            other
+                        );
+                        Err(Error::KexInit)
+                    }
+                }
+            }
+            ClientKexState::WaitingForNewKeysNoHostKey { newkeys } => {
+                let Some(input) = input else {
+                    return Err(Error::KexInit);
+                };
+
+                if input.buffer.first() != Some(&msg::NEWKEYS) {
+                    error!(
+                        "Unexpected kex message at this stage: {:?}",
+                        input.buffer.first()
+                    );
+                    return Err(Error::Kex);
+                }
+
+                #[allow(clippy::indexing_slicing, reason = "length checked")]
+                let r = Decoder::new(&input.buffer[1..])?;
+                ensure_end(&r)?;
+
+                Ok(KexProgress::Done {
+                    server_host_certificate: None,
+                    agent_session_binding: None,
+                    newkeys,
+                    server_host_key: None,
+                })
+            }
             ClientKexState::WaitingForNewKeys {
                 server_host_key,
                 server_host_certificate,
@@ -441,6 +737,23 @@ impl ClientKex {
                     server_host_key: Some(server_host_key),
                 })
             }
+        }
+    }
+}
+
+/// Runs one GSSAPI token step for the key exchange and normalizes the
+/// result to `(output token, context completed)`.
+fn gssapi_step(
+    provider: &mut Box<dyn GssapiKexProvider>,
+    selected_mechanism: Option<Vec<u8>>,
+    input_token: Option<&[u8]>,
+) -> Result<(Option<Vec<u8>>, bool), Error> {
+    match provider.step(selected_mechanism, input_token, &[]) {
+        Ok(GssapiStep::Continue(token)) => Ok((Some(token), false)),
+        Ok(GssapiStep::Complete { token, .. }) => Ok((token, true)),
+        Err(e) => {
+            warn!("GSSAPI kex step failed: {e}");
+            Err(Error::KexInit)
         }
     }
 }

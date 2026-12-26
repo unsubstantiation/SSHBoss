@@ -217,7 +217,9 @@ fn host_capabilities_for(
         background_transfers: if android { foreground_transfers } else { desktop },
         ssh_agent: desktop,
         gssapi: desktop && gssapi_available,
-        gssapi_kex: false,
+        gssapi_kex: desktop
+            && gssapi_available
+            && sshboss_proto::gssapi::is_gssapi_kex_supported(),
         // Every supported host registers a biometric bridge when it has one:
         // Android Keystore, Windows Hello, or fprintd. Whether a biometric is
         // enrolled is the runtime status, not this capability.

@@ -243,6 +243,44 @@ pub trait GssapiAuthenticator: Sized {
     }
 }
 
+/// Synchronous GSSAPI security-context provider for RFC 4462 key exchange.
+///
+/// Key exchange runs inside the synchronous client KEX state machine, so
+/// unlike [`GssapiAuthenticator`] this trait cannot be async; calls are
+/// expected to be quick local operations (a Kerberos ticket lookup may do
+/// network I/O to a KDC and block the session task for its duration).
+///
+/// One provider instance serves exactly one key exchange. Create a fresh
+/// one per exchange via the factory in [`crate::client::Config`].
+pub trait GssapiKexProvider: Send {
+    /// Returns the DER-encoded mechanism OID this provider would use for
+    /// the given mechanism suffix (the `Base64(MD5(OID DER))` tail of the
+    /// negotiated algorithm name), or `None` if this provider does not
+    /// offer that mechanism. Negotiating a GSSAPI method whose suffix no
+    /// provider recognizes fails the key exchange.
+    fn mechanism_for_suffix(&self, suffix: &str) -> Option<Vec<u8>>;
+
+    /// Advances the GSSAPI security context one step.
+    ///
+    /// `selected_mechanism` is `Some` on the first call and carries the
+    /// DER-encoded OID selected by suffix matching. `input_token` is the
+    /// token received from the server, if any. `mic_data` is unused for
+    /// token steps during key exchange (pass an empty slice); the
+    /// exchange-hash MIC is produced by [`Self::mic`] once the exchange
+    /// hash exists.
+    fn step(
+        &mut self,
+        selected_mechanism: Option<Vec<u8>>,
+        input_token: Option<&[u8]>,
+        mic_data: &[u8],
+    ) -> Result<GssapiStep, String>;
+
+    /// Computes the MIC over `data` (the RFC 4462 exchange hash) with the
+    /// established context. Called once per exchange, after the context
+    /// completed and the server's MIC has been received.
+    fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, String>;
+}
+
 #[derive(Debug, Error)]
 pub enum AgentAuthError {
     #[error(transparent)]

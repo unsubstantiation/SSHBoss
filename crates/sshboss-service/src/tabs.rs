@@ -1471,7 +1471,8 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
-        // Key exchange is refused on every build, with or without Kerberos.
+        // GSSAPI key exchange validates where a Kerberos runtime exists
+        // and fails closed naming Linux where it does not.
         let dir = test_config_dir("kex");
         let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
@@ -1482,10 +1483,14 @@ mod tests {
             "gssapi_fwd_tgt": false,
             "logical_host": "",
         });
-        let err = parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err();
+        let result = parse_gui_session_spec(&session, None, &dir, &vault);
         if gssapi_here {
-            assert!(err.contains("key exchange"), "kex refusal, got: {err}");
+            assert!(
+                result.is_ok(),
+                "kex must validate where Kerberos exists, got: {result:?}"
+            );
         } else {
+            let err = result.unwrap_err();
             assert!(err.contains("Linux"), "kex refusal names Linux, got: {err}");
         }
         let _ = std::fs::remove_dir_all(&dir);

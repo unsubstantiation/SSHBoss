@@ -2833,6 +2833,7 @@ impl Default for Config {
             anonymous: false,
             gex: Default::default(),
             nodelay: false,
+            gssapi_kex_provider: None,
         }
     }
 }

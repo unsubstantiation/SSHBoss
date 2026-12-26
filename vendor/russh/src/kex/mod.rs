@@ -269,7 +269,27 @@ impl Encode for Name {
 impl TryFrom<&str> for Name {
     type Error = ();
     fn try_from(s: &str) -> Result<Name, ()> {
-        KEXES.keys().find(|x| x.0 == s).map(|x| **x).ok_or(())
+        if let Some(found) = KEXES.keys().find(|x| x.0 == s) {
+            return Ok(**found);
+        }
+        // RFC 4462 GSSAPI names embed a per-mechanism suffix, so they
+        // cannot be registered in the static KEXES table.
+        Name::from_gssapi_name(s).ok_or(())
+    }
+}
+
+impl Name {
+    /// Builds the name of an RFC 4462 GSSAPI key-exchange method such as
+    /// `gss-curve25519-sha256-<Base64(MD5(mechanism OID DER))>`, validating
+    /// the base and suffix shape against [`gssapi::parse_gssapi_kex_name`].
+    ///
+    /// Names are `&'static str`, so the string is leaked; callers should
+    /// build these once (for example when constructing a client config),
+    /// not per packet. Returns `None` for unsupported bases or malformed
+    /// suffixes.
+    pub fn from_gssapi_name(s: &str) -> Option<Name> {
+        gssapi::parse_gssapi_kex_name(s)?;
+        Some(Name(Box::leak(s.to_owned().into_boxed_str())))
     }
 }
 

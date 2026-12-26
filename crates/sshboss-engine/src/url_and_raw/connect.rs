@@ -12,7 +12,7 @@ use sshboss_platform::gssapi_sys::{
     try_create_system_gssapi_context,
 };
 use sshboss_proto::ftp::{FtpConnectConfig, FtpSession};
-use sshboss_proto::gssapi::{GssapiExchangeStep, GssapiTokenProvider};
+use sshboss_proto::gssapi::{GssapiExchangeStep, GssapiKexProvider, GssapiTokenProvider};
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::remote_desktop::{
     DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession,
@@ -468,6 +468,7 @@ fn build_ssh_configs(
         request_gssapi: false,
         request_gssapi_kex,
         gssapi_provider,
+        gssapi_kex_provider,
         event_logger: event_logger.clone(),
         proxy: proxy.clone(),
         prior_hops: Vec::new(),
@@ -544,6 +545,7 @@ fn build_ssh_configs(
                 request_gssapi: false,
                 request_gssapi_kex: false,
                 gssapi_provider: tunnel_provider,
+                gssapi_kex_provider: None,
                 event_logger: event_logger.clone(),
                 proxy,
                 prior_hops: prior_jumps(spec).expect("validated before constructing SSH configs").into_iter().map(|hop| {

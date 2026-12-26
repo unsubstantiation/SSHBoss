@@ -105,10 +105,15 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 - **Delegation** is off by default. A server you delegate to can act as you until
   the ticket expires.
 - Mutual authentication is required.
-- GSSAPI key exchange is refused, as is any Kerberos request on Android. Neither
-  falls back. The refusal is a library limit, not a policy choice: russh has no
-  GSSAPI key-exchange algorithm, so supporting it would require vendoring a
-  patched russh. Plain GSSAPI user authentication is attempted normally.
+- GSSAPI key exchange (RFC 4462, `AuthGSSAPIKEX`) is supported where a Kerberos
+  runtime exists, and refused on Android. It is negotiated only when you turn
+  it on; a server that does not offer it falls back to ordinary key exchange.
+  The GSS context authenticates the server and the exchange hash; a host key
+  the server presents during the exchange is still checked as usual, and
+  every supported host key algorithm except the Kerberos-only `null` one
+  requires it. Group-exchange GSS methods and the `gssapi-keyex` auth method
+  are not implemented; after a GSSAPI key exchange, log in with
+  `gssapi-with-mic` or another method as usual.
 - `LogicalHostName` changes the service name, not the address. SSHBoss does not
   warn when the two differ.
 

@@ -5976,6 +5976,7 @@ dependencies = [
  "serde_json",
  "sshboss-crypto",
  "sshboss-platform",
+ "sshboss-proto",
  "sshboss-service",
  "sshboss-types",
  "tauri",
