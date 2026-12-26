@@ -2561,6 +2561,10 @@ async fn webdav_chmod_and_mtime_proppatch_attempts_are_accepted_by_mock() {
         .next()
         .expect("mock recorded a permissions PROPPATCH");
     assert_eq!(recorded, "rwd");
+    // Release the store before the next request: the mock handler needs
+    // the same lock to answer it, so holding the guard across the await
+    // below would deadlock the test.
+    drop(guard);
 
     // mtime PROPPATCH succeeds against the multistatus mock.
     dav.set_mtime("/note.txt", 1_700_000_000).await.unwrap();
