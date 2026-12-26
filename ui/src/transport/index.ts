@@ -1,4 +1,4 @@
-import { TransportError, type TransportClient } from './client.js';
+import { TransportError, type TranslateFn, type TransportClient } from './client.js';
 import {
   readTauriWindowLabel,
   TauriTransport,
@@ -15,13 +15,14 @@ interface HostGlobal {
 
 export interface CreateTransportOptions {
   host?: unknown;
+  translate?: TranslateFn;
 }
 
 /** The one transport this application has is the native shell's in-process IPC. */
 export function createTransport(options: CreateTransportOptions = {}): TransportClient | null {
   const host = (options.host ?? globalThis) as HostGlobal;
   return host && typeof host.__TAURI_INTERNALS__?.invoke === 'function'
-    ? new TauriTransport(host.__TAURI_INTERNALS__)
+    ? new TauriTransport(host.__TAURI_INTERNALS__, options.translate)
     : null;
 }
 

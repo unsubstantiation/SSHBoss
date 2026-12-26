@@ -897,7 +897,11 @@ function hostCaps() {
 function hostGap(capability: string, caps: any = hostCaps()) {
   if (!caps || caps[capability]) return null;
   const explain = window.SSHBossCore.hostDifferenceReason;
-  return typeof explain === 'function' ? explain(capability as keyof CoreTypes.HostCapabilitiesResponse, caps) : null;
+  if (typeof explain !== 'function') return null;
+  const reason = explain(capability as keyof CoreTypes.HostCapabilitiesResponse, caps);
+  // The bundle's reasons are catalogued sentences; translate the exact
+  // wording, with the English text itself as the fallback key.
+  return reason ? t(reason) : null;
 }
 
 /* The reason agent login is not offered. A unit can pass capabilities in to
@@ -938,7 +942,8 @@ function updateGssapiHint() {
  * and when the bundle is absent the backend's own refusal still applies. */
 function safGap(action: any, path: any) {
   if (!window.SSHBossCore || typeof window.SSHBossCore.safLimitationReason !== 'function') return null;
-  return window.SSHBossCore.safLimitationReason(action, path);
+  const reason = window.SSHBossCore.safLimitationReason(action, path);
+  return reason ? t(reason) : null;
 }
 
 const canGrantFolders = () => {
@@ -987,7 +992,9 @@ function syncLocalRootSelect(path: any) {
 /* The transport a bundled controller receives: the native shell's client
  * when the bridge installed one, otherwise the page-adapter shim below. */
 function pageTransport(): CoreTypes.TransportClient {
-  return (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient;
+  const transport = (window.SSHBossTransport || transportShim()) as CoreTypes.TransportClient;
+  transport.setTranslator?.(t);
+  return transport;
 }
 
 /* The switcher talks to a TransportClient. The shared bundle builds the
@@ -1926,7 +1933,7 @@ async function dropOnPane(side: any, event: any) {
  * `ui/src/platform/drop-approvals.ts`. */
 async function applyDropApprovals(send: any, options: any) {
   const apply = window.SSHBossCore && window.SSHBossCore.applyDropApprovals;
-  if (typeof apply !== 'function') throw new Error('Shared drop approval logic is unavailable.');
+  if (typeof apply !== 'function') throw new Error(t('Shared drop approval logic is unavailable.'));
   return apply(send, Object.assign({}, options || {}, {
     confirm: (message: any) => confirm(message),
     t,
@@ -2735,7 +2742,7 @@ async function moveToOtherPane() {
 /* Page adapter for the typed shared queue/conflict workflow. */
 async function queueWithOverwriteDecision(endpoint: any, payload: any, _names?: any) {
   const queue = window.SSHBossCore && window.SSHBossCore.queueWithOverwriteDecision;
-  if (typeof queue !== 'function') throw new Error('Shared queue approval logic is unavailable.');
+  if (typeof queue !== 'function') throw new Error(t('Shared queue approval logic is unavailable.'));
   return queue(apiPost, endpoint, payload, {
     autoOverwrite: !payload.accept_ftp_rename_risk && !!preferences && preferences.confirm_overwrite === false,
     confirm: (message: any) => confirm(message),
@@ -4057,7 +4064,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
     const invoker = window.SSHBossCore && window.SSHBossCore.nativeInvoker
       ? window.SSHBossCore.nativeInvoker()
       : null;
-    if (!invoker) throw new Error('The native window bridge is unavailable.');
+    if (!invoker) throw new Error(t('The native window bridge is unavailable.'));
     const opened = await invoker.invoke('sshboss_open_terminal_window', {
       terminal: result.terminal,
       title: terminalTitleOf(tab, isMosh),
@@ -4065,7 +4072,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
       rows: result.rows || 30
     });
     if (!opened || typeof (opened as any).label !== 'string' || !(opened as any).label.trim()) {
-      throw new Error('The native host returned no window label.');
+      throw new Error(t('The native host returned no window label.'));
     }
   } catch (error: any) {
     // The shell was opened before the window; release it on every failed
@@ -5122,6 +5129,8 @@ function bootTerminalWindow(terminal: any) {
     fontSize: readTerminalFontSize(),
     terminal,
     transport: pageTransport(),
+    ariaLabel: t('Terminal'),
+    inputAriaLabel: t('Terminal input'),
     onClipboardError: () => { status.textContent = t('Cannot access the clipboard.'); },
     onTitle: title => {
       if (title && title.trim()) document.title = title;

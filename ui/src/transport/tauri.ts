@@ -4,7 +4,7 @@ import type {
   HostKeyChallenge,
   TransportEventMap,
 } from '../types/api.js';
-import { TransportError, type TransportClient } from './client.js';
+import { TransportError, type TranslateFn, type TransportClient } from './client.js';
 
 export interface TauriWindowMetadata {
   currentWindow?: {
@@ -42,13 +42,21 @@ interface ErrorPayload {
 export class TauriTransport implements TransportClient {
   public readonly mode = 'tauri' as const;
   private readonly internals: TauriInternalsLike;
+  private t: TranslateFn = (key, params) => key.replace(/\{([a-z]+)\}/g,
+    (match, name: string) => params?.[name] === undefined ? match : String(params[name]));
   private readonly listeners = new Map<
     keyof TransportEventMap,
     Set<(payload: never) => void>
   >();
 
-  public constructor(internals: TauriInternalsLike) {
+  public constructor(internals: TauriInternalsLike, translate?: TranslateFn) {
     this.internals = internals;
+    if (translate) this.t = translate;
+  }
+
+  /** Binds the page catalog translator; until then messages stay in English. */
+  public setTranslator(translate: TranslateFn): void {
+    this.t = translate;
   }
 
   public async request<T = unknown>(
@@ -68,7 +76,7 @@ export class TauriTransport implements TransportClient {
     if (reply.status >= 400) {
       const errBody = (reply.payload ?? {}) as ErrorPayload;
       throw new TransportError(
-        errBody.error ?? `IPC error (${reply.status})`,
+        errBody.error ?? this.t('IPC error ({status})', {status: reply.status}),
         reply.status,
         { hostKeyChallenge: errBody.challenge, payload: errBody as Record<string, unknown> },
       );

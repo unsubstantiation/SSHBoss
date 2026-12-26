@@ -1,8 +1,11 @@
 # Localization
 
-SSHBoss ships in English, Spanish, German and French. The catalogs in
-`locales/*.json` are built into the application. Coverage is not complete: some
-messages may still appear in English.
+SSHBoss ships in English, Spanish, German, French and Japanese. The catalogs
+in `locales/*.json` are built into the application, and every interface message
+is translated in each shipped language. A handful of words that are spelled
+the same in a language — protocol names such as Telnet, or cognates such as
+French `Mode` — intentionally stay identical; the xtask translation checks
+keep that set explicit and reviewed.
 
 **Not translated:** server prompts, protocol data, logs, system error details,
 file contents, names, paths, fingerprints and command names.
@@ -53,3 +56,14 @@ its confirmation letters. Only singular and plural forms are supported.
 - `{what}` includes its article ("La commande"). Avoid gender agreement in
   messages that use it.
 - Upload is "envoyer", download is "télécharger", and a saved site is a "site".
+
+**Japanese**
+
+- Japanese does not distinguish singular and plural in these messages:
+  `Intl.PluralRules` always selects `other`, so both `tn` forms carry the same
+  translation (for example `{count} 件の一致`).
+- Keep protocol, option and command tokens in Latin script (`ETag`, `MLSD`,
+  `nxproxy`, switch names); localize example values (`サンプル`, `ユーザー`).
+- Full sentences put the object first (`{path} を {editor} で開きました。`),
+  and operation fragments in composed failure messages are nominalized
+  (`アップロード`, `属性の読取り`) so the assembled sentence reads correctly.

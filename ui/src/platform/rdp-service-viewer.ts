@@ -1,4 +1,4 @@
-import { RdpViewerSession, type RdpDesktopFrame, type RdpViewerTransport } from './rdp-viewer-session.js';
+import { RdpViewerSession, type RdpDesktopFrame, type RdpViewerOptions, type RdpViewerTransport } from './rdp-viewer-session.js';
 import type { DesktopInputEvent } from './desktop-input.js';
 import { decodeBoundedBase64 } from './files.js';
 import { DESKTOP_MAX_DIMENSION } from './frame-limits.js';
@@ -60,9 +60,10 @@ export class RdpServiceViewer implements RdpViewerTransport {
 
   constructor(container: HTMLElement, private readonly api: RdpServiceApi, private readonly tab: number,
               private readonly onError?: (error: Error) => void,
-              private readonly onFrame?: () => void) {
+              private readonly onFrame?: () => void,
+              viewerOptions?: RdpViewerOptions) {
     if (!Number.isSafeInteger(tab) || tab < 1) throw new Error('Invalid RDP tab.');
-    this.viewer = new RdpViewerSession(container, this, error => this.reportError(error));
+    this.viewer = new RdpViewerSession(container, this, error => this.reportError(error), viewerOptions);
   }
 
   public get element(): HTMLCanvasElement { return this.viewer.element; }

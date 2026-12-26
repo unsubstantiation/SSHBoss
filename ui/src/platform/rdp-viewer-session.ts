@@ -27,6 +27,12 @@ export interface RdpViewerTransport {
 
 const MAX_PENDING_INPUT = 256;
 
+/** Accessible names for the canvas and the soft keyboard; the host supplies translations. */
+export interface RdpViewerOptions {
+  canvasAriaLabel?: string;
+  inputAriaLabel?: string;
+}
+
 /**
  * The WebView surface for a single decoded RDP session. It does not implement
  * RDP or authentication: the owner must connect a real protocol backend and
@@ -46,8 +52,9 @@ export class RdpViewerSession {
   private closed = false;
 
   constructor(private readonly container: HTMLElement, private readonly transport: RdpViewerTransport,
-              private readonly onError?: (error: Error) => void) {
-    this.renderer = new DesktopFrameRenderer(container);
+              private readonly onError?: (error: Error) => void,
+              private readonly viewerOptions: RdpViewerOptions = {}) {
+    this.renderer = new DesktopFrameRenderer(container, this.viewerOptions.canvasAriaLabel);
     this.send = (event: DesktopInputEvent) => {
       if (!this.closed) void this.enqueue(() => this.transport.sendInput(event)).catch(() => {});
     };
@@ -84,7 +91,7 @@ export class RdpViewerSession {
   /** Call from a user gesture after the server has accepted Unicode input. */
   public showKeyboard(): void {
     if (this.closed || !this.ready) return;
-    if (!this.softKeyboard) this.softKeyboard = new RdpSoftKeyboard(this.container, this.send, error => this.fail(error));
+    if (!this.softKeyboard) this.softKeyboard = new RdpSoftKeyboard(this.container, this.send, error => this.fail(error), this.viewerOptions.inputAriaLabel);
     this.softKeyboard.show();
   }
 

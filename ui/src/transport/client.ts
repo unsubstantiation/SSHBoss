@@ -23,8 +23,12 @@ export class TransportError extends Error {
   }
 }
 
+export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
+
 export interface TransportClient {
   readonly mode: TransportMode;
+  /** Binds the page catalog translator so transport-generated messages localize. */
+  setTranslator?(translate: TranslateFn): void;
   request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
   get<T = unknown>(path: string): Promise<T>;
   post<T = unknown>(path: string, body?: unknown): Promise<T>;

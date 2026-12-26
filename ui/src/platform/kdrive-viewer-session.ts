@@ -50,6 +50,8 @@ export interface KDriveViewerTransport {
 }
 
 export interface KDriveViewerOptions {
+  /** Accessible name for the painted canvas; the host supplies its translation. */
+  ariaLabel?: string;
   onError?: (error: Error) => void;
   onSelection?: (text: string, selection: number) => void;
   onSelectionDemand?: (selection: number) => void;
@@ -178,7 +180,7 @@ export class KDriveViewerSession {
 
   constructor(container: HTMLElement, private readonly transport: KDriveViewerTransport,
               private readonly options: KDriveViewerOptions = {}) {
-    this.renderer = new DesktopFrameRenderer(container);
+    this.renderer = new DesktopFrameRenderer(container, options.ariaLabel);
     this.frames = new KDriveFramePipeline(options.decoder ?? createDomBitmapDecoder(container.ownerDocument), this.renderer);
     this.input = new DesktopInput(this.renderer, event => {
       if (this.closed) return;
