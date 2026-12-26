@@ -27,9 +27,11 @@ session; while transfers or a remote external-editor upload are pending it waits
 until they finish. See [vault and backup](vault-and-backup.md) for formats and
 recovery.
 
-Changing the vault password re-encrypts the vault under the new password: the
-vault key itself does not change, so a leaked vault key stays valid until every
-stored secret behind it has itself been rotated.
+Changing the vault password (Preferences, while unlocked) builds a new vault
+from the unlocked data under the new password: a fresh salt means a new derived
+key, the old file is atomically replaced, and you stay unlocked. A key derived
+from the old password cannot open the new file, but old copies still open with
+the old password, and the secrets inside them are unchanged.
 
 | Risk | What limits it | What remains |
 | --- | --- | --- |
@@ -38,9 +40,9 @@ stored secret behind it has itself been rotated.
 | Key files staged for a connection | Private, short-lived, cleaned up at the next unlock | A crash or power loss can leave one until then |
 | Locked or corrupt vault | An error, never an empty vault | |
 
-**If a vault is stolen:** change every credential stored in it at the server
-(changing the vault password alone does not help), then change the vault
-password and make a new backup.
+**If a vault is stolen:** change every credential stored in it at the server,
+then change the vault password — it re-keys the live vault, not the stolen
+copy — and make a new backup.
 
 ### Biometric unlock is an application gate
 
@@ -69,13 +71,18 @@ directory ([Android](android.md#biometric-unlock)). For file exclusion and
 recovery after a password change or restore, see
 [vault and backup](vault-and-backup.md#biometric-unlock-and-recovery).
 
+Hardware security keys are not supported as a password alternative yet. The
+password remains the portable way in on every platform; biometric unlock is a
+local convenience on top of it.
+
 ## Application interface
 
 - The service runs inside the application; the page receives sites with secrets
   removed.
-- The window loads only the application's own page. The content security policy
-  allows inline code, so it does not stop script injection: text from a server
-  must always be rendered as plain text.
+- The window loads only the application's own page and bundled scripts. The
+  content security policy allows no inline script or inline event handlers,
+  so injected markup cannot run code; text from a server is still always
+  rendered as plain text (escaped), as defense in depth.
 - Automation listens on `127.0.0.1` and needs a token from a file only you can
   read. Any process running as you can use it. See [automation](automation-channel.md).
 - File-manager uploads, imports and restores need confirmation before anything

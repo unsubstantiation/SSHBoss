@@ -35,6 +35,12 @@ copy does not open on another device or after uninstall — use a
   be deleted.
 - **Install key** adds a public key to the server's `authorized_keys`, then sets
   the site to use it; if installation fails, the site is not changed.
+- **Change password** (while unlocked) builds a new vault from the unlocked
+  data under the new password with a fresh salt, atomically replaces
+  `sshboss.dat`, and you stay unlocked. Copies of the old file and `.sshboss`
+  backups still use the old password. Biometric enrollment keeps the previous
+  password until you disable and re-enable it
+  ([below](#biometric-unlock-and-recovery)).
 - Locking the vault disconnects every session and is refused while queued work
   remains.
 

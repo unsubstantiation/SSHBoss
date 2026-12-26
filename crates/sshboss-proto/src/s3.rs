@@ -2526,6 +2526,56 @@ impl RemoteSession for S3Session {
 }
 
 #[cfg(test)]
+mod session_token_expiry_tests {
+    use zeroize::Zeroizing;
+
+    fn config(expires_at_ms: Option<u64>) -> super::S3ConnectConfig {
+        super::S3ConnectConfig {
+            use_https: false,
+            host: "127.0.0.1".into(),
+            port: 1,
+            access_key_id: "fixture-access-id".into(),
+            secret_access_key: Zeroizing::new("fixture-secret".into()),
+            session_token: Some(Zeroizing::new("fixture-session-token".into())),
+            session_token_expires_at_ms: expires_at_ms,
+            timeout: std::time::Duration::from_secs(5),
+            ..Default::default()
+        }
+    }
+
+    async fn endpoint_error(cfg: super::S3ConnectConfig) -> String {
+        match super::S3Session::connect(cfg, None, 0).await {
+            Ok(session) => match session.check_endpoint().await {
+                Ok(()) => String::new(),
+                Err(error) => error.to_string(),
+            },
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_session_token_is_refused_before_any_request() {
+        // Expiry 1 ms is 1970: always past. The refusal must name the
+        // expiry — send_signed returns before signing or dialing — not a
+        // transport error from the closed fixture port.
+        let error = endpoint_error(config(Some(1))).await;
+        assert!(error.contains("The S3 session token expired at"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_live_or_unrecorded_session_token_expiry_is_not_refused_locally() {
+        // Port 1 is closed, so a request allowed through fails with a
+        // transport error instead. The expiry refusal must not appear.
+        let future = sshboss_types::date::unix_now_ms() + 3_600_000;
+        for expires_at_ms in [Some(future), None] {
+            let error = endpoint_error(config(expires_at_ms)).await;
+            assert!(!error.is_empty(), "the closed port must still fail the request");
+            assert!(!error.contains("session token expired"), "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod cleanup_sampling_tests {
     use sshboss_test_support::RecordVault;
 
