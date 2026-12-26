@@ -116,11 +116,7 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --workspace --no-run
 
-      # TEMPORARY diagnostic split (revert once the hang is fixed): the
-      # single-step run exceeded the job cap with no diagnostics, so run
-      # per package with step timeouts to localize which test binary hangs.
-      - name: Exercise the service tests
-        timeout-minutes: 12
+      - name: Exercise the offline workspace unit tests
         env:
           SSHBOSS_LIVE_SFTP: "1"
           SSHBOSS_LIVE_SFTP_BACKUP: "1"
@@ -134,135 +130,7 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-service -- --nocapture
-
-      # TEMPORARY: bisect the proto hang by test binary (see service step).
-      - name: Exercise the proto lib tests
-        if: always()
-        timeout-minutes: 8
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --lib -- --nocapture
-
-      - name: Exercise the ftp integration tests
-        if: always()
-        timeout-minutes: 6
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test ftp_and_ftps -- --nocapture
-
-      - name: Exercise the webdav and s3 integration tests
-        if: always()
-        timeout-minutes: 6
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test webdav_and_s3 -- --nocapture
-
-      - name: Exercise the ssh, sftp, scp and tunnel integration tests
-        if: always()
-        timeout-minutes: 6
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test ssh_sftp_scp_tunnel -- --nocapture
-
-      - name: Exercise the proto transport and doc tests
-        if: always()
-        timeout-minutes: 8
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test x2go_transport --test live_rdp --test live_x2go -- --nocapture
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --doc -- --nocapture
-
-      - name: Exercise the engine tests
-        if: always()
-        timeout-minutes: 12
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-engine -- --nocapture
-
-      - name: Exercise the remaining workspace tests
-        if: always()
-        timeout-minutes: 12
-        env:
-          SSHBOSS_LIVE_SFTP: "1"
-          SSHBOSS_LIVE_SFTP_BACKUP: "1"
-          SSHBOSS_LIVE_PROXY: "1"
-          SSHBOSS_LIVE_WEBDAV: "1"
-          SSHBOSS_LIVE_FTP: "1"
-          SSHBOSS_LIVE_FTPES: "1"
-          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-          SSHBOSS_LIVE_S3: "1"
-          SSHBOSS_LIVE_SCP: "1"
-          RUST_MIN_STACK: "16777216"
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace --exclude sshboss-service --exclude sshboss-proto --exclude sshboss-engine -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace -- --nocapture
 
   windows-engine:
     name: Test the engine and platform crates on Windows
