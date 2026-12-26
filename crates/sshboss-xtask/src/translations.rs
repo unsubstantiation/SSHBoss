@@ -1108,6 +1108,11 @@ mod tests {
             "Kerberos (GSSAPI)",
             "SFTP (SSH)",
             "WebDAV (HTTPS)",
+            // X2Go/NX pack-method tokens are protocol identifiers, never localized.
+            "16m-jpeg-9",
+            "16m-jpeg-7",
+            "8k-jpeg-9",
+            "4k-jpeg-9",
             " [{size} bytes]",
             "[{size} bytes]",
         ]);
@@ -1157,7 +1162,7 @@ mod tests {
             (
                 "de",
                 BTreeSet::from([
-                    "Desktop", "Editor", "English", "Hotspot", "Live", "Name", "Offline",
+                    "Desktop", "Editor", "English", "Hotspot", "Live", "Modem", "Name", "Offline",
                     "Orange", "Pause", "Proxy", "Start", "Status", "Tabs", "Telnet", "Terminal",
                     "Text",
                 ]),
@@ -1176,6 +1181,7 @@ mod tests {
                     "Destination",
                     "English",
                     "Local",
+                    "Modem",
                     "Mode",
                     "Options",
                     "Orange",
