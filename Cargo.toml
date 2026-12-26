@@ -76,6 +76,13 @@ url = "2"
 webpki-roots = "1.0"
 zeroize = { version = "1.8", features = ["derive"] }
 
+# russh is vendored under vendor/ (unmodified upstream 0.66.1 plus the
+# GSSAPI key-exchange client in src/client/kex.rs, which upstream russh
+# does not provide). The vendored copy keeps the crates.io version so the
+# patch below is a drop-in replacement; see vendor/russh/GSSAPI-KEX.md.
+[patch.crates-io]
+russh = { path = "vendor/russh" }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_imports = "deny"
