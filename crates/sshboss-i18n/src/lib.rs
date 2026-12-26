@@ -1,5 +1,5 @@
 //! Localized message lookup and single-pass placeholder interpolation
-//! (`locales/{de,en,es,fr,ja,ko,uk,zh}.json`).
+//! (`locales/{de,en,es,fr,ja,ko,th,uk,zh}.json`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -32,6 +32,7 @@ fn catalogs() -> &'static BTreeMap<&'static str, UnifiedCatalogFile> {
             ("zh", include_str!("../../../locales/zh.json")),
             ("uk", include_str!("../../../locales/uk.json")),
             ("ko", include_str!("../../../locales/ko.json")),
+            ("th", include_str!("../../../locales/th.json")),
         ] {
             let parsed: UnifiedCatalogFile =
                 serde_json::from_str(raw).expect("embedded unified locale JSON must be valid");

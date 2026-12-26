@@ -1,4 +1,4 @@
-/* Real-page English/Spanish/French/Japanese/Simplified-Chinese/Ukrainian/Korean localization workflows, with a fake backend. */
+/* Real-page English/Spanish/French/Japanese/Simplified-Chinese/Ukrainian/Korean/Thai localization workflows, with a fake backend. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -285,6 +285,33 @@ async function run() {
       check(String(p.errors), p.errors.length === 0);
     } finally { await pause(); p.dom.window.close(); }
   }
+  for (const options of [{saved: 'th'}, {browsers: ['th-TH', 'en']}, {server: 'th'}]) {
+    const p = await page(options), w = p.window, doc = pageDocument(p.dom);
+    try {
+      check('Thai selected', doc.documentElement.lang === 'th');
+      check('Thai title', doc.querySelector('title').textContent.includes('การถ่ายโอนไฟล์อย่างปลอดภัย'));
+      check('Thai ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'แผงในเครื่อง');
+      check('Thai toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'เซสชันใหม่');
+      check('Thai vault gate labels',
+        doc.querySelector('#vaultGateTitle').textContent === 'ปลดล็อกห้องนิรภัย SSHBoss' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === 'รหัสผ่านห้องนิรภัย');
+      check('Thai filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
+      check('Thai transfer type and status', doc.querySelector('#queueList').textContent.includes('อัปโหลด') &&
+        doc.querySelector('#queueList').textContent.includes('อยู่ในคิว'));
+      check('Thai display decimals', w.formatBytes(1536) === '1.5 KB');
+      check('Thai zero form', w.tn('{count} match', '{count} matches', 0) === 'ตรงกัน 0 รายการ');
+      check('Thai singular form', w.tn('{count} match', '{count} matches', 1) === 'ตรงกัน 1 รายการ');
+      check('Thai plural form', w.tn('{count} match', '{count} matches', 2) === 'ตรงกัน 2 รายการ');
+      check('Thai interpolation stays literal', w.t('Line {line}: {snippet}', {line: 1, snippet: '{line} $&'}) ===
+        'บรรทัด 1: {line} $&');
+      await w.openEditor('/Remote/Save', 'remote', false);
+      check('Thai editor title', doc.querySelector('#editorTitle').textContent === 'กำลังแก้ไข /Remote/Save');
+      w.openSynchronize();
+      await w.previewSynchronization();
+      check('Thai sync summary', doc.querySelector('#syncSummary').textContent.includes('อัปโหลด 1 รายการ'));
+      check(String(p.errors), p.errors.length === 0);
+    } finally { await pause(); p.dom.window.close(); }
+  }
   for (const options of [{saved: 'en', server: 'es'}, {browsers: ['xx']}, {server: 'en', browsers: ['es']}]) {
     const p = await page(options);
     try { check('English preference/fallback', p.window.document.documentElement.lang === 'en'); }
@@ -300,7 +327,7 @@ async function run() {
   console.log(`${checks} localization checks passed`);
   console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=0');
 }
-test('GUI localization workflows (es, fr, ja, zh, uk, ko, en)', async () => {
+test('GUI localization workflows (es, fr, ja, zh, uk, ko, th, en)', async () => {
   try {
     await run();
   } catch (error) {
