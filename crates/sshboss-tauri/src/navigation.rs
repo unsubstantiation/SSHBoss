@@ -278,6 +278,21 @@ mod tests {
         assert_eq!(connect_src, expected_connect);
         assert_eq!(directives["default-src"], "'self'");
         assert_eq!(directives["font-src"], "'self'");
-        assert!(directives["script-src"].contains("'unsafe-inline'"));
+        // No inline script and no inline event-handler attributes: the
+        // shipped page loads its bundles as files (xtask ui-build), and
+        // Tauri's own init script is admitted by hash, which needs asset
+        // CSP modification left enabled.
+        assert_eq!(directives["script-src"], "'self'");
+        if let Some(attr) = directives.get("script-src-attr") {
+            assert!(
+                !attr.contains("'unsafe-inline'"),
+                "inline event-handler attributes must stay blocked: {attr}"
+            );
+        }
+        assert_eq!(
+            config["app"]["security"]["dangerousDisableAssetCspModification"].as_bool(),
+            Some(false),
+            "Tauri must hash its injected init script into the CSP"
+        );
     }
 }

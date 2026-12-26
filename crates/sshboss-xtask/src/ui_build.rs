@@ -202,33 +202,36 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn contains_script_terminator(code: &str) -> bool {
-    code.to_ascii_lowercase().contains("</script")
+/// The assembled distribution page plus the two generated scripts it loads.
+pub struct AssembledDistPage {
+    pub page: String,
+    /// globalThis compat shim and build-version stamp; must run first.
+    pub boot_js: String,
+    /// `const GUI_CATALOGS = {...};` extracted from the localized page.
+    pub catalogs_js: String,
 }
 
-/// Inline `SSHBossBuildVersion`, `SSHBossCore`, `SSHBossEditor`, and
-/// `SSHBossApp` into `ui/web/index.html`.
-pub fn assemble_dist_html(
-    raw_html: &str,
-    build_stamp: &str,
-    iife_code: &str,
-    editor_iife_code: &str,
-    app_iife_code: &str,
-) -> Result<String, String> {
+/// Externalize the page scripts.
+///
+/// The packaged content security policy allows no inline script, so the
+/// bundles esbuild already wrote to `ui/dist` are referenced with `src`
+/// tags instead of being inlined into the page, and the generated catalogs
+/// move to their own file. Load order is unchanged: boot shim, core,
+/// editor, catalogs, app.
+pub fn assemble_dist_html(raw_html: &str, build_stamp: &str) -> Result<AssembledDistPage, String> {
     let normalized = raw_html.replace("\r\n", "\n");
-    if contains_script_terminator(iife_code)
-        || contains_script_terminator(editor_iife_code)
-        || contains_script_terminator(app_iife_code)
-    {
-        return Err("bundled frontend script cannot contain an HTML script terminator".to_string());
-    }
     if normalized.matches(PAGE_SCRIPT_ANCHOR).count() != 1 {
         return Err("Expected exactly one page script anchor".to_string());
     }
     if normalized.matches(APP_SCRIPT_ANCHOR).count() != 1 {
         return Err("Expected exactly one app script anchor".to_string());
     }
-
+    let start = normalized.find(PAGE_SCRIPT_ANCHOR).unwrap();
+    let end = normalized.find(APP_SCRIPT_ANCHOR).unwrap() + APP_SCRIPT_ANCHOR.len();
+    if end <= start {
+        return Err("Page script anchors are out of order".to_string());
+    }
+    let catalogs_js = extract_gui_catalogs(&normalized[start..end])?;
     let stamp_json = serde_json::to_string(build_stamp)
         .map_err(|e| format!("failed to encode build stamp: {e}"))?;
     let build_version_line = format!("window.SSHBossBuildVersion = {stamp_json};");
@@ -236,21 +239,29 @@ pub fn assemble_dist_html(
     // esbuild lowers syntax, not built-in globals, so provide it before any
     // bundled module evaluates default parameters that reference globalThis.
     let global_this_compat = r#"if (typeof globalThis === "undefined") Object.defineProperty(window, "globalThis", { value: window, writable: true, configurable: true });"#;
+    let boot_js = format!("{global_this_compat}\n{build_version_line}\n");
+    let page = format!(
+        "{before}  <script src=\"/sshboss-boot.js\"></script>\n  <script src=\"/sshboss-core.iife.js\"></script>\n  <script src=\"/sshboss-editor.iife.js\"></script>\n  <script src=\"/catalogs.js\"></script>\n  <script src=\"/sshboss-app.iife.js\"></script>{after}",
+        before = &normalized[..start],
+        after = &normalized[end..],
+    );
+    Ok(AssembledDistPage { page, boot_js, catalogs_js })
+}
 
-    let dist_html = normalized
-        .replacen(
-            PAGE_SCRIPT_ANCHOR,
-            &format!(
-                "  <script>\n{global_this_compat}\n{build_version_line}\n{iife_code}\n{editor_iife_code}</script>\n<script>\n  // Catalog data is generated"
-            ),
-            1,
-        )
-        .replacen(
-            APP_SCRIPT_ANCHOR,
-            &format!("  /* END GENERATED GUI CATALOGS */\n  </script>\n  <script>\n{app_iife_code}</script>"),
-            1,
-        );
-    Ok(dist_html)
+/// The catalog assignment between the generated markers, as a standalone
+/// script. `gui_page` html-escapes the JSON, which is equally valid JS.
+fn extract_gui_catalogs(block: &str) -> Result<String, String> {
+    let (_, rest) = block
+        .split_once(crate::translations::BEGIN_GUI)
+        .ok_or_else(|| "GUI catalog begin marker is missing".to_string())?;
+    let (catalogs, _) = rest
+        .split_once(crate::translations::END_GUI)
+        .ok_or_else(|| "GUI catalog end marker is missing".to_string())?;
+    let catalogs = catalogs.trim();
+    if !catalogs.starts_with("const GUI_CATALOGS = ") {
+        return Err("GUI catalog block does not hold the catalog assignment".to_string());
+    }
+    Ok(format!("{catalogs}\n"))
 }
 
 /// Resolve the pinned Tauri CLI script inside `ui/node_modules` and the
@@ -464,30 +475,26 @@ pub fn run_ui_build(root: &Path) -> Result<(), String> {
 
     check_font_policy(root, true)?;
 
-    let iife_code = std::fs::read_to_string(&core_iife_out)
-        .map_err(|e| format!("failed to read {}: {e}", core_iife_out.display()))?;
-    let editor_iife_code = std::fs::read_to_string(&editor_iife_out)
-        .map_err(|e| format!("failed to read {}: {e}", editor_iife_out.display()))?;
-    let app_iife_code = std::fs::read_to_string(&app_iife_out)
-        .map_err(|e| format!("failed to read {}: {e}", app_iife_out.display()))?;
     let raw_html = std::fs::read_to_string(web_dir.join("index.html"))
         .map_err(|e| format!("failed to read ui/web/index.html: {e}"))?;
     let gui_catalogs = crate::translations::load_gui_catalogs(root)?;
     let localized_html = crate::translations::gui_page(&gui_catalogs, &raw_html)?;
 
-    let dist_html = assemble_dist_html(
-        &localized_html,
-        &build_stamp,
-        &iife_code,
-        &editor_iife_code,
-        &app_iife_code,
-    )?;
-    std::fs::write(dist_dir.join("index.html"), dist_html)
+    // The bundles above stay as files; assembly only rewires the page to
+    // load them (plus the generated boot shim and catalogs) via `src`, so
+    // the packaged page needs no inline script.
+    let assembled = assemble_dist_html(&localized_html, &build_stamp)?;
+    std::fs::write(dist_dir.join("index.html"), &assembled.page)
         .map_err(|e| format!("failed to write ui/dist/index.html: {e}"))?;
+    std::fs::write(dist_dir.join("sshboss-boot.js"), &assembled.boot_js)
+        .map_err(|e| format!("failed to write ui/dist/sshboss-boot.js: {e}"))?;
+    std::fs::write(dist_dir.join("catalogs.js"), &assembled.catalogs_js)
+        .map_err(|e| format!("failed to write ui/dist/catalogs.js: {e}"))?;
 
     println!(
-        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, sshboss-app.iife.js, index.html, theme.css, icon.svg, favicon.png, InterVariable.ttf). Version: {build_stamp}"
+        "Built ui/dist (sshboss-core.mjs, sshboss-core.iife.js, sshboss-editor.iife.js, sshboss-app.iife.js, sshboss-boot.js, catalogs.js, index.html, theme.css, icon.svg, favicon.png, InterVariable.ttf). Version: {build_stamp}"
     );
+
     Ok(())
 }
 
@@ -582,52 +589,51 @@ mod tests {
     }
 
     #[test]
-    fn assemble_dist_html_embeds_typed_bundles_and_rejects_script_terminator() {
+    fn assemble_dist_html_externalizes_bundles_catalogs_and_boot() {
         let root = repo_root();
         let raw_html = std::fs::read_to_string(root.join("ui/web/index.html")).unwrap();
         assert!(!root.join("ui/web/key-session.js").exists());
         assert!(!raw_html.contains("key-session.js"));
         let gui_catalogs = crate::translations::load_gui_catalogs(&root).unwrap();
         let localized_html = crate::translations::gui_page(&gui_catalogs, &raw_html).unwrap();
-        let assembled = assemble_dist_html(
-            &localized_html,
-            "26-12-06-00",
-            "window.SSHBossCore = {};",
-            "window.SSHBossEditor = {};",
-            "window.SSHBossApp = {};",
-        )
-        .expect("real source page must assemble");
+        let assembled = assemble_dist_html(&localized_html, "26-12-06-00")
+            .expect("real source page must assemble");
 
-        assert!(assembled.contains("window.SSHBossBuildVersion = \"26-12-06-00\";"));
-        assert!(
-            assembled.find("Object.defineProperty(window, \"globalThis\"").unwrap()
-                < assembled.find("window.SSHBossCore = {};").unwrap()
-        );
-        assert!(assembled.contains("window.SSHBossCore = {};"));
-        assert!(assembled.contains("window.SSHBossEditor = {};"));
-        assert!(assembled.contains("window.SSHBossApp = {};"));
-        assert!(
-            assembled.find("const GUI_CATALOGS = ").unwrap()
-                < assembled.find("window.SSHBossApp = {};").unwrap()
-        );
-        assert!(assembled.contains("\"Site Manager\""));
+        // No inline script may survive into the shipped page: the packaged
+        // CSP allows none, so bundles and catalogs load as files.
+        assert_eq!(assembled.page.matches("<script").count(), 5);
+        assert!(!assembled.page.contains("<script>\n"));
+        assert!(!assembled.page.contains("const GUI_CATALOGS"));
+        assert!(!assembled.page.contains("SSHBossBuildVersion"));
+        let scripts = [
+            "/sshboss-boot.js",
+            "/sshboss-core.iife.js",
+            "/sshboss-editor.iife.js",
+            "/catalogs.js",
+            "/sshboss-app.iife.js",
+        ];
+        let mut previous = 0;
+        for script in scripts {
+            let at = assembled.page.find(script).unwrap();
+            assert!(at > previous, "{script} must load in bundle order");
+            previous = at;
+        }
 
-        assert!(assemble_dist_html(
-            &raw_html,
-            "26-12-06-00",
-            "const bad = '</ScRiPt>';",
-            "",
-            "",
-        )
-        .is_err());
-        assert!(assemble_dist_html(
-            &raw_html,
-            "26-12-06-00",
-            "",
-            "",
-            "const bad = '</ScRiPt>';",
-        )
-        .is_err());
+        // The boot shim keeps its internal order: the globalThis compat
+        // first, because bundled modules evaluate default parameters that
+        // reference globalThis at load time.
+        let compat = assembled
+            .boot_js
+            .find("Object.defineProperty(window, \"globalThis\"")
+            .unwrap();
+        let stamp = assembled
+            .boot_js
+            .find("window.SSHBossBuildVersion = \"26-12-06-00\";")
+            .unwrap();
+        assert!(compat < stamp);
+
+        assert!(assembled.catalogs_js.starts_with("const GUI_CATALOGS = "));
+        assert!(assembled.catalogs_js.contains("\"Site Manager\""));
     }
 
     #[test]
