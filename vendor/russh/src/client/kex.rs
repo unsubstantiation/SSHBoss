@@ -41,7 +41,6 @@ fn matches_negotiated_host_key_algorithm(
     key_type_matches && signature.algorithm() == *negotiated
 }
 
-#[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 enum ClientKexState {
     Created,
@@ -78,6 +77,23 @@ enum ClientKexState {
     WaitingForNewKeysNoHostKey {
         newkeys: NewKeys,
     },
+}
+
+// Manual Debug: the GSSAPI variant holds a trait-object provider that
+// has no Debug impl to derive from.
+impl fmt::Debug for ClientKexState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientKexState::Created => write!(f, "Created"),
+            ClientKexState::WaitingForGexReply { .. } => write!(f, "WaitingForGexReply"),
+            ClientKexState::WaitingForDhReply { .. } => write!(f, "WaitingForDhReply"),
+            ClientKexState::WaitingForNewKeys { .. } => write!(f, "WaitingForNewKeys"),
+            ClientKexState::WaitingForGssapiReply { .. } => write!(f, "WaitingForGssapiReply"),
+            ClientKexState::WaitingForNewKeysNoHostKey { .. } => {
+                write!(f, "WaitingForNewKeysNoHostKey")
+            }
+        }
+    }
 }
 
 pub(crate) struct ClientKex {
@@ -207,7 +223,12 @@ impl ClientKex {
                 if let Some((inner_name, suffix)) =
                     crate::kex::gssapi::parse_gssapi_kex_name(names.kex.as_ref())
                 {
-                    let factory = self.config.gssapi_kex_provider.as_ref().ok_or(Error::KexInit)?;
+                    let factory = self
+                        .config
+                        .gssapi_kex_provider
+                        .as_ref()
+                        .map(|f| &f.0)
+                        .ok_or(Error::KexInit)?;
                     let mut provider = factory();
                     let mechanism = provider
                         .mechanism_for_suffix(suffix)
@@ -650,7 +671,7 @@ impl ClientKex {
                             warn!("GSSAPI kex MIC computation failed: {e}");
                             Error::KexInit
                         })?;
-                        if our_mic.as_slice() != server_mic.as_slice() {
+                        if our_mic[..] != server_mic[..] {
                             debug!("GSSAPI kex MIC mismatch");
                             return Err(Error::WrongServerSig);
                         }
@@ -777,7 +798,7 @@ fn gssapi_step(
     input_token: Option<&[u8]>,
 ) -> Result<(Option<Vec<u8>>, bool), Error> {
     match provider.step(selected_mechanism, input_token, &[]) {
-        Ok(GssapiStep::Continue(token)) => Ok((Some(token), false)),
+        Ok(GssapiStep::Continue { token }) => Ok((Some(token), false)),
         Ok(GssapiStep::Complete { token, .. }) => Ok((token, true)),
         Err(e) => {
             warn!("GSSAPI kex step failed: {e}");

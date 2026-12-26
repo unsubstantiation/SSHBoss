@@ -37,6 +37,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::convert::TryInto;
+use std::fmt;
 use std::num::Wrapping;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -2784,6 +2785,18 @@ impl Default for GexParams {
     }
 }
 
+/// Factory producing fresh RFC 4462 GSSAPI key-exchange providers;
+/// wrapped in a newtype so `Config` keeps its derived Debug.
+pub struct GssapiKexFactory(
+    pub Arc<dyn Fn() -> Box<dyn crate::auth::GssapiKexProvider> + Send + Sync>,
+);
+
+impl fmt::Debug for GssapiKexFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GssapiKexFactory").finish_non_exhaustive()
+    }
+}
+
 /// The configuration of clients.
 #[derive(Debug)]
 pub struct Config {
@@ -2815,8 +2828,7 @@ pub struct Config {
     /// `gss-*` algorithm is negotiated, the factory is called once to
     /// create the provider for that exchange; negotiation of a GSSAPI
     /// method without a configured factory fails the key exchange.
-    pub gssapi_kex_provider:
-        Option<Arc<dyn Fn() -> Box<dyn crate::auth::GssapiKexProvider> + Send + Sync>>,
+    pub gssapi_kex_provider: Option<GssapiKexFactory>,
 }
 
 impl Default for Config {

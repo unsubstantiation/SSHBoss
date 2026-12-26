@@ -528,10 +528,11 @@ impl SshConnection {
             let mut kex = crate::gssapi::gssapi_kex_names(&oids);
             kex.extend(russh_cfg.preferred.kex.iter().cloned());
             russh_cfg.preferred.kex = std::borrow::Cow::Owned(kex);
-            russh_cfg.gssapi_kex_provider = Some(Arc::new(move || {
-                Box::new(crate::gssapi::russh_bridge::KexProviderAdapter(factory()))
-                    as Box<dyn russh::GssapiKexProvider>
-            }));
+            russh_cfg.gssapi_kex_provider =
+                Some(russh::client::GssapiKexFactory(Arc::new(move || {
+                    Box::new(crate::gssapi::russh_bridge::KexProviderAdapter(factory()))
+                        as Box<dyn russh::GssapiKexProvider>
+                })));
         }
         let russh_cfg = Arc::new(russh_cfg);
         let handshake_timeout = if cfg.host_key_decision.is_some() {
