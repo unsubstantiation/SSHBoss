@@ -236,7 +236,51 @@ impl Drop for RdpOpenReservation {
 
 // A generation correlates delayed browser requests with the bridge that issued
 // them. It is not an authentication credential; normal API access controls apply.
-struct X2GoRegistered { generation: String, bridge: x2go_bridge::X2GoBridge }
+struct X2GoRegistered { generation: String, viewer: X2GoViewer }
+
+/// One open X2Go viewer: the built-in KDrive bridge, or a managed local
+/// nxproxy process serving an NX session (its tunnel and agent guard are
+/// cleaned up with the handle; dropping the guard schedules the agent's
+/// terminate-on-new / suspend-on-resumed cleanup).
+enum X2GoViewer {
+    KDrive(x2go_bridge::X2GoBridge),
+    Nx(Box<NxViewerSession>),
+}
+
+struct NxViewerSession {
+    proxy: sshboss_platform::nx_backends::NxProxySession,
+    tunnel: sshboss_proto::x2go_transport::NxTunnelHandle,
+    agent: sshboss_proto::x2go_control::X2GoAgentGuard,
+}
+
+impl X2GoViewer {
+    fn is_finished(&mut self) -> bool {
+        match self {
+            X2GoViewer::KDrive(bridge) => bridge.is_finished(),
+            X2GoViewer::Nx(session) => !session.proxy.is_running(),
+        }
+    }
+
+    async fn finish(self, suspend: bool) -> Result<(), &'static str> {
+        match self {
+            X2GoViewer::KDrive(bridge) => {
+                if suspend { bridge.suspend().await } else { bridge.close().await }
+            }
+            X2GoViewer::Nx(session) => {
+                let NxViewerSession { mut proxy, tunnel, agent } = *session;
+                proxy.terminate();
+                tunnel.abort();
+                if suspend {
+                    agent.suspend().await
+                        .map_err(|_| "X2Go session suspend failed.")
+                } else {
+                    agent.close().await
+                        .map_err(|_| "X2Go agent cleanup failed.")
+                }
+            }
+        }
+    }
+}
 
 fn x2go_clipboard_opt_in(body: &Value) -> bool {
     flag_field(body, "allow_clipboard")

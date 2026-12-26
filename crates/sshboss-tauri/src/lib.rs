@@ -198,6 +198,7 @@ fn host_capabilities_for(
             ssh_agent: false,
             gssapi: false,
             gssapi_kex: false,
+            nx3: false,
             biometrics: false,
         };
     }
@@ -220,6 +221,7 @@ fn host_capabilities_for(
         gssapi_kex: desktop
             && gssapi_available
             && sshboss_proto::gssapi::is_gssapi_kex_supported(),
+        nx3: desktop && sshboss_platform::nx_backends::find_nxproxy().is_some(),
         // Every supported host registers a biometric bridge when it has one:
         // Android Keystore, Windows Hello, or fprintd. Whether a biometric is
         // enrolled is the runtime status, not this capability.
@@ -1302,6 +1304,7 @@ mod tests {
             "sshAgent",
             "gssapi",
             "gssapiKex",
+            "nx3",
             "biometrics",
         ] {
             assert_eq!(profile[capability], false, "unknown host grants {capability}");

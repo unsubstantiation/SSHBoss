@@ -213,6 +213,7 @@ export interface HostCapabilitiesResponse {
   sshAgent: boolean;
   gssapi: boolean;
   gssapiKex: boolean;
+  nx3: boolean;
   biometrics: boolean;
 }
 

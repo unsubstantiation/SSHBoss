@@ -56,22 +56,87 @@ impl X2GoLink {
     }
 }
 
+/// Graphics backend of an X2Go session. `KDrive` is rendered by SSHBoss's
+/// built-in viewer; `Nx` runs nxagent on the server and is rendered by a
+/// local `nxproxy` process (see `crate::x2go_transport`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum X2GoBackend {
+    KDrive,
+    Nx,
+}
+
+impl X2GoBackend {
+    /// The `<session_type>` token `x2gostartagent` expects: `K` for KDrive,
+    /// `D` for an NX (nxagent) desktop session.
+    fn session_type_argument(self) -> &'static str {
+        match self {
+            Self::KDrive => "K",
+            Self::Nx => "D",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KDrive => "kdrive",
+            Self::Nx => "nx",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "kdrive" => Some(Self::KDrive),
+            "nx" => Some(Self::Nx),
+            _ => None,
+        }
+    }
+}
+
+/// Derives the backend from a server-issued session ID. `x2gostartagent`
+/// embeds the session type in the ID (`..._stK...`, `..._stD...`,
+/// `..._stR...`); shadow sessions (`_stS`) yield `None` because neither
+/// viewer here attaches to them.
+pub fn backend_of_session_id(session_id: &str) -> Option<X2GoBackend> {
+    let marker = session_id.rfind("_st")?;
+    match session_id[marker + 3..].chars().next()? {
+        'K' | 'A' | 'B' => Some(X2GoBackend::KDrive),
+        'D' | 'R' | 'P' => Some(X2GoBackend::Nx),
+        _ => None,
+    }
+}
+
+/// Server-component probe for one backend; exit code 0 means the agent
+/// binaries for that backend are present.
+pub fn probe_command_for_backend(backend: X2GoBackend) -> &'static str {
+    match backend {
+        X2GoBackend::KDrive => {
+            crate::remote_desktop::probe_command_for_kind(crate::remote_desktop::RemoteDesktopKind::X2Go)
+        }
+        X2GoBackend::Nx => "(command -v x2gostartagent >/dev/null 2>&1 || test -x /usr/bin/x2gostartagent) && (command -v x2goagent >/dev/null 2>&1 || test -x /usr/bin/x2goagent || command -v nxagent >/dev/null 2>&1)",
+    }
+}
+
 /// Creates a fixed-format startup command without interpolating arbitrary strings.
 ///
 /// Clipboard, sound and filesystem sharing must not be enabled implicitly. The
 /// command creates a remote agent if executed; this function only constructs it.
-/// The K session type requests KDrive rather than the older NX backend. The
-/// desktop value is used in the session ID; the actual desktop is started
-/// separately after the graphics connection is ready.
+/// The session-type token selects the backend: `K` requests KDrive, `D`
+/// requests an NX (nxagent) desktop. The desktop value is used in the
+/// session ID; the actual desktop is started separately after the graphics
+/// connection is ready.
 /// `allow_clipboard` needs an explicit per-viewer opt-in.
-pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+pub fn start_command_for(backend: X2GoBackend, width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
     if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!(
-        "x2gostartagent {width}x{height} {} 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 K {} {}",
-        link.argument(), desktop.argument(), if allow_clipboard { "both" } else { "none" }
+        "x2gostartagent {width}x{height} {} 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 {} {} {}",
+        link.argument(), backend.session_type_argument(), desktop.argument(), if allow_clipboard { "both" } else { "none" }
     ))
+}
+
+/// KDrive startup command; see [`start_command_for`].
+pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+    start_command_for(X2GoBackend::KDrive, width, height, desktop, link, allow_clipboard)
 }
 
 /// A successfully validated startup response. The cookie is secret and must not
@@ -250,7 +315,16 @@ pub async fn start_guarded_agent(
     ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
     link: X2GoLink, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    let command = start_command(width, height, desktop, link, allow_clipboard)
+    start_guarded_agent_for(X2GoBackend::KDrive, ssh, width, height, desktop, link, timeout, allow_clipboard).await
+}
+
+/// Backend-selecting variant of [`start_guarded_agent`].
+pub async fn start_guarded_agent_for(
+    backend: X2GoBackend,
+    ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
+    link: X2GoLink, timeout: Duration, allow_clipboard: bool,
+) -> Result<X2GoAgentGuard, ProtoError> {
+    let command = start_command_for(backend, width, height, desktop, link, allow_clipboard)
         .map_err(|_| ProtoError::Transport("Invalid X2Go startup parameters.".into()))?;
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
         return Err(ProtoError::Transport("Invalid X2Go startup timeout.".into()));
@@ -699,6 +773,29 @@ mod tests {
                 assert!(command.ends_with(&format!(" {} none", desktop.argument())));
             }
         }
+    }
+
+    #[test]
+    fn nx_startup_command_uses_desktop_session_type() {
+        assert_eq!(start_command_for(X2GoBackend::Nx, 1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl, false).unwrap(),
+            "x2gostartagent 1280x720 adsl 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 D MATE none");
+        assert_eq!(start_command_for(X2GoBackend::Nx, 800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, true).unwrap(),
+            "x2gostartagent 800x600 lan 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 D XFCE both");
+        assert_eq!(X2GoBackend::from_name("nx"), Some(X2GoBackend::Nx));
+        assert_eq!(X2GoBackend::from_name("kdrive"), Some(X2GoBackend::KDrive));
+        assert_eq!(X2GoBackend::from_name("rdp"), None);
+        assert_eq!(X2GoBackend::Nx.as_str(), "nx");
+    }
+
+    #[test]
+    fn backend_is_derived_from_server_session_ids() {
+        assert_eq!(backend_of_session_id("alice-50-1442492330_stKXFCE_dp24"), Some(X2GoBackend::KDrive));
+        assert_eq!(backend_of_session_id("alice-50-1442492330_stDP0_dp24"), Some(X2GoBackend::Nx));
+        assert_eq!(backend_of_session_id("alice-50-1442492330_stRP0_dp24"), Some(X2GoBackend::Nx));
+        assert_eq!(backend_of_session_id("alice-50-test_stD@host"), Some(X2GoBackend::Nx));
+        assert_eq!(backend_of_session_id("alice-50-1442492330_stS1XSHADbobXSHADPP0_dp24"), None);
+        assert_eq!(backend_of_session_id("alice-50-test"), None);
+        assert_eq!(backend_of_session_id(""), None);
     }
 
     #[test]

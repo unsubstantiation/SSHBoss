@@ -16,6 +16,7 @@
       "sshAgent": true,
       "gssapi": true,
       "gssapiKex": true,
+      "nx3": true,
       "biometrics": true
     },
     "windows": {
@@ -34,6 +35,7 @@
       "sshAgent": true,
       "gssapi": true,
       "gssapiKex": true,
+      "nx3": true,
       "biometrics": true
     },
     "android": {
@@ -52,6 +54,7 @@
       "sshAgent": false,
       "gssapi": false,
       "gssapiKex": false,
+      "nx3": false,
       "biometrics": true
     }
   }

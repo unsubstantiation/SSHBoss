@@ -724,6 +724,11 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
   assert.equal(android.gssapiKex, false, 'key exchange stays unwired on android');
   assert.equal(hostDifferenceReason('gssapiKex', linux), null);
   assert.match(hostDifferenceReason('gssapiKex', android) ?? '', /not supported/);
+  assert.equal(linux.nx3, true, 'nxproxy sessions are wired on linux');
+  assert.equal(windows.nx3, true, 'nxproxy sessions are wired on windows');
+  assert.equal(android.nx3, false, 'nxproxy sessions stay unwired on android');
+  assert.equal(hostDifferenceReason('nx3', linux), null);
+  assert.match(hostDifferenceReason('nx3', android) ?? '', /nxproxy/);
   assert.equal(hostDifferenceReason('desktopLaunchers', android), null);
   assert.equal(hostDifferenceReason('terminal', android), null);
 

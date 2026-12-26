@@ -901,7 +901,7 @@
         <button type="button" class="modal-close" data-close-modal="remoteDesktopModal" aria-label="Close">&#10005;</button>
       </div>
       <div class="modal-body">
-        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp) rides the SSH tunnel when a jump is configured. The built-in X2Go KDrive viewer is experimental and requires the KDrive server backend; NX support has been removed.</div>
+        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp) rides the SSH tunnel when a jump is configured. X2Go offers the experimental built-in KDrive viewer, or an NX session rendered by a local nxproxy window (needs an nxproxy binary on this computer).</div>
         <div class="dialog-section">
           <div class="dialog-section-title">Target Session &amp; Protocol</div>
           <div class="form-grid-2">
@@ -911,7 +911,7 @@
             <div class="field-stack"><label for="remoteDesktopKind">Kind:</label>
               <select id="remoteDesktopKind" class="select-field" data-remote-desktop-change="kind">
                 <option value="rdp">RDP</option>
-                <option value="x2go">X2Go / KDrive — experimental viewer</option>
+                <option value="x2go">X2Go desktop</option>
               </select>
             </div>
             <div class="field-stack"><label for="remoteDesktopHost">Host:</label><input type="text" id="remoteDesktopHost" class="input-field" data-remote-desktop-selection-input placeholder="127.0.0.1 (empty = session host)"></div>
@@ -926,6 +926,12 @@
           <div class="form-row"><label>X2Go session:</label>
             <select id="x2goSessionSelect" class="select-field">
               <option value="">Start new X2Go session</option>
+            </select>
+          </div>
+          <div class="form-row"><label>X2Go backend:</label>
+            <select id="x2goBackendSelect" class="select-field" data-remote-desktop-change="backend">
+              <option value="kdrive">KDrive (built-in viewer)</option>
+              <option value="nx">NX (nxproxy window)</option>
             </select>
           </div>
           <div class="form-row"><label>X2Go options:</label>

@@ -2096,6 +2096,7 @@ function bindRemoteDesktopChangeActions() {
   bindCore('bindRemoteDesktopChangeActions', {
     selection: () => window.remoteDesktopSelectionChanged(),
     kind: () => window.remoteDesktopKindChanged(),
+    backend: () => window.remoteDesktopBackendChanged(),
     xfce: () => window.updateRemoteDesktopScript(),
   });
 }
