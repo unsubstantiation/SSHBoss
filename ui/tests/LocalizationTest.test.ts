@@ -1,4 +1,4 @@
-/* Real-page English/Spanish/French/Japanese/Simplified-Chinese/Ukrainian/Korean/Thai localization workflows, with a fake backend. */
+/* Real-page English/Spanish/French/Japanese/Simplified-Chinese/Ukrainian/Korean/Thai/Hindi localization workflows, with a fake backend. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -312,6 +312,33 @@ async function run() {
       check(String(p.errors), p.errors.length === 0);
     } finally { await pause(); p.dom.window.close(); }
   }
+  for (const options of [{saved: 'hi'}, {browsers: ['hi-IN', 'en']}, {server: 'hi'}]) {
+    const p = await page(options), w = p.window, doc = pageDocument(p.dom);
+    try {
+      check('Hindi selected', doc.documentElement.lang === 'hi');
+      check('Hindi title', doc.querySelector('title').textContent.includes('सुरक्षित फ़ाइल ट्रांसफ़र'));
+      check('Hindi ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'स्थानीय पैनल');
+      check('Hindi toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'नया सेशन');
+      check('Hindi vault gate labels',
+        doc.querySelector('#vaultGateTitle').textContent === 'SSHBoss वॉल्ट अनलॉक करें' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === 'वॉल्ट पासवर्ड');
+      check('Hindi filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
+      check('Hindi transfer type and status', doc.querySelector('#queueList').textContent.includes('अपलोड') &&
+        doc.querySelector('#queueList').textContent.includes('कतार में'));
+      check('Hindi display decimals', w.formatBytes(1536) === '1.5 KB');
+      check('Hindi zero form', w.tn('{count} match', '{count} matches', 0) === '0 मेल');
+      check('Hindi singular form', w.tn('{count} match', '{count} matches', 1) === '1 मेल');
+      check('Hindi plural form', w.tn('{count} match', '{count} matches', 2) === '2 मेल');
+      check('Hindi interpolation stays literal', w.t('Line {line}: {snippet}', {line: 1, snippet: '{line} $&'}) ===
+        'पंक्ति 1: {line} $&');
+      await w.openEditor('/Remote/Save', 'remote', false);
+      check('Hindi editor title', doc.querySelector('#editorTitle').textContent === 'संपादन हो रहा है /Remote/Save');
+      w.openSynchronize();
+      await w.previewSynchronization();
+      check('Hindi sync summary', doc.querySelector('#syncSummary').textContent.includes('1 अपलोड के लिए'));
+      check(String(p.errors), p.errors.length === 0);
+    } finally { await pause(); p.dom.window.close(); }
+  }
   for (const options of [{saved: 'en', server: 'es'}, {browsers: ['xx']}, {server: 'en', browsers: ['es']}]) {
     const p = await page(options);
     try { check('English preference/fallback', p.window.document.documentElement.lang === 'en'); }
@@ -327,7 +354,7 @@ async function run() {
   console.log(`${checks} localization checks passed`);
   console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=0');
 }
-test('GUI localization workflows (es, fr, ja, zh, uk, ko, th, en)', async () => {
+test('GUI localization workflows (es, fr, ja, zh, uk, ko, th, hi, en)', async () => {
   try {
     await run();
   } catch (error) {

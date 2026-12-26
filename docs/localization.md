@@ -1,7 +1,7 @@
 # Localization
 
 SSHBoss ships in English, Spanish, German, French, Japanese, Simplified
-Chinese, Ukrainian, Korean and Thai. The catalogs in `locales/*.json` are built into the
+Chinese, Ukrainian, Korean, Thai and Hindi. The catalogs in `locales/*.json` are built into the
 application, and every interface message
 is translated in each shipped language. A handful of words that are spelled
 the same in a language — protocol names such as Telnet, or cognates such as
@@ -123,3 +123,18 @@ its confirmation letters. Only singular and plural forms are supported.
   fragments in composed failure messages are verb phrases (`อ่าน`,
   `คำนวณเช็กซัมของ`) that fit `ไม่สามารถ{operation} '{path}' ได้ {reason}`, and
   decimals use a point (`1.5 KB`).
+
+**Hindi**
+
+- Hindi groups 0 with the singular: `Intl.PluralRules` selects `one` for
+  0 and 1 and `other` otherwise, so the singular `tn` form covers 0 and 1
+  (for example `{count} प्रविष्टि` for 0/1 and `{count} प्रविष्टियाँ` for
+  larger counts; some nouns read the same in both forms, such as
+  `{count} मेल`).
+- Keep protocol, option and command tokens in Latin script (`ETag`, `MLSD`,
+  `nxproxy`, switch names, enum values such as `on`/`off`); localize example
+  values (`उदाहरण`, `उपयोगकर्ता`).
+- Counts use classifier-style nouns (`रिमोट पैनल में {count} आइटम चयनित`),
+  operation fragments in composed failure messages are verb phrases
+  (`पढ़ाई`, `चेकसम निकालना`) that fit `'{path}' पर {operation} नहीं हो सका। {reason}`,
+  and decimals use a point (`1.5 KB`).
