@@ -106,7 +106,9 @@ never stores, copies or renews a ticket; an expired one means a new connection.
   the ticket expires.
 - Mutual authentication is required.
 - GSSAPI key exchange is refused, as is any Kerberos request on Android. Neither
-  falls back.
+  falls back. The refusal is a library limit, not a policy choice: russh has no
+  GSSAPI key-exchange algorithm, so supporting it would require vendoring a
+  patched russh. Plain GSSAPI user authentication is attempted normally.
 - `LogicalHostName` changes the service name, not the address. SSHBoss does not
   warn when the two differ.
 

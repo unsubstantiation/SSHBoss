@@ -43,6 +43,15 @@ devices.
 The viewer supports the **KDrive** backend only. NX3 sessions, sound and folder
 sharing do not work.
 
+**NX sessions.** SSHBoss attempts the KDrive handshake against whatever
+session is selected and logs the outcome; against an NX (nxagent) session the
+handshake cannot complete, and the error says so. Rendering NX natively here
+would need a client for the NX wire protocol (the protocol `nxproxy` speaks
+to nxagent, from nx-libs) plus an X11 rendering surface in the viewer — a
+separate project from the KDrive transport. Until that exists, use NX
+sessions through a local X server with `nxproxy`/`x2goclient`, or start the
+session as a KDrive (`K`) session, which is what SSHBoss starts by default.
+
 The server needs `x2goserver`, `x2goserver-xsession` and
 `x2goserver-x2gokdrive` (Debian and Ubuntu names) and a desktop such as XFCE.
 SSHBoss can install the packages from existing repositories if you ask it to.

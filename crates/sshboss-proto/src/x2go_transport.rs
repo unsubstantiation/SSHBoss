@@ -83,7 +83,7 @@ pub async fn negotiate_kdrive(
             } else {
                 let count = stream.read(&mut incoming).await
                     .map_err(|_| ProtoError::Transport("Could not read KDrive handshake.".into()))?;
-                if count == 0 { return Err(ProtoError::Transport("KDrive graphics channel closed during handshake.".into())); }
+                if count == 0 { return Err(ProtoError::Transport("KDrive graphics channel closed during handshake; an NX (nxagent) session cannot complete a KDrive handshake — the built-in viewer renders KDrive sessions only.".into())); }
                 decoder.feed(&incoming[..count])
                     .map_err(|_| ProtoError::Transport("KDrive handshake response exceeded limits.".into()))?;
             }
