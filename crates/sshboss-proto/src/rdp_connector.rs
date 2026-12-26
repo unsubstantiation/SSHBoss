@@ -2,7 +2,6 @@
 //!
 //! Used by the in-app viewer through the service bridge.
 
-use std::any::Any;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -274,7 +273,7 @@ pub struct RdpConnection {
     /// Dynamic-channel messages produced outside the packet loop (microphone capture).
     dvc_messages: Option<mpsc::Receiver<Vec<ironrdp_svc::SvcMessage>>>,
     /// Owns the native clipboard integration; must outlive the session.
-    _clipboard_keepalive: Option<ClipboardKeepalive>,
+    _clipboard_keepalive: Option<sshboss_platform::rdp_backends::RdpClipboardKeepalive>,
 }
 
 impl RdpConnection {
@@ -307,125 +306,6 @@ impl ClipboardMessageProxy for SessionClipboardProxy {
     }
 }
 
-/// Owns the native clipboard integration on a dedicated parked thread.
-/// The Windows clipboard object is bound to its creating (STA) thread and
-/// is not `Send`, so it must live and die on that thread for the whole
-/// session; dropping this handle stops and joins the thread.
-struct ClipboardKeepalive {
-    stop: Option<std::sync::mpsc::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for ClipboardKeepalive {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-/// Build the platform clipboard backend factory on its own owner thread.
-/// On failure the attempt is logged and a stub backend keeps the channel
-/// negotiated but inert.
-fn native_clipboard_factory(
-    proxy: SessionClipboardProxy,
-) -> (Box<dyn CliprdrBackendFactory + Send>, Option<ClipboardKeepalive>) {
-    let (factory_tx, factory_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let spawned = std::thread::Builder::new()
-        .name("sshboss-rdp-clipboard".to_string())
-        .spawn(move || {
-            let (factory, _held_clipboard) = create_native_clipboard_factory(proxy);
-            if factory_tx.send(factory).is_err() {
-                return;
-            }
-            let _ = stop_rx.recv();
-        });
-    match spawned {
-        Ok(thread) => match factory_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(factory) => (
-                factory,
-                Some(ClipboardKeepalive { stop: Some(stop_tx), thread: Some(thread) }),
-            ),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = stop_tx.send(());
-                let _ = thread.join();
-                warn!("native clipboard thread exited during setup; clipboard redirection stays inert for this session");
-                (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // The platform clipboard is taking too long to come up (for
-                // example a display server that never answers). Detach the
-                // owner thread — its send will fail once the receiver drops
-                // and it exits, dropping the clipboard on its own thread —
-                // and keep the channel inert rather than blocking the
-                // calling async task indefinitely.
-                warn!("native clipboard setup timed out; clipboard redirection stays inert for this session");
-                (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
-            }
-        },
-        Err(error) => {
-            warn!(%error, "could not start the clipboard thread; clipboard redirection stays inert for this session");
-            (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
-        }
-    }
-}
-
-/// Runs on the clipboard owner thread. The returned factory is `Send`;
-/// the platform clipboard object travels back as atype-erased box held by
-/// the owner thread's frame for the session's lifetime (it may be `!Send`,
-/// e.g. the Windows STA clipboard window state).
-fn create_native_clipboard_factory(
-    proxy: SessionClipboardProxy,
-) -> (Box<dyn CliprdrBackendFactory + Send>, Option<Box<dyn Any>>) {
-    #[cfg(windows)]
-    {
-        use ironrdp_cliprdr_native::WinClipboard;
-        match WinClipboard::with_file_transfer(proxy, true) {
-            Ok(clipboard) => {
-                let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
-            }
-            Err(error) => warn!(%error, "Windows clipboard unavailable; clipboard redirection stays inert for this session"),
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use ironrdp_cliprdr_native::LinuxClipboard;
-        // With no display server there is no OS clipboard to talk to; skip
-        // the connection attempt (which can stall for seconds against an
-        // unreachable session bus) and degrade to the stub, logged.
-        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            warn!("no display server detected; clipboard redirection stays inert for this session");
-        } else {
-            match LinuxClipboard::new(proxy) {
-                Ok(clipboard) => {
-                    let factory = clipboard.backend_factory();
-                    return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
-                }
-                Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use ironrdp_cliprdr_native::MacClipboard;
-        match MacClipboard::new(proxy) {
-            Ok(clipboard) => {
-                let factory = clipboard.backend_factory();
-                return (factory, Some(Box::new(clipboard) as Box<dyn Any>));
-            }
-            Err(error) => warn!(%error, "OS clipboard unavailable; clipboard redirection stays inert for this session"),
-        }
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let _ = &proxy;
-    (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
-}
-
 /// The active stage composites EGFX surfaces itself; this handler only has
 /// to exist for the pipeline client the stage drives.
 #[derive(Debug)]
@@ -433,113 +313,9 @@ struct SessionGraphicsHandler;
 
 impl ironrdp_egfx::client::GraphicsPipelineHandler for SessionGraphicsHandler {}
 
-/// Recreates the microphone capture processor every time the server opens
-/// the AUDIO_INPUT dynamic channel, forwarding encoded packets to the
-/// session actor.
-#[cfg(not(target_os = "android"))]
-struct AudioInputListener {
-    dvc_tx: mpsc::Sender<Vec<ironrdp_svc::SvcMessage>>,
-}
-
-#[cfg(not(target_os = "android"))]
-impl ironrdp_dvc::DvcChannelListener for AudioInputListener {
-    fn channel_name(&self) -> &str {
-        ironrdp_rdpeai::CHANNEL_NAME
-    }
-
-    fn create(
-        &mut self,
-        _channel_id: ironrdp_dvc::DynamicChannelId,
-    ) -> Option<Box<dyn ironrdp_dvc::DvcClientProcessor>> {
-        let tx = self.dvc_tx.clone();
-        Some(Box::new(ironrdp_rdpeai::client::RdpeaiClient::new(
-            Box::new(ironrdp_rdpsnd_native::RdpeaiCaptureBackend::with_config(
-                ironrdp_rdpsnd_native::capture::CaptureConfig {
-                    device: ironrdp_rdpsnd_native::DeviceSelector::Default,
-                },
-            )),
-            Box::new(move |_channel_id, messages| {
-                if tx.try_send(messages).is_err() {
-                    warn!("RDP capture packet dropped: the session queue is full or closed");
-                }
-                Ok(())
-            }),
-        )))
-    }
-
-    fn is_available(&self) -> bool {
-        true
-    }
-}
-
 fn monotonic_clock() -> ironrdp_rdpsnd::client::Clock {
     let origin = std::time::Instant::now();
     Box::new(move || origin.elapsed())
-}
-
-/// Build the RDPDR processor for the requested drives. Platform backends
-/// serve real files; elsewhere drives are announced with a no-op backend
-/// so the attempt and its refusals are visible in logs.
-fn build_rdpdr_channel(drives: &[RdpDriveMapping]) -> Option<ironrdp_rdpdr::Rdpdr> {
-    #[cfg(windows)]
-    {
-        use ironrdp_rdpdr::backend::RdpdrBackendFactory;
-        use ironrdp_rdpdr_native::{RedirectedDrive, WindowsRdpdrBackendFactory};
-        let redirected: Vec<RedirectedDrive> = Vec::new();
-        let mut redirected = redirected;
-        for drive in drives {
-            match RedirectedDrive::new(drive.device_id, drive.name.clone(), drive.root.clone(), drive.read_only) {
-                Ok(value) => redirected.push(value),
-                Err(error) => warn!(%error, "skipping invalid redirected drive '{}'", drive.name),
-            }
-        }
-        match WindowsRdpdrBackendFactory::from_drives(redirected) {
-            Ok(factory) => match factory.build_rdpdr_backend() {
-                Ok(product) => {
-                    let (backend, initial) = product.into_parts();
-                    let initial: Vec<(u32, String)> = initial.into_iter().map(|d| d.into_parts()).collect();
-                    return Some(ironrdp_rdpdr::Rdpdr::new(backend, "SSHBoss".to_owned()).with_drives(Some(initial)));
-                }
-                Err(error) => warn!(%error, "RDPDR backend build failed; drives will not be announced"),
-            },
-            Err(error) => warn!(%error, "RDPDR drive configuration rejected; drives will not be announced"),
-        }
-        return None;
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use ironrdp_rdpdr::backend::RdpdrBackendFactory;
-        use ironrdp_rdpdr_native::backend::NixRdpdrBackendFactory;
-        // The nix backend resolves every drive beneath one shared base directory.
-        let base = drives.first().map(|d| d.root.clone()).unwrap_or_default();
-        if drives.iter().skip(1).any(|d| d.root != base) {
-            warn!("RDPDR on this platform serves all drives from '{}'; additional roots are announced but resolve there", base.display());
-        }
-        let mut factory = NixRdpdrBackendFactory::new(base.to_string_lossy().into_owned());
-        for drive in drives {
-            factory = factory.with_drive(drive.device_id, drive.name.clone());
-        }
-        return match factory.build_rdpdr_backend() {
-            Ok(product) => {
-                let (backend, initial) = product.into_parts();
-                let initial: Vec<(u32, String)> = initial.into_iter().map(|d| d.into_parts()).collect();
-                Some(ironrdp_rdpdr::Rdpdr::new(backend, "SSHBoss".to_owned()).with_drives(Some(initial)))
-            }
-            Err(error) => {
-                warn!(%error, "RDPDR backend build failed; drives will not be announced");
-                None
-            }
-        };
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        warn!("RDPDR has no native backend on this platform; announcing drives with a no-op backend");
-        let initial: Vec<(u32, String)> = drives.iter().map(|d| (d.device_id, d.name.clone())).collect();
-        Some(
-            ironrdp_rdpdr::Rdpdr::new(Box::new(ironrdp_rdpdr::NoopRdpdrBackend), "SSHBoss".to_owned())
-                .with_drives(Some(initial)),
-        )
-    }
 }
 
 // Kerberos and KDC proxy requests must not silently bypass a configured SSH
@@ -630,10 +406,10 @@ pub async fn negotiate_with_channels(
 
         // Clipboard synchronization (attempted; failures degrade to a stub).
         let (clipboard_tx, clipboard_rx) = mpsc::channel(64);
-        let mut clipboard_keepalive: Option<ClipboardKeepalive> = None;
+        let mut clipboard_keepalive: Option<sshboss_platform::rdp_backends::RdpClipboardKeepalive> = None;
         if channels.clipboard {
             let proxy = SessionClipboardProxy { tx: clipboard_tx.clone() };
-            let (factory, guard) = native_clipboard_factory(proxy);
+            let (factory, guard) = sshboss_platform::rdp_backends::rdp_clipboard_factory(proxy);
             clipboard_keepalive = guard;
             let backend = factory.build_cliprdr_backend();
             connector = connector.with_static_channel(ironrdp_cliprdr::Cliprdr::new(backend));
@@ -642,16 +418,8 @@ pub async fn negotiate_with_channels(
 
         // Audio playback on this client (static RDPSND channel).
         if channels.audio_playback == RdpAudioPlayback::Client {
-            #[cfg(not(target_os = "android"))]
-            let handler: Box<dyn ironrdp_rdpsnd::client::RdpsndClientHandler> = Box::new(
-                ironrdp_rdpsnd_native::cpal::RdpsndBackend::with_config(
-                    ironrdp_rdpsnd_native::cpal::PlaybackConfig::default(),
-                ),
-            );
-            #[cfg(target_os = "android")]
-            let handler: Box<dyn ironrdp_rdpsnd::client::RdpsndClientHandler> =
-                Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend);
-            if cfg!(target_os = "android") {
+            let (handler, native_audio) = sshboss_platform::rdp_backends::rdp_audio_playback_handler();
+            if !native_audio {
                 warn!("RDP audio playback negotiated with a no-op backend on this platform; remote audio will be received and discarded");
             }
             connector = connector.with_static_channel(
@@ -673,12 +441,14 @@ pub async fn negotiate_with_channels(
                         None,
                     ));
             }
-            #[cfg(not(target_os = "android"))]
             if channels.audio_capture {
-                drdynvc = drdynvc.with_listener(AudioInputListener { dvc_tx: dvc_tx.clone() });
-            }
-            if cfg!(target_os = "android") && channels.audio_capture {
-                warn!("RDP microphone capture is unavailable on this platform; the attempt is logged and skipped");
+                if sshboss_platform::rdp_backends::rdp_audio_capture_available() {
+                    drdynvc = drdynvc.with_listener(
+                        sshboss_platform::rdp_backends::RdpAudioCaptureListener::new(dvc_tx.clone()),
+                    );
+                } else {
+                    warn!("RDP microphone capture is unavailable on this platform; the attempt is logged and skipped");
+                }
             }
             connector = connector.with_static_channel(drdynvc);
             debug!("RDP dynamic channel container attached (egfx={}, capture={})", channels.egfx, channels.audio_capture);
@@ -686,7 +456,12 @@ pub async fn negotiate_with_channels(
 
         // Drive redirection.
         if !channels.drives.is_empty() {
-            match build_rdpdr_channel(&channels.drives) {
+            let drive_specs: Vec<(u32, String, PathBuf, bool)> = channels
+                .drives
+                .iter()
+                .map(|drive| (drive.device_id, drive.name.clone(), drive.root.clone(), drive.read_only))
+                .collect();
+            match sshboss_platform::rdp_backends::rdp_drive_channel(&drive_specs) {
                 Some(rdpdr) => {
                     connector = connector.with_static_channel(rdpdr);
                     debug!("RDP drive redirection attached for {} drive(s)", channels.drives.len());

@@ -47,7 +47,7 @@ impl CommanderService {
         let Some(host) = take_text(&mut body, "host", 253).filter(|s| !s.is_empty()) else { return api_error(400, "Invalid RDP host."); };
         let Some(username) = take_text(&mut body, "username", 512).filter(|s| !s.is_empty()) else { return api_error(400, "RDP username required."); };
         let Some(password) = take_text(&mut body, "password", 4096) else { return api_error(400, "RDP password required."); };
-        let mut password = zeroize::Zeroizing::new(password);
+        let password = zeroize::Zeroizing::new(password);
         let domain = match body.get("domain") {
             None | Some(Value::Null) => None,
             Some(_) => match take_text(&mut body, "domain", 512) {
