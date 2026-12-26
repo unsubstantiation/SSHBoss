@@ -166,6 +166,9 @@ pub fn rdp_audio_capture_available() -> bool {
 /// the AUDIO_INPUT dynamic channel, forwarding encoded packets to the
 /// session actor.
 pub struct RdpAudioCaptureListener {
+    // Read only by the capture listener impl, which is compiled out on
+    // Android (capture is unavailable there).
+    #[allow(dead_code)]
     dvc_tx: mpsc::Sender<Vec<SvcMessage>>,
 }
 
