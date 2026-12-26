@@ -918,8 +918,8 @@ function gssapiGap(caps?: any) {
   return hostGap('gssapi', caps);
 }
 
-/* Key exchange is the one Kerberos setting no build honors, so its note
- * shows exactly where the Linux-only note does not: on Linux. */
+/* RFC 4462 key exchange is honored where the capability is set; its note
+ * shows where a Kerberos runtime exists but the capability does not. */
 function gssapiKexGap(caps: any = hostCaps()) {
   return caps && caps.gssapi ? hostGap('gssapiKex', caps) : null;
 }

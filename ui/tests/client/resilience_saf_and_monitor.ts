@@ -702,8 +702,8 @@ export default async function runSuite(ctx: ClientHarness) {
   if (agentStubInstalled) window.SSHBossCore.hostDifferenceReason = undefined!;
 
   // ---- Kerberos limits --------------------------------------------------
-  // The Kerberos section explains its runtime requirement, and key exchange —
-  // which no build honors — is noted where a runtime is available.
+  // The Kerberos section explains its runtime requirement, and a missing
+  // key-exchange capability is noted where a runtime is available.
   let gssapiStubInstalled = false;
   if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') {
     window.SSHBossCore = window.SSHBossCore || {};
@@ -716,23 +716,26 @@ export default async function runSuite(ctx: ClientHarness) {
       window.gssapiGap({ gssapi: true }) === null,
     String(kerberosReason));
   const kexReason = window.gssapiKexGap({ gssapi: true });
-  check('the key-exchange gap applies on every build',
+  check('the key-exchange gap applies where the capability is off',
     (gssapiStubInstalled ? kexReason === 'stub no gssapiKex' : kexReason.includes('key exchange')) &&
       window.gssapiKexGap({ gssapi: false }) === null,
     String(kexReason));
   window.updateGssapiHint();
   const gssapiHintHidden = doc.getElementById('siteGssapiHint').hidden;
-  // Which note this host shows depends on the host: where Kerberos is
-  // unavailable the note names supported runtimes, and where it is available
-  // the note is the unwired key exchange.
-  const gssapiHostMissing = !gssapiStubInstalled &&
-    window.SSHBossCore.hostCapabilities(window.__testHostCapabilities('linux')).gssapi === false;
+  // Which note this host shows depends on its capabilities: where Kerberos
+  // is unavailable the note names supported runtimes; where only key
+  // exchange is missing it is the key-exchange note; where both are wired
+  // (the linux fixture) the hint stays hidden.
+  const linuxCaps = gssapiStubInstalled ? null :
+    window.SSHBossCore.hostCapabilities(window.__testHostCapabilities('linux'));
+  const expectedHint = linuxCaps
+    ? (window.gssapiGap(linuxCaps) || window.gssapiKexGap(linuxCaps) || '')
+    : '';
   check('the Kerberos hint shows the gap reason',
     gssapiStubInstalled ? gssapiHintHidden === true :
-      (gssapiHintHidden === false && text('siteGssapiHint').includes(
-        gssapiHostMissing ? 'Linux' : 'key exchange')),
-    JSON.stringify({ stub: gssapiStubInstalled, missing: gssapiHostMissing,
-      hidden: gssapiHintHidden, hint: text('siteGssapiHint') }));
+      (gssapiHintHidden === !expectedHint && text('siteGssapiHint') === expectedHint),
+    JSON.stringify({ stub: gssapiStubInstalled, hidden: gssapiHintHidden,
+      hint: text('siteGssapiHint'), expected: expectedHint }));
   if (gssapiStubInstalled) window.SSHBossCore.hostDifferenceReason = undefined!;
 
   // ---- Shared multi-server monitor --------------------------------------

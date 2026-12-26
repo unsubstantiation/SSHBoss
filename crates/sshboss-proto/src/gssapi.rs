@@ -30,12 +30,12 @@ pub const fn is_gssapi_kex_supported() -> bool {
     cfg!(feature = "gssapi")
 }
 
-/// Fails closed when a session explicitly requests GSSAPI authentication on a
-/// build without the `gssapi` feature enabled, or requests GSSAPI KEX.
+/// Fails closed when a session explicitly requests GSSAPI authentication
+/// or RFC 4462 key exchange on a build without the `gssapi` feature.
 pub fn ensure_gssapi_available(require_kex: bool) -> Result<(), ProtoError> {
     if require_kex && !is_gssapi_kex_supported() {
         return Err(ProtoError::Transport(
-            "GSSAPI key exchange is not supported, so AuthGSSAPIKEX cannot be honored."
+            "GSSAPI key exchange was requested, but this build was compiled without the 'gssapi' feature."
                 .to_string(),
         ));
     }
