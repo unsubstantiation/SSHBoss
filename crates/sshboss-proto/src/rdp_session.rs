@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
+use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
-use ironrdp_tokio::{FramedWrite, MovableTokioFramed};
+use ironrdp_tokio::{single_sequence_step_read, FramedWrite, MovableTokioFramed};
 use tokio_rustls::client::TlsStream;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::rdp_connector::{RdpConnection, MAX_RDP_PIXELS};
 use crate::rdp_transport::RdpStream;
@@ -22,6 +24,10 @@ use crate::ProtoError;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_INPUT_BATCH: usize = 64;
+/// Bounds one Deactivation-Reactivation Sequence (capabilities exchange plus
+/// connection finalization) so a broken server cannot stall the viewer actor.
+const REACTIVATION_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_REACTIVATION_STEPS: usize = 64;
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A complete opaque RGBA framebuffer; contents are sensitive remote data.
@@ -31,6 +37,10 @@ pub struct RdpFrame {
     pub width: u16,
     pub height: u16,
     pub pixels: Vec<u8>,
+    /// Whether the server's software-rendered pointer is currently drawn
+    /// into `pixels`; the viewer hides its local cursor while it is, so
+    /// the two do not double up.
+    pub cursor_hidden: bool,
 }
 
 /// Output from processing one server packet. No output queue is maintained.
@@ -38,6 +48,15 @@ pub enum RdpUpdate {
     Frame(RdpFrame),
     NoFrame,
     Closed,
+}
+
+/// Outcome of driving one Deactivation-Reactivation Sequence to completion.
+enum ReactivationOutcome {
+    /// The server reactivated the session at a (possibly new) desktop size.
+    Completed,
+    /// The server redirected the session mid-sequence; the viewer closes so
+    /// a fresh connection can follow the redirection.
+    Redirected,
 }
 
 /// A complete packet removed from one session's input stream. It must be
@@ -58,6 +77,10 @@ pub struct RdpSession {
     user_channel_id: u16,
     io_channel_id: u16,
     share_id: u32,
+    activation_factory: ConnectionActivationFactory,
+    refresh_rect_support: bool,
+    suppress_output_support: bool,
+    cursor_hidden: bool,
     sequence: u64,
     healthy: bool,
     packet_pending: bool,
@@ -75,6 +98,9 @@ impl RdpSession {
         let user_channel_id = result.user_channel_id;
         let io_channel_id = result.io_channel_id;
         let share_id = result.share_id;
+        let activation_factory = result.activation_factory;
+        let refresh_rect_support = result.refresh_rect_support;
+        let suppress_output_support = result.suppress_output_support;
         let image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
         let stage = ActiveStageBuilder {
             static_channels: result.static_channels,
@@ -86,7 +112,9 @@ impl RdpSession {
             enable_server_pointer: result.enable_server_pointer,
             pointer_software_rendering: result.pointer_software_rendering,
         }.build();
-        Self { framed, stage, image, fastpath_input, unicode_input, user_channel_id, io_channel_id, share_id, sequence: 0, healthy: true, packet_pending: false,
+        Self { framed, stage, image, fastpath_input, unicode_input, user_channel_id, io_channel_id, share_id,
+               activation_factory, refresh_rect_support, suppress_output_support, cursor_hidden: false,
+               sequence: 0, healthy: true, packet_pending: false,
                id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) }
     }
 
@@ -114,11 +142,27 @@ impl RdpSession {
         }
         self.packet_pending = false;
         self.healthy = false;
-        let outputs = self.stage.process(&mut self.image, packet.action, &packet.bytes, packet.received_at)
+        let mut outputs = self.stage.process(&mut self.image, packet.action, &packet.bytes, packet.received_at)
             .map_err(|_| error("Invalid or unsupported RDP graphics packet."))?;
         if self.stage.take_bitmap_recovery_request() {
-            warn!("RDP server requested a bitmap-cache recovery; this viewer cannot run the required cache reset and is closing the session");
-            return Err(error("RDP graphics recovery is not supported."));
+            // A malformed bitmap was discarded by the stage. Ask the server
+            // for a full redraw with whichever recovery PDU it advertised
+            // (Suppress Output toggle preferred, Refresh Rect otherwise);
+            // when it advertised neither, the session continues and the
+            // region repaints with the next ordinary update.
+            match self.stage.request_full_redraw(self.image.width(), self.image.height(), self.refresh_rect_support, self.suppress_output_support) {
+                Ok(frames) if frames.is_empty() => {
+                    warn!("RDP bitmap recovery requested but the server advertised no redraw mechanism; continuing with the last good frame");
+                }
+                Ok(frames) => {
+                    warn!("RDP requested a full redraw after a malformed bitmap; {} recovery frame(s) queued", frames.len());
+                    outputs.extend(frames.into_iter().map(ActiveStageOutput::ResponseFrame));
+                }
+                Err(err) => {
+                    warn!(%err, "could not encode the RDP full-redraw recovery request; closing the session");
+                    return Err(error("RDP graphics recovery request could not be encoded."));
+                }
+            }
         }
         self.handle_outputs(outputs).await
     }
@@ -312,26 +356,66 @@ impl RdpSession {
 
     async fn handle_outputs(&mut self, outputs: Vec<ActiveStageOutput>) -> Result<RdpUpdate, ProtoError> {
         let mut changed = false;
+        // Response frames encoded before a mid-batch reactivation belong to
+        // the previous activation (old share id); they are dropped, since
+        // the reactivated server repaints from scratch.
+        let mut reactivated = false;
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(bytes) if !bytes.is_empty() => {
-                    tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
-                        .map_err(|_| error("RDP write timed out."))?
-                        .map_err(|_| error("RDP connection closed while writing."))?;
+                    if !reactivated {
+                        tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
+                            .map_err(|_| error("RDP write timed out."))?
+                            .map_err(|_| error("RDP connection closed while writing."))?;
+                    }
                 }
                 ActiveStageOutput::GraphicsUpdate(_) => changed = true,
                 ActiveStageOutput::Terminate(_) => return Ok(RdpUpdate::Closed),
-                ActiveStageOutput::MultitransportRequest(_) => {
-                    // UDP sideband transports are not attached; the session
-                    // simply continues over the existing TCP connection.
-                    warn!("RDP server requested a multitransport UDP sideband; continuing on the TCP transport");
+                ActiveStageOutput::PointerHidden => self.cursor_hidden = true,
+                ActiveStageOutput::PointerDefault => self.cursor_hidden = false,
+                ActiveStageOutput::PointerBitmap(_) => {
+                    // Unreachable while software pointer rendering is negotiated
+                    // (the stage composites pointer bitmaps into the image);
+                    // ignore rather than fail the session if a server selects
+                    // accelerated pointers anyway.
+                    warn!("RDP server sent an accelerated pointer bitmap; ignoring it (software-rendered pointers are negotiated)");
+                }
+                ActiveStageOutput::PointerPosition { .. } => {
+                    // Software rendering moves the composited pointer and
+                    // reports the change as a graphics region.
+                }
+                ActiveStageOutput::MultitransportRequest(request) => {
+                    // UDP sidebands are never attached (the transport here is
+                    // a single verified TCP/TLS stream, possibly tunnelled
+                    // over SSH). Decline explicitly so the server is not
+                    // left waiting; the session continues over TCP.
+                    warn!(request_id = request.request_id, "RDP server requested a multitransport UDP sideband; declining it and continuing on the TCP transport");
+                    match self.stage.encode_multitransport_response(&MultitransportResponsePdu::abort(request.request_id)) {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
+                                .map_err(|_| error("RDP write timed out."))?
+                                .map_err(|_| error("RDP connection closed while writing."))?;
+                        }
+                        Ok(_) => {}
+                        Err(err) => warn!(%err, "could not encode the multitransport decline; continuing on the TCP transport"),
+                    }
                 }
                 ActiveStageOutput::WindowingOrders(_) | ActiveStageOutput::WindowSurfaceUpdates(_) => {
                     warn!("RDP server sent RemoteApp window updates; the desktop viewer does not render separate windows and is ignoring them");
                 }
                 ActiveStageOutput::DeactivateAll => {
-                    warn!("RDP server sent Deactivate All; a Deactivation-Reactivation sequence is required to continue and this viewer cannot run it, so the session is closing");
-                    return Ok(RdpUpdate::Closed);
+                    // Deactivation-Reactivation Sequence (MS-RDPBCGR 1.3.1.3):
+                    // the server re-runs capabilities exchange and connection
+                    // finalization on this same transport, possibly at a new
+                    // desktop size and share id.
+                    info!("RDP server sent Deactivate All; running the Deactivation-Reactivation sequence");
+                    match self.run_reactivation().await? {
+                        ReactivationOutcome::Completed => {
+                            reactivated = true;
+                            changed = true;
+                        }
+                        ReactivationOutcome::Redirected => return Ok(RdpUpdate::Closed),
+                    }
                 }
                 ActiveStageOutput::ServerRedirection(pdu) => {
                     warn!(
@@ -350,12 +434,86 @@ impl RdpSession {
             // The desktop is opaque; unset alpha in untouched pixels must not
             // make parts of a partially painted desktop transparent.
             for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
-            RdpUpdate::Frame(RdpFrame { sequence: self.sequence, width: self.image.width(), height: self.image.height(), pixels })
+            RdpUpdate::Frame(RdpFrame { sequence: self.sequence, width: self.image.width(), height: self.image.height(), pixels, cursor_hidden: self.cursor_hidden })
         } else {
             RdpUpdate::NoFrame
         };
         self.healthy = true;
         Ok(update)
+    }
+
+    /// Drive one Deactivation-Reactivation Sequence over the existing
+    /// transport: fresh capabilities exchange and connection finalization,
+    /// then rebuild the framebuffer and fast-path processor for the
+    /// reactivated session. Static virtual channels (clipboard, audio,
+    /// drives) survive inside the stage; only the share id, desktop size,
+    /// input flags and pointer settings are renegotiated.
+    ///
+    /// Bounded in steps and wall time; any failure poisons the session
+    /// (the caller has already marked it unhealthy until this returns).
+    async fn run_reactivation(&mut self) -> Result<ReactivationOutcome, ProtoError> {
+        let mut sequence = self.activation_factory.create();
+        let mut buf = ironrdp_pdu::WriteBuf::new();
+        let deadline = tokio::time::Instant::now() + REACTIVATION_TIMEOUT;
+        for _step in 0..MAX_REACTIVATION_STEPS {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(error("RDP reactivation timed out."));
+            }
+            let written = match tokio::time::timeout(remaining, single_sequence_step_read(&mut self.framed, &mut sequence, &mut buf)).await {
+                Ok(Ok(written)) => written,
+                Ok(Err(_)) => return Err(error("RDP reactivation sequence failed.")),
+                Err(_) => return Err(error("RDP reactivation timed out.")),
+            };
+            if written.size().is_some() {
+                tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(buf.filled())).await
+                    .map_err(|_| error("RDP write timed out."))?
+                    .map_err(|_| error("RDP connection closed while writing."))?;
+            }
+            match sequence.connection_activation_state() {
+                ConnectionActivationState::Finalized {
+                    desktop_size,
+                    share_id,
+                    input_flags,
+                    static_channel_chunk_size,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    refresh_rect_support,
+                    suppress_output_support,
+                    ..
+                } => {
+                    let pixels = u32::from(desktop_size.width).saturating_mul(u32::from(desktop_size.height));
+                    if desktop_size.width == 0 || desktop_size.height == 0 || desktop_size.width > 8192 || desktop_size.height > 8192 || pixels > MAX_RDP_PIXELS {
+                        return Err(error("RDP server selected an excessive desktop size during reactivation."));
+                    }
+                    self.image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
+                    if !self.stage.reactivate(
+                        sequence.io_channel_id(),
+                        sequence.user_channel_id(),
+                        share_id,
+                        enable_server_pointer,
+                        pointer_software_rendering,
+                        static_channel_chunk_size,
+                    ) {
+                        return Err(error("RDP reactivation was rejected (invalid static channel chunk size)."));
+                    }
+                    self.fastpath_input = input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
+                    self.unicode_input = input_flags.contains(InputFlags::UNICODE);
+                    self.share_id = share_id;
+                    self.refresh_rect_support = refresh_rect_support;
+                    self.suppress_output_support = suppress_output_support;
+                    self.cursor_hidden = false;
+                    info!(width = desktop_size.width, height = desktop_size.height, "RDP session reactivated");
+                    return Ok(ReactivationOutcome::Completed);
+                }
+                ConnectionActivationState::Redirected { .. } => {
+                    warn!("RDP server redirected the session during reactivation; closing so the viewer can reconnect to the target");
+                    return Ok(ReactivationOutcome::Redirected);
+                }
+                _ => {}
+            }
+        }
+        Err(error("RDP reactivation did not complete."))
     }
 }
 

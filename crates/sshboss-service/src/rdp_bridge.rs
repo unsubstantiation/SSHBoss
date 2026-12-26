@@ -321,7 +321,7 @@ mod tests {
             self.updates.recv().await.ok_or_else(|| ProtoError::Transport("closed".into()))
         }
         async fn process(&mut self, packet: u64) -> Result<RdpUpdate, ProtoError> {
-            Ok(RdpUpdate::Frame(RdpFrame { sequence: packet, width: 1, height: 1, pixels: vec![1, 2, 3, 255] }))
+            Ok(RdpUpdate::Frame(RdpFrame { sequence: packet, width: 1, height: 1, pixels: vec![1, 2, 3, 255], cursor_hidden: false }))
         }
         async fn input(&mut self, _: &mut RdpInputTranslator, _: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> {
             let _ = self.activity.send("input");
