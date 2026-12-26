@@ -15,7 +15,7 @@ trust, and run `sshboss/sshboss-gui`. Keep `sshboss-gui.bin` beside it. The vaul
 It needs glibc 2.36 or later (Debian 12 or later) and these libraries:
 
 ```sh
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 libasound2
 ```
 
 If nothing appears when you open it:

@@ -13,7 +13,14 @@ const POLICY_RC_D: &str = "/usr/sbin/policy-rc.d";
 const MAN_DB_AUTO_UPDATE: &str = "/var/lib/man-db/auto-update";
 const SSH_HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
 
+// pkg-config and libasound2-dev are not KDrive packages: the live_x2go test
+// binary links sshboss-proto, whose rdp-backends feature pulls CPAL and
+// alsa-sys, and that build script probes pkg-config for the ALSA headers. They
+// ride this install because its index update and bounded retry already ran;
+// without them the exercise step cannot compile the test at all.
 const KDRIVE_SERVER_PACKAGES: &[&str] = &[
+    "pkg-config",
+    "libasound2-dev",
     "x2goserver",
     "x2goserver-xsession",
     "x2goserver-x2gokdrive",

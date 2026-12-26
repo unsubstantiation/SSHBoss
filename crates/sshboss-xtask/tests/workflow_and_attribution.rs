@@ -283,6 +283,63 @@ fn windows_cache_reuse_avoids_duplicate_writers() {
 }
 
 #[test]
+fn linux_host_build_jobs_install_the_alsa_development_package() {
+    // sshboss-proto enables sshboss-platform's rdp-backends feature, which
+    // pulls CPAL and alsa-sys; on Linux that build script probes pkg-config
+    // for the ALSA headers. Every Linux job that compiles the proto, service
+    // or GUI crates on the host must install libasound2-dev first. The pull
+    // request lane did, so branches stayed green while every master run went
+    // red in alsa-sys's build script; pin each job here so the next one
+    // cannot repeat that split.
+    let root = repo_root();
+    for (workflow, jobs) in [
+        (
+            "debian-build.yml",
+            &["test", "build", "debian-portable"][..],
+        ),
+        ("backup-portability.yml", &["export"][..]),
+        ("xrdp-integration.yml", &["xrdp"][..]),
+        ("pull-request-checks.yml", &["workspace"][..]),
+        ("android-build.yml", &["check"][..]),
+    ] {
+        let text = sshboss_xtask::read_text_lf(root.join(".github/workflows").join(workflow))
+            .unwrap();
+        let blocks = job_blocks(&text);
+        for job in jobs {
+            let block = &blocks[*job];
+            assert!(
+                block.contains("libasound2-dev"),
+                "{workflow}:{job} compiles Linux-host Rust without libasound2-dev, so alsa-sys fails its pkg-config probe"
+            );
+            assert!(
+                block.contains("pkg-config"),
+                "{workflow}:{job} does not install pkg-config beside libasound2-dev"
+            );
+        }
+    }
+
+    // The KDrive lane installs its packages through xtask rather than inline,
+    // so its ALSA development package is pinned at the package list.
+    let fixtures =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/live_fixtures.rs"))
+            .unwrap();
+    assert!(
+        fixtures.contains("\"libasound2-dev\""),
+        "the KDrive fixture install must carry libasound2-dev for the live_x2go test build"
+    );
+    assert!(fixtures.contains("\"pkg-config\""));
+
+    // A local dpkg-buildpackage reads the same requirement from Build-Depends.
+    let control = sshboss_xtask::read_text_lf(root.join("debian/control")).unwrap();
+    assert!(
+        control
+            .lines()
+            .any(|l| l.starts_with("Build-Depends:") && l.contains("libasound2-dev")),
+        "debian/control Build-Depends must carry libasound2-dev"
+    );
+}
+
+#[test]
 fn test_build_artifacts_are_uploaded_as_single_files() {
     let root = repo_root();
     let expected = [

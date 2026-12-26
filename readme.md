@@ -67,8 +67,8 @@ window.
 Install Rust 1.100.1 and Node.js 26 with npm. You also need:
 
 - **Debian:** `pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
-  libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev` (plus the optional
-  `fprintd` runtime package for fingerprint unlock)
+  libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev`
+  (plus the optional `fprintd` runtime package for fingerprint unlock)
 - **Windows:** the MSVC build tools and the WebView2 runtime
 
 ```sh

@@ -49,7 +49,7 @@ jobs:
           APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
           timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
-            pkg-config libglib2.0-dev libxml2-utils libdbus-1-dev krb5-kdc krb5-admin-server krb5-user openssh-server
+            pkg-config libglib2.0-dev libxml2-utils libdbus-1-dev libasound2-dev krb5-kdc krb5-admin-server krb5-user openssh-server
 
       - name: Build workflow tools
         run: cargo build -q --locked -p sshboss-xtask
@@ -163,7 +163,7 @@ jobs:
           timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
           timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
             build-essential dpkg-dev debhelper pkg-config \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev \
             desktop-file-utils xdg-utils \
             xvfb xdotool xauth openbox x11-utils weston dbus-x11 at-spi2-core libatk-adaptor
 
@@ -262,7 +262,7 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential ca-certificates curl git pkg-config xz-utils zip unzip \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev \
             xvfb xdotool xauth openbox x11-utils dbus-x11 at-spi2-core libatk-adaptor
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
