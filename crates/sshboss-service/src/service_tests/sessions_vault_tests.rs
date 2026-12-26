@@ -80,6 +80,45 @@ fn container_preferences_are_locked_and_survive_restart() {
     assert_eq!(service.state.lock().unwrap().preferences.custom_install_scripts.get("mosh").unwrap(), "echo unique-secret-settings");
 }
 
+/// Idle auto-lock: once the configured limit has passed, the next request
+/// locks the vault through the same guarded path as a manual lock; with
+/// the limit disabled (0) nothing locks however old the activity stamp is.
+#[test]
+fn vault_auto_lock_locks_after_the_idle_limit_and_never_when_disabled() {
+    let app = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
+    let save_minutes = |minutes: u32| {
+        let mut prefs = UserPreferences::default();
+        prefs.vault_auto_lock_minutes = minutes;
+        let reply = service.dispatch(request("POST", "/api/preferences", json!({"preferences": prefs})));
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+    };
+    let backdate = |ms_ago: u64| {
+        service.state.lock().unwrap().last_activity_ms =
+            sshboss_types::date::unix_now_ms().saturating_sub(ms_ago);
+    };
+    let vault = |service: &CommanderService| {
+        service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"].clone()
+    };
+
+    save_minutes(1);
+    backdate(120_000);
+    // The status read itself notices the idle limit first and locks.
+    assert_eq!(vault(&service), json!("locked"));
+
+    assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
+    save_minutes(0);
+    backdate(3_600_000);
+    assert_eq!(vault(&service), json!("unlocked"));
+
+    // Out-of-range values are refused before anything is stored.
+    let mut prefs = UserPreferences::default();
+    prefs.vault_auto_lock_minutes = 1441;
+    assert_eq!(service.dispatch(request("POST", "/api/preferences", json!({"preferences": prefs}))).status, 400);
+}
+
 #[test]
 fn container_bookmarks_are_encrypted_and_locked() {
     let app = tempfile::tempdir().unwrap();
@@ -1300,7 +1339,7 @@ fn session_import_scans_without_secrets_checks_source_and_saves_selected_entries
 }
 
 #[test]
-fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key() {
+fn openssh_import_applies_global_wildcard_defaults_and_protects_selected_private_key() {
     let tmp = tempfile::tempdir().unwrap();
     let service = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&service);
@@ -1311,12 +1350,16 @@ fn openssh_import_skips_unsupported_patterns_and_protects_selected_private_key()
     let path = config.to_string_lossy().into_owned();
     let scan = service.dispatch(ApiEnvelope { method:"GET".into(), path:format!("/api/sessions/import?source=openssh&path={path}"), body:json!({}) });
     assert_eq!(scan.status, 200, "{}", scan.payload);
-    assert_eq!(scan.payload["sources"][0]["skipped"].as_array().unwrap().len(), 1);
+    // The global `Host *` block is applied (first-value-wins), not skipped.
+    assert_eq!(scan.payload["sources"][0]["skipped"].as_array().unwrap().len(), 0);
     let fingerprint = scan.payload["sources"][0]["fingerprint"].as_str().unwrap();
     let imported = service.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/sessions/import".into(), body:json!({"source":"openssh", "path":path, "names":["prod"], "fingerprint":fingerprint}) });
     assert_eq!(imported.status, 200, "{}", imported.payload);
     let store = SessionStore::load_from_dir(tmp.path(), service.secret_vault.as_ref()).unwrap();
-    let reference = store.find("prod").unwrap().private_key.as_deref().unwrap();
+    let prod = store.find("prod").unwrap();
+    // OpenSSH first-value-wins: the leading `Host *` User precedes Host prod.
+    assert_eq!(prod.username, "ignored");
+    let reference = prod.private_key.as_deref().unwrap();
     assert!(reference.starts_with(SSH_KEY_SCHEME));
     assert_eq!(std::fs::read_to_string(key).unwrap(), "private fixture");
 }

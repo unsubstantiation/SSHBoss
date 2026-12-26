@@ -1813,3 +1813,73 @@ async fn captured_upload_queue_reports_publication_and_refuses_unknown_retry() {
         assert!(root.path().join(format!("{identity}.upload")).is_file());
     }
 }
+
+/// The public upload route creates the durable record the recovery routes
+/// inspect: a captured upload publishes create-only through the queue, its
+/// record can be listed and retired, and a second upload to the now-existing
+/// destination is refused instead of falling back to an ordinary upload.
+#[tokio::test]
+async fn captured_upload_via_transfer_queue_creates_record_and_refuses_existing_destination() {
+    use sshboss_crypto::digests::sha256_hex;
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let session = Arc::new(MockSession::new());
+    session.set_scheme(ProtocolScheme::S3);
+    session.set_captured_upload_scope(&sha256_hex(b"queue capture scope"));
+    let local_dir = tmp.path().join("local");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    std::fs::write(local_dir.join("captured.txt"), b"captured via queue").unwrap();
+    let tab = insert_remote_tab(&svc, session.clone(), &local_dir.to_string_lossy());
+    let upload = || ApiEnvelope {
+        method: "POST".into(), path: "/api/transfer/upload".into(),
+        body: json!({"tab": tab, "local_dir": local_dir, "remote_dir": "/bucket", "names": ["captured.txt"], "capture_upload": true}),
+    };
+    let reply = svc.dispatch_async(upload()).await;
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    let mut published = false;
+    for _ in 0..500 {
+        let rows = svc.queue.snapshot().0;
+        if let Some(row) = rows.iter().find(|r| r["destination"] == "/bucket/captured.txt") {
+            match row["status"].as_str() {
+                Some("Completed") => {
+                    assert_eq!(row["upload_publication_state"], "published", "{row}");
+                    published = true;
+                    break;
+                }
+                Some("Failed") => panic!("captured upload failed: {row}"),
+                _ => {}
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(published, "captured upload never completed");
+    assert_eq!(
+        session.bytes_of("/bucket/captured.txt").as_deref(),
+        Some(b"captured via queue".as_slice())
+    );
+    let list = || ApiEnvelope {
+        method: "POST".into(), path: "/api/uploads/recovery/list".into(),
+        body: json!({"tab": tab}),
+    };
+    let listing = svc.dispatch_async(list()).await;
+    assert_eq!(listing.status, 200, "{}", listing.payload);
+    assert_eq!(listing.payload["records"].as_array().unwrap().len(), 1);
+    assert_eq!(listing.payload["records"][0]["state"], "published");
+    assert_eq!(listing.payload["records"][0]["destination"], "/bucket/captured.txt");
+    let identity = listing.payload["records"][0]["identity"].as_str().unwrap().to_string();
+    // The destination exists now: capture refuses rather than publishing
+    // create-only over it or silently downgrading to an ordinary upload.
+    let refused = svc.dispatch_async(upload()).await;
+    assert_eq!(refused.status, 409, "{}", refused.payload);
+    let listing = svc.dispatch_async(list()).await;
+    assert_eq!(listing.payload["records"].as_array().unwrap().len(), 1);
+    // Retiring the confirmed capture frees the record and its index entry.
+    let retire = svc.dispatch_async(ApiEnvelope {
+        method: "POST".into(), path: "/api/uploads/recovery/retire".into(),
+        body: json!({"tab": tab, "identity": identity, "confirm": true}),
+    }).await;
+    assert_eq!(retire.status, 200, "{}", retire.payload);
+    let listing = svc.dispatch_async(list()).await;
+    assert_eq!(listing.payload["records"], json!([]));
+}

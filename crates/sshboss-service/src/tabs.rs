@@ -246,6 +246,17 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
         "has_s3_session_token".into(),
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
     );
+    // Expiry is not a secret: the page needs it as a number to warn before
+    // the provider starts rejecting the token (the generic extra_fields
+    // copy below would otherwise surface it as a string).
+    obj.insert(
+        "s3_session_token_expires_at".into(),
+        json!(site
+            .extra_fields
+            .get("s3_session_token_expires_at")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0)),
+    );
     for (k, v) in &site.extra_fields {
         if SECRET_SESSION_FIELDS.contains(&k.as_str()) { continue; }
         obj.entry(k.clone()).or_insert_with(|| json!(v));
@@ -552,6 +563,7 @@ pub fn parse_gui_session_spec(
         "alt_hostname",
         "alt_fallback",
         "s3_session_token",
+        "s3_session_token_expires_at",
         "s3_region",
         "s3_protocol",
         "s3_url_style",
@@ -601,6 +613,9 @@ pub fn parse_gui_session_spec(
         "rdp_fullscreen",
         "rdp_drive_redirection",
         "rdp_audio_mode",
+        "rdp_clipboard",
+        "rdp_audio_capture",
+        "rdp_drives",
         "rdp_compression",
         "x2go_session_type",
         "x2go_command",
@@ -1456,7 +1471,8 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
-        // Key exchange is refused on every build, with or without Kerberos.
+        // GSSAPI key exchange validates where a Kerberos runtime exists
+        // and fails closed naming Linux where it does not.
         let dir = test_config_dir("kex");
         let vault = sshboss_test_support::UnlockedVault;
         let session = json!({
@@ -1467,10 +1483,14 @@ mod tests {
             "gssapi_fwd_tgt": false,
             "logical_host": "",
         });
-        let err = parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err();
+        let result = parse_gui_session_spec(&session, None, &dir, &vault);
         if gssapi_here {
-            assert!(err.contains("key exchange"), "kex refusal, got: {err}");
+            assert!(
+                result.is_ok(),
+                "kex must validate where Kerberos exists, got: {result:?}"
+            );
         } else {
+            let err = result.unwrap_err();
             assert!(err.contains("Linux"), "kex refusal names Linux, got: {err}");
         }
         let _ = std::fs::remove_dir_all(&dir);

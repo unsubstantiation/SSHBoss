@@ -1071,8 +1071,69 @@ impl RemoteSession for FtpSession {
         Ok(())
     }
 
-    async fn copy_file(&self, _from: &str, _to: &str) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("copy_file", self.cfg.scheme))
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        validate_ftp_arg(from)?;
+        validate_ftp_arg(to)?;
+        // FTP has no conditional rename: RNFR/RNTO replaces an existing
+        // destination on most servers, so the existence check is the whole
+        // guard (the trait's documented check-then-act window).
+        if self.stat(to).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        self.rename(from, to).await
+    }
+
+    async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        validate_ftp_arg(from)?;
+        validate_ftp_arg(to)?;
+        let mut inner = self.inner.lock().await;
+        let mut attempts: Vec<String> = Vec::new();
+        // ProFTPD-style two-step copy (SITE CPFR / SITE CPTO).
+        let cpfr = match inner.command(&format!("SITE CPFR {from}")).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                inner.poisoned = true;
+                return Err(error);
+            }
+        };
+        if matches!(cpfr.code, 200 | 250) {
+            let cpto = match inner.command(&format!("SITE CPTO {to}")).await {
+                Ok(reply) => reply,
+                Err(error) => {
+                    inner.poisoned = true;
+                    return Err(error);
+                }
+            };
+            if matches!(cpto.code, 200 | 250) {
+                return Ok(());
+            }
+            attempts.push(format!("SITE CPTO: {}", cpto.summary()));
+        } else {
+            attempts.push(format!("SITE CPFR: {}", cpfr.summary()));
+        }
+        // Single-step SITE COPY, as offered by some servers.
+        let copy = match inner.command(&format!("SITE COPY {from} {to}")).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                inner.poisoned = true;
+                return Err(error);
+            }
+        };
+        if matches!(copy.code, 200 | 250) {
+            return Ok(());
+        }
+        attempts.push(format!("SITE COPY: {}", copy.summary()));
+        Err(ProtoError::Transport(format!(
+            "FTP server refused to copy '{from}' to '{to}' ({})",
+            attempts.join("; ")
+        )))
     }
 
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
@@ -1098,26 +1159,29 @@ impl RemoteSession for FtpSession {
         validate_ftp_arg(remote_path)?;
         let stamp = sshboss_types::date::format_compact_utc(mtime.max(0));
         let mut inner = self.inner.lock().await;
-        if inner.supports_mfmt {
-            let rep = inner.command(&format!("MFMT {stamp} {remote_path}")).await?;
-            if rep.code == 213 || rep.code == 250 {
+        let mut attempts: Vec<String> = Vec::new();
+        // MFMT first (widely implemented), then the older SITE UTIME form.
+        // Both are attempted rather than gated on FEAT: servers differ in
+        // what they advertise versus accept, and a refusal is reported
+        // with the server's own replies instead of a blanket capability
+        // error.
+        match inner.command(&format!("MFMT {stamp} {remote_path}")).await {
+            Ok(rep) if matches!(rep.code, 200 | 213 | 250) => {
+                inner.supports_mfmt = true;
                 return Ok(());
             }
-        } else {
-            // Opportunistically try MFMT when FEAT omitted it, then fall back to SITE UTIME.
-            if let Ok(rep) = inner.command(&format!("MFMT {stamp} {remote_path}")).await {
-                if rep.code == 213 || rep.code == 250 {
-                    inner.supports_mfmt = true;
-                    return Ok(());
-                }
-            }
-            if let Ok(rep) = inner.command(&format!("SITE UTIME {stamp} {remote_path}")).await {
-                if matches!(rep.code, 200 | 213 | 250) {
-                    return Ok(());
-                }
-            }
+            Ok(rep) => attempts.push(format!("MFMT: {}", rep.summary())),
+            Err(error) => attempts.push(format!("MFMT: {error}")),
         }
-        Err(ProtoError::UnsupportedCapability("set_mtime", self.cfg.scheme))
+        match inner.command(&format!("SITE UTIME {stamp} {remote_path}")).await {
+            Ok(rep) if matches!(rep.code, 200 | 213 | 250) => return Ok(()),
+            Ok(rep) => attempts.push(format!("SITE UTIME: {}", rep.summary())),
+            Err(error) => attempts.push(format!("SITE UTIME: {error}")),
+        }
+        Err(ProtoError::Transport(format!(
+            "FTP server refused to set the modification time of '{remote_path}' ({})",
+            attempts.join("; ")
+        )))
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {
@@ -1410,6 +1474,27 @@ impl RemoteSession for FtpSession {
             }
         }
         Ok(transferred)
+    }
+
+    async fn upload_exclusive(
+        &self,
+        remote_path: &str,
+        opts: TransferRequest,
+        source: &mut (dyn AsyncRead + Unpin + Send),
+        total_size: Option<u64>,
+        progress: Option<&ProgressCallback>,
+    ) -> Result<u64, ProtoError> {
+        validate_ftp_arg(remote_path)?;
+        // FTP has no create-only verb for a named path (STOU lets the server
+        // pick the name), so exclusivity is a stat check plus the upload:
+        // an existing entry refuses before any byte is sent, and the window
+        // between the check and STOR is the protocol's residual risk.
+        if self.stat(remote_path).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{remote_path}' already exists; the upload would replace it."
+            )));
+        }
+        self.upload(remote_path, opts, source, total_size, progress).await
     }
 
     async fn upload_ftp_unique(

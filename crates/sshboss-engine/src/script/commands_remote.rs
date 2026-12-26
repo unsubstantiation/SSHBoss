@@ -971,12 +971,36 @@ impl ScriptInterpreter {
         } else {
             args.join(" ")
         };
+        self.exec_remote_command(&command_str).await
+    }
 
+    /// `show <command>` runs a remote shell command and prints its output,
+    /// exactly as `call` does; the two names differ only in intent. Both go
+    /// through the session's exec channel, so a protocol without one (and a
+    /// missing session) is refused by name instead of being approximated.
+    pub(super) async fn cmd_show(&mut self, raw_line: &str, args: &[String]) -> Result<(), String> {
+        if args.is_empty() {
+            return Err("Syntax: show <command>".to_string());
+        }
+        let trimmed = raw_line.trim_start();
+        let command_str = match trimmed.find(char::is_whitespace) {
+            Some(idx) => trimmed[idx..].trim().to_string(),
+            None => args.join(" "),
+        };
+        if command_str.is_empty() {
+            return Err("Syntax: show <command>".to_string());
+        }
+        self.exec_remote_command(&command_str).await
+    }
+
+    /// Runs `command_str` on the server in the session's remote directory,
+    /// prints its output on the matching console channel and logs the call.
+    async fn exec_remote_command(&mut self, command_str: &str) -> Result<(), String> {
         let cwd = self.active_slot()?.remote_cwd.clone();
         let exec_cmd = if cwd != "/" && !cwd.is_empty() {
             format!("cd -- '{}' && {}", cwd.replace('\'', "'\\''"), command_str)
         } else {
-            command_str.clone()
+            command_str.to_string()
         };
 
         let out = match self.slots[self.active_slot]

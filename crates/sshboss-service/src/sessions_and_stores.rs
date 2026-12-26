@@ -96,6 +96,9 @@ impl CommanderService {
             }
             parsed
         };
+        if parsed.vault_auto_lock_minutes > 1440 {
+            return api_error(400, "Vault auto-lock must be between 0 and 1440 minutes.");
+        }
         for validation in [
             crate::sync_and_transfer_ops::validate_transfer_speed(parsed.speed),
             crate::sync_and_transfer_ops::parse_resume_support_setting(&parsed.resumesupport)
@@ -201,6 +204,11 @@ impl CommanderService {
                 spec.raw_fields.insert("s3_session_token".to_string(), token.clone());
             }
         }
+        if session_val.get("s3_session_token_expires_at").is_none() {
+            if let Some(expiry) = store.find(&name).and_then(|old| old.extra_fields.get("s3_session_token_expires_at")) {
+                spec.raw_fields.insert("s3_session_token_expires_at".to_string(), expiry.clone());
+            }
+        }
         let typed_s3_token = session_val.get("s3_session_token")
             .and_then(Value::as_str)
             .is_some_and(|token| !token.trim().is_empty());
@@ -218,6 +226,32 @@ impl CommanderService {
                 return api_error(400, "An S3 session token must be 4096 bytes or fewer with no control characters.");
             } else {
                 spec.raw_fields.insert("s3_session_token".to_string(), token.to_string());
+            }
+        }
+        // The token's expiry rides along with it: dropped when the token is
+        // dropped, refused for non-S3 sessions just like a typed token, and
+        // normalized to a decimal Unix-ms string for the signing path.
+        let typed_expiry = session_val
+            .get("s3_session_token_expires_at")
+            .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+        if typed_expiry.is_some() && spec.session.protocol != sshboss_types::ProtocolScheme::S3 {
+            return api_error(400, "An S3 session token expiry requires an S3 session.");
+        }
+        let has_token = spec
+            .raw_fields
+            .get("s3_session_token")
+            .is_some_and(|t| !t.trim().is_empty());
+        match spec.raw_fields.get("s3_session_token_expires_at").cloned() {
+            Some(raw_expiry) if has_token && spec.session.protocol == sshboss_types::ProtocolScheme::S3 => {
+                match raw_expiry.trim().parse::<u64>() {
+                    Ok(expiry) if expiry > 0 => {
+                        spec.raw_fields.insert("s3_session_token_expires_at".to_string(), expiry.to_string());
+                    }
+                    _ => return api_error(400, "An S3 session token expiry must be a Unix timestamp in milliseconds."),
+                }
+            }
+            _ => {
+                spec.raw_fields.remove("s3_session_token_expires_at");
             }
         }
         let mut stored = tabs::build_stored_site_for_save(&name, &spec);

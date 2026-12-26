@@ -119,7 +119,8 @@ fn test_every_resolved_action_is_a_route_the_service_dispatches() {
 fn test_the_runner_route_exists_and_runs_the_vocabulary() {
     let service = sshboss_xtask::shared_frontend::collect_service_sources(&repo_root()).unwrap();
     assert!(service.contains("(\"POST\", \"/api/automation/run\")"));
-    assert!(service.contains("automation_script::parse_line"));
+    assert!(service.contains("automation_script::parse_script"));
+    assert!(service.contains("automation_script::build_invocation"));
     assert!(service.contains("automation_script::MAX_SCRIPT_LINES"));
 }
 

@@ -525,6 +525,26 @@ export default async function runSuite(ctx: ClientHarness) {
   check('remote save sent the opened strong validator',
     save && JSON.parse(save.options.body).base_etag === '"editor-v1"');
 
+  // A remote file with no server ETag instead guards its save with the
+  // checksum returned for the bytes that were read.
+  const originalRemoteEditChecksum = responses['/api/remote/edit'];
+  responses['/api/remote/edit'] = { success: true, path: '/tmp/slowremote/keep.txt',
+    content: 'keep\n',
+    info: { size: 5, mtime: 1791875272, mtime_ns: '1791875272', etag: null,
+      checksum_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' } };
+  await window.openEditor('/tmp/slowremote/keep.txt', 'remote', false);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  window.setEditorValue('keep\nchecksum\n');
+  await window.saveEditorFile();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const checksumSave = calls.filter(call => call.path === '/api/remote/save').pop();
+  check('checksum-guarded save sent base_checksum',
+    checksumSave && JSON.parse(checksumSave.options.body).base_checksum
+      === '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+  responses['/api/remote/edit'] = originalRemoteEditChecksum;
+  await window.openEditor('/tmp/slowremote/keep.txt', 'remote', false);
+  await new Promise(resolve => setTimeout(resolve, 100));
+
   // The in-page editor polls for external changes: a clean buffer reloads,
   // a dirty buffer warns instead of losing the edits.
   const originalRemoteEdit = responses['/api/remote/edit'];

@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Mutable state of one automation script run: the variables scripts can
+/// read, the results answered so far, and where execution stopped.
+#[derive(Default)]
+struct AutomationRunState {
+    vars: std::collections::HashMap<String, Value>,
+    results: Vec<AutomationStepResult>,
+    steps: usize,
+    stopped_at: Option<usize>,
+}
+
 impl CommanderService {
     /// Answer a local or file-backed route without waiting: for native host code
     /// that has no runtime. Everything else needs `dispatch_async`.
@@ -108,42 +118,220 @@ impl CommanderService {
         if lines.len() > automation_script::MAX_SCRIPT_LINES {
             return api_error(400, format!("A script may run at most {} lines.", automation_script::MAX_SCRIPT_LINES));
         }
-        let mut invocations = Vec::with_capacity(lines.len());
-        for (index, line) in lines.iter().enumerate() {
-            match automation_script::parse_line(line) {
-                Ok(invocation) => invocations.push(invocation),
-                Err(error) => return api_error(400, format!("Line {}: {error}", index + 1)),
-            }
-        }
-        let mut results = Vec::with_capacity(invocations.len());
-        let mut stopped_at = None;
-        for (index, invocation) in invocations.into_iter().enumerate() {
-            let reply = self.dispatch_async(invocation.envelope).await;
-            let failed = reply.status >= 400;
-            results.push(AutomationStepResult {
-                line: index + 1,
-                action: invocation.action.to_string(),
-                status: reply.status,
-                payload: reply.payload,
-            });
-            if failed {
-                stopped_at = Some(index + 1);
-                break;
-            }
-        }
+        // The whole script is parsed and every action line validated
+        // before anything runs; `$variable` references resolve during
+        // execution, when loop iterations have values to expand.
+        let statements = match automation_script::parse_script(&lines) {
+            Ok(statements) => statements,
+            Err(error) => return api_error(400, error),
+        };
+        let mut state = AutomationRunState::default();
+        self.exec_automation_statements(&statements, &mut state).await;
         ApiReply::ok(AutomationRunResponse {
-            success: stopped_at.is_none(),
-            results,
-            stopped_at,
+            success: state.stopped_at.is_none(),
+            results: state.results,
+            stopped_at: state.stopped_at,
         })
+    }
+
+    /// Record a refusal that stops the script without dispatching: a bad
+    /// expansion, a condition that cannot be evaluated, a loop over
+    /// something that is not a list, or the step cap.
+    fn stop_automation_at(state: &mut AutomationRunState, line: usize, action: &str, error: String) {
+        state.results.push(AutomationStepResult {
+            line,
+            action: action.to_string(),
+            status: 400,
+            payload: json!({"success": false, "error": error}),
+        });
+        state.stopped_at = Some(line);
+    }
+
+    /// Run one action-shaped statement: expand its arguments, dispatch,
+    /// remember `$result`/`$status`, and — for `capture` — keep the
+    /// payload. Returns false when the script must stop.
+    async fn exec_automation_action(
+        &self,
+        line: usize,
+        action: &automation_script::Action,
+        args: &[String],
+        capture: Option<&str>,
+        state: &mut AutomationRunState,
+    ) -> bool {
+        if state.steps >= automation_script::MAX_SCRIPT_STEPS {
+            Self::stop_automation_at(
+                state,
+                line,
+                action.name,
+                format!("the script ran its {} actions; refusing to run more", automation_script::MAX_SCRIPT_STEPS),
+            );
+            return false;
+        }
+        let invocation = match automation_script::build_invocation(action, args, Some(&state.vars)) {
+            Ok(invocation) => invocation,
+            Err(error) => {
+                Self::stop_automation_at(state, line, action.name, error.to_string());
+                return false;
+            }
+        };
+        state.steps += 1;
+        let reply = self.dispatch_async(invocation.envelope).await;
+        let failed = reply.status >= 400;
+        state.vars.insert("result".to_string(), reply.payload.clone());
+        state.vars.insert("status".to_string(), json!(reply.status));
+        if let Some(name) = capture {
+            if !failed {
+                state.vars.insert(name.to_string(), reply.payload.clone());
+            }
+        }
+        state.results.push(AutomationStepResult {
+            line,
+            action: action.name.to_string(),
+            status: reply.status,
+            payload: reply.payload,
+        });
+        if failed {
+            state.stopped_at = Some(line);
+        }
+        !failed
+    }
+
+    /// Execute statements in order, stopping at the first refusal. Loops
+    /// re-enter with the same variable map, so a `set` inside a body is
+    /// visible after it, and `$result`/`$status` always name the last
+    /// action that ran.
+    async fn exec_automation_statements(
+        &self,
+        statements: &[automation_script::Statement],
+        state: &mut AutomationRunState,
+    ) {
+        use automation_script::Statement;
+        for statement in statements {
+            if state.stopped_at.is_some() {
+                return;
+            }
+            match statement {
+                Statement::Action { line, action, args } => {
+                    self.exec_automation_action(*line, action, args, None, state).await;
+                }
+                Statement::Capture { line, name, action, args } => {
+                    self.exec_automation_action(*line, action, args, Some(name), state).await;
+                }
+                Statement::Set { line, name, raw_value } => {
+                    match automation_script::expand_variables(raw_value, &state.vars) {
+                        Ok(expanded) => {
+                            let value = automation_script::argument_value(&expanded);
+                            state.vars.insert(name.clone(), value);
+                        }
+                        Err(error) => Self::stop_automation_at(state, *line, "set", error),
+                    }
+                }
+                Statement::If { line, condition, then_body, else_body } => {
+                    match automation_script::eval_condition(condition, &state.vars) {
+                        // Boxed: each branch re-enters this function, and an
+                        // async fn cannot hold its own future by value.
+                        Ok(true) => Box::pin(self.exec_automation_statements(then_body, state)).await,
+                        Ok(false) => Box::pin(self.exec_automation_statements(else_body, state)).await,
+                        Err(error) => Self::stop_automation_at(state, *line, "if", error),
+                    }
+                }
+                Statement::Repeat { line, count_raw, body } => {
+                    let count = automation_script::expand_variables(count_raw, &state.vars)
+                        .ok()
+                        .and_then(|text| text.trim().parse::<usize>().ok())
+                        .filter(|count| *count <= automation_script::MAX_REPEAT);
+                    match count {
+                        Some(count) => {
+                            for _ in 0..count {
+                                if state.stopped_at.is_some() {
+                                    break;
+                                }
+                                Box::pin(self.exec_automation_statements(body, state)).await;
+                            }
+                        }
+                        None => Self::stop_automation_at(
+                            state,
+                            *line,
+                            "repeat",
+                            format!("'repeat' needs a count between 0 and {}", automation_script::MAX_REPEAT),
+                        ),
+                    }
+                }
+                Statement::Foreach { line, name, list_raw, body } => {
+                    let items = automation_script::expand_variables(list_raw, &state.vars)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                        .and_then(|value| match value {
+                            Value::Array(items) => Some(items),
+                            _ => None,
+                        });
+                    match items {
+                        Some(items) => {
+                            for item in items {
+                                if state.stopped_at.is_some() {
+                                    break;
+                                }
+                                state.vars.insert(name.clone(), item);
+                                Box::pin(self.exec_automation_statements(body, state)).await;
+                            }
+                        }
+                        None => Self::stop_automation_at(state, *line, "foreach", "'foreach' needs a list value".to_string()),
+                    }
+                }
+            }
+        }
     }
 
     /// Checks and reports every request makes under its configuration permit.
     fn before_dispatch(&self, req: &ApiEnvelope) -> Result<(), ApiReply> {
+        self.note_activity();
         if let Some(error) = self.config_dispatch_error(req) { return Err(error); }
         self.note_lost_connections();
         self.report_refusals();
         Ok(())
+    }
+
+    /// Stamp API activity for vault idle auto-lock and lock the vault when
+    /// the configured idle limit has already passed — checked against the
+    /// *previous* stamp, so this request does not mask its own lateness.
+    /// The check runs on the next request after the limit passes rather
+    /// than from a background task: a watcher holding a service clone
+    /// would keep the configuration directory lock alive past the
+    /// service's own lifetime and block a restart from reopening it.
+    fn note_activity(&self) {
+        let now = sshboss_types::date::unix_now_ms();
+        let previous_activity = {
+            let mut state = self.state.lock().expect("state mutex");
+            let previous = state.last_activity_ms;
+            state.last_activity_ms = now;
+            previous
+        };
+        self.maybe_auto_lock_vault(previous_activity, now);
+    }
+
+    /// Lock the vault when it has sat unlocked past the configured idle
+    /// limit, reusing the manual lock's guards: tabs disconnect exactly as
+    /// with a hand lock, and busy work (queued transfers, a remote
+    /// external-editor upload) returns 409 there, which simply defers the
+    /// lock to the next check instead of stranding the work.
+    fn maybe_auto_lock_vault(&self, last_activity_ms: u64, now_ms: u64) {
+        let minutes = {
+            let state = self.state.lock().expect("state mutex");
+            let minutes = state.preferences.vault_auto_lock_minutes;
+            if minutes == 0
+                || last_activity_ms == 0
+                || now_ms.saturating_sub(last_activity_ms) < u64::from(minutes) * 60_000
+            {
+                return;
+            }
+            minutes
+        };
+        if !matches!(self.secret_vault.status(&self.config_root()), Ok("unlocked")) {
+            return;
+        }
+        if self.handle_vault_lock().status == 200 {
+            self.add_log(&format!("[Vault] Locked automatically after {minutes} idle minute(s)."), "info");
+        }
     }
 
     /// Answer a route that needs neither the network nor the runtime. The caller
@@ -334,6 +522,7 @@ impl CommanderService {
             ("POST", "/api/monitor/test-custom") => self.monitor_test_custom_async(req.body).await,
             ("POST", "/api/session/terminal") => self.open_terminal_async(req.body).await,
             ("POST", "/api/rdp/open") => self.rdp_open(req.body).await,
+            ("POST", "/api/rdp/resize") => self.rdp_resize(req.body).await,
             ("POST", "/api/rdp/cancel") => self.rdp_cancel(req.body),
             ("POST", "/api/rdp/input") => self.rdp_input(req.body).await,
             ("POST", "/api/rdp/close") => self.rdp_close(req.body).await,

@@ -112,6 +112,9 @@ choose the local, remote or newer side instead.
 | External editor | Yes | Refused |
 
 - After a save, reload before saving again.
+- On SFTP, SCP and FTP the checksum check and the rename are two requests:
+  a change between them can still be overwritten. When the check fails, the
+  staged replacement is removed and the original is left alone.
 - An external editor's file is uploaded when it changes. It is staged as
   plaintext in a local directory you must trust, and read up to 16 MiB.
 - Wait for the editor to finish saving before you close the session. A forced

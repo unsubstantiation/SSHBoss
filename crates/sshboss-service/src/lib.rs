@@ -130,6 +130,9 @@ struct InnerState {
     pending_sites: HashMap<u64, String>,
     auto_pending: std::collections::HashSet<u64>,
     preferences: UserPreferences,
+    /// Last API activity (Unix ms), for vault idle auto-lock. Stamped on
+    /// every dispatch after the idle check reads the previous value.
+    last_activity_ms: u64,
     /// Embedded terminals, one per open terminal window.
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
@@ -233,7 +236,51 @@ impl Drop for RdpOpenReservation {
 
 // A generation correlates delayed browser requests with the bridge that issued
 // them. It is not an authentication credential; normal API access controls apply.
-struct X2GoRegistered { generation: String, bridge: x2go_bridge::X2GoBridge }
+struct X2GoRegistered { generation: String, viewer: X2GoViewer }
+
+/// One open X2Go viewer: the built-in KDrive bridge, or a managed local
+/// nxproxy process serving an NX session (its tunnel and agent guard are
+/// cleaned up with the handle; dropping the guard schedules the agent's
+/// terminate-on-new / suspend-on-resumed cleanup).
+enum X2GoViewer {
+    KDrive(x2go_bridge::X2GoBridge),
+    Nx(Box<NxViewerSession>),
+}
+
+struct NxViewerSession {
+    proxy: sshboss_platform::nx_backends::NxProxySession,
+    tunnel: sshboss_proto::x2go_transport::NxTunnelHandle,
+    agent: sshboss_proto::x2go_control::X2GoAgentGuard,
+}
+
+impl X2GoViewer {
+    fn is_finished(&mut self) -> bool {
+        match self {
+            X2GoViewer::KDrive(bridge) => bridge.is_finished(),
+            X2GoViewer::Nx(session) => !session.proxy.is_running(),
+        }
+    }
+
+    async fn finish(self, suspend: bool) -> Result<(), &'static str> {
+        match self {
+            X2GoViewer::KDrive(bridge) => {
+                if suspend { bridge.suspend().await } else { bridge.close().await }
+            }
+            X2GoViewer::Nx(session) => {
+                let NxViewerSession { mut proxy, tunnel, agent } = *session;
+                proxy.terminate();
+                tunnel.abort();
+                if suspend {
+                    agent.suspend().await
+                        .map_err(|_| "X2Go session suspend failed.")
+                } else {
+                    agent.close().await
+                        .map_err(|_| "X2Go agent cleanup failed.")
+                }
+            }
+        }
+    }
+}
 
 fn x2go_clipboard_opt_in(body: &Value) -> bool {
     flag_field(body, "allow_clipboard")
@@ -392,6 +439,7 @@ impl CommanderService {
                 auto_pending: std::collections::HashSet::new(),
                 // The saved ones are inside the vault.
                 preferences: UserPreferences::default(),
+                last_activity_ms: sshboss_types::date::unix_now_ms(),
                 terminals: terminal_bridge::TerminalRegistry::default(),
                 x2go: HashMap::new(),
                 rdp: HashMap::new(),
@@ -754,6 +802,103 @@ async fn editor_etag(session: &dyn sshboss_proto::RemoteSession, path: &str) -> 
         _ => return Err(UNSAFE_REMOTE_REPLACE_UNSUPPORTED.into()),
     };
     tag.filter(|tag| editor_strong_etag(tag)).ok_or_else(|| "The server did not provide a strong ETag; safe editing of this remote file is unavailable.".into())
+}
+
+/// Protocols whose editor save can be guarded by a content checksum instead
+/// of a server ETag: each can exclusive-create a staged sibling (FTP through
+/// its server-named STOU file), checksum the destination, and rename the
+/// stage over it.
+fn editor_checksum_supported(scheme: sshboss_types::ProtocolScheme) -> bool {
+    matches!(scheme,
+        sshboss_types::ProtocolScheme::Sftp
+        | sshboss_types::ProtocolScheme::Scp
+        | sshboss_types::ProtocolScheme::Ssh
+        | sshboss_types::ProtocolScheme::Ftp
+        | sshboss_types::ProtocolScheme::Ftps
+        | sshboss_types::ProtocolScheme::Ftpes)
+}
+
+fn valid_editor_checksum(value: &str) -> bool {
+    sshboss_crypto::digests::is_lower_hex(value, 64)
+}
+
+/// Replace `path` with `bytes` after proving the destination still holds the
+/// content `base_checksum` was taken from. The proof is a SHA-256 over the
+/// destination's bytes, rechecked after the replacement is staged under an
+/// exclusive name and immediately before the rename that publishes it; the
+/// residue is the same check-to-rename window every staged publish here
+/// documents, not a silent best effort. A failed proof or rename removes the
+/// stage on a best-effort basis and leaves the destination untouched.
+async fn editor_save_by_checksum(
+    session: &dyn sshboss_proto::RemoteSession,
+    path: &str,
+    base_checksum: &str,
+    opts: sshboss_proto::TransferRequest,
+    bytes: &[u8],
+) -> Result<u64, sshboss_proto::ProtoError> {
+    let changed = || sshboss_proto::ProtoError::Transport(
+        "The file changed while it was open in the editor; reload before saving.".to_string());
+    let (dir, name) = match path.rfind('/') {
+        Some(0) => ("/", &path[1..]),
+        Some(idx) => (&path[..idx], &path[idx + 1..]),
+        None => return Err(changed()),
+    };
+    if name.is_empty() {
+        return Err(changed());
+    }
+    let stage = if session.scheme().is_ftp() {
+        let mut source = std::io::Cursor::new(bytes);
+        let (written, stage) = session.upload_ftp_unique(dir, opts, &mut source, Some(bytes.len() as u64), None).await?;
+        if written != bytes.len() as u64 {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(
+                "Editor upload was incomplete; the staged file was removed.".to_string()));
+        }
+        stage
+    } else {
+        let stage = format!("{}/.{name}.sshboss-edit-{}.tmp",
+            dir.trim_end_matches('/'), sshboss_crypto::random::unique_hex(8));
+        let mut source = std::io::Cursor::new(bytes);
+        let written = session.upload_exclusive(&stage, opts, &mut source, Some(bytes.len() as u64), None).await?;
+        if written != bytes.len() as u64 {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(
+                "Editor upload was incomplete; the staged file was removed.".to_string()));
+        }
+        stage
+    };
+    let current = match session.stat(path).await {
+        Ok(Some(entry)) if !entry.is_dir && !entry.is_symlink => {
+            session.checksum("sha-256", path).await
+        }
+        Ok(_) => Err(changed()),
+        Err(error) => Err(sshboss_proto::ProtoError::Transport(format!(
+            "Cannot verify the destination before saving: {error}"))),
+    };
+    match current {
+        Ok(sum) if sum.eq_ignore_ascii_case(base_checksum) => {}
+        Ok(_) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(changed());
+        }
+        Err(error) if matches!(error, sshboss_proto::ProtoError::Transport(ref m) if m.starts_with("The file changed")) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(error);
+        }
+        Err(error) => {
+            let _ = session.remove_file(&stage).await;
+            return Err(sshboss_proto::ProtoError::Transport(format!(
+                "Cannot verify the destination before saving: {error}")));
+        }
+    }
+    match session.rename(&stage, path).await {
+        Ok(()) => Ok(bytes.len() as u64),
+        Err(error) => {
+            let _ = session.remove_file(&stage).await;
+            Err(sshboss_proto::ProtoError::Transport(format!(
+                "Editor save could not publish the staged file '{stage}'; it was removed if possible. The original file is unchanged: {error}")))
+        }
+    }
 }
 
 /// One refusal on the automation channel, in the same `{status, payload}` shape

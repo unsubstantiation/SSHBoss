@@ -255,17 +255,133 @@ fn parse_proxy_jump_spec(raw: &str) -> Option<(Option<String>, String, Option<u1
 
 /// Parses an OpenSSH `~/.ssh/config` file into `ImportedSite` entries,
 /// expanding multi-alias `Host` blocks, `ProxyJump`, `ProxyCommand` (`%h`/`%p`/`%r`),
-/// and safe `Include` files under `home_dir`, while skipping wildcard hosts and `Match` blocks.
+/// and safe `Include` files under `home_dir`. Global, wildcard `Host` and
+/// evaluable `Match` blocks contribute settings with OpenSSH's
+/// first-obtained-value rule, so `Host *` defaults and `Match host …`
+/// overrides apply to the aliases they match. A `Match` block whose
+/// criteria cannot be evaluated here (`exec`, `canonical`, `final`, …)
+/// and which sets a proxy route still refuses the whole import, because
+/// applying or dropping that route could silently differ from OpenSSH.
 pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport {
     #[derive(Clone, Default)]
+    struct MatchCriteria {
+        /// `(key, negated, patterns)` for the evaluable keys `host`,
+        /// `originalhost`, `user` and `localuser`.
+        checks: Vec<(String, bool, Vec<String>)>,
+        /// A criterion this importer cannot evaluate (`exec`, `canonical`,
+        /// `final`, …): the block is treated as not matching, and a proxy
+        /// route inside it refuses the import (see above).
+        unknown: bool,
+    }
+
+    #[derive(Clone, Default)]
     struct PendingBlock {
+        /// Directives seen before the first `Host`/`Match` header: like
+        /// `Host *`, they apply to every alias.
+        global: bool,
+        /// Plain (non-pattern) names declared by a `Host` header; only
+        /// these become imported sites.
         aliases: Vec<String>,
+        /// Every pattern of a `Host` header, wildcards and negations
+        /// included, used to decide which aliases the block applies to.
+        host_patterns: Vec<String>,
+        match_criteria: Option<MatchCriteria>,
         hostname: Option<String>,
         user: Option<String>,
         port: Option<String>,
         identity_file: Option<String>,
         proxy_jump: Option<String>,
         proxy_command: Option<String>,
+    }
+
+    /// OpenSSH pattern-list semantics: the value matches when some
+    /// non-negated pattern matches and no negated pattern does.
+    fn ssh_pattern_list_matches(patterns: &[String], value: &str) -> bool {
+        let mut matched = false;
+        for pattern in patterns {
+            if let Some(negated) = pattern.strip_prefix('!') {
+                if crate::filemask::matches_wildcard_icase(negated, value) {
+                    return false;
+                }
+            } else if crate::filemask::matches_wildcard_icase(pattern, value) {
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    fn parse_match_criteria(tokens: &[String]) -> MatchCriteria {
+        let mut criteria = MatchCriteria::default();
+        let mut index = 0;
+        while index < tokens.len() {
+            let lower = tokens[index].to_ascii_lowercase();
+            let (negated, key) = match lower.strip_prefix('!') {
+                Some(rest) => (true, rest.to_string()),
+                None => (false, lower),
+            };
+            match key.as_str() {
+                "all" => {
+                    if negated {
+                        criteria.checks.push(("__never__".to_string(), false, Vec::new()));
+                    }
+                    index += 1;
+                }
+                "host" | "originalhost" | "user" | "localuser" => {
+                    let Some(patterns) = tokens.get(index + 1) else {
+                        criteria.unknown = true;
+                        break;
+                    };
+                    criteria.checks.push((
+                        key,
+                        negated,
+                        patterns.split(',').map(|p| p.to_string()).collect(),
+                    ));
+                    index += 2;
+                }
+                _ => {
+                    criteria.unknown = true;
+                    break;
+                }
+            }
+        }
+        criteria
+    }
+
+    fn match_criteria_matches(
+        criteria: &MatchCriteria,
+        alias: &str,
+        user: &str,
+        local_user: &str,
+    ) -> bool {
+        if criteria.unknown {
+            return false;
+        }
+        criteria.checks.iter().all(|(key, negated, patterns)| {
+            let result = match key.as_str() {
+                "host" | "originalhost" => ssh_pattern_list_matches(patterns, alias),
+                "user" => ssh_pattern_list_matches(patterns, user),
+                "localuser" => ssh_pattern_list_matches(patterns, local_user),
+                _ => false,
+            };
+            result != *negated
+        })
+    }
+
+    fn block_applies(block: &PendingBlock, alias: &str, user: &str, local_user: &str) -> bool {
+        if block.global {
+            return true;
+        }
+        if let Some(criteria) = &block.match_criteria {
+            return match_criteria_matches(criteria, alias, user, local_user);
+        }
+        ssh_pattern_list_matches(&block.host_patterns, alias)
+    }
+
+    fn ensure_current(current: &mut Option<PendingBlock>) -> &mut PendingBlock {
+        current.get_or_insert_with(|| PendingBlock {
+            global: true,
+            ..PendingBlock::default()
+        })
     }
 
     fn flush_block(
@@ -439,8 +555,6 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         included_budget: &mut usize,
         current: &mut Option<PendingBlock>,
         blocks: &mut Vec<PendingBlock>,
-        ignored_scope: &mut bool,
-        unknown_route: &mut bool,
         report: &mut ImportReport,
     ) {
         for raw_line in text.lines() {
@@ -475,36 +589,25 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
             match key.as_str() {
                 "host" => {
                     if let Some(block) = current.take() { blocks.push(block); }
-                    let mut plain = Vec::new();
-                    let mut skipped_patterns = Vec::new();
-                    for tok in &val_tokens {
-                        if tok.contains(['*', '?', '!']) || has_control_char(tok) {
-                            skipped_patterns.push(tok.clone());
-                        } else {
-                            plain.push(tok.clone());
-                        }
-                    }
-                    *ignored_scope = !skipped_patterns.is_empty();
-                    if !skipped_patterns.is_empty() {
-                        report.skip(
-                            skipped_patterns.join(" "),
-                            "Wildcard or negated Host pattern".to_string(),
-                        );
-                    }
-                    if !plain.is_empty() {
-                        *current = Some(PendingBlock {
-                            aliases: plain,
-                            ..PendingBlock::default()
-                        });
-                    }
+                    // Every pattern is retained for matching; only plain
+                    // names become imported sites of their own.
+                    let plain = val_tokens
+                        .iter()
+                        .filter(|tok| !tok.contains(['*', '?', '!']) && !has_control_char(tok))
+                        .cloned()
+                        .collect();
+                    *current = Some(PendingBlock {
+                        aliases: plain,
+                        host_patterns: val_tokens.clone(),
+                        ..PendingBlock::default()
+                    });
                 }
                 "match" => {
-                    *ignored_scope = true;
                     if let Some(block) = current.take() { blocks.push(block); }
-                    report.skip(
-                        format!("Match {}", val_tokens.join(" ")),
-                        "Conditional Match blocks are not supported".to_string(),
-                    );
+                    *current = Some(PendingBlock {
+                        match_criteria: Some(parse_match_criteria(&val_tokens)),
+                        ..PendingBlock::default()
+                    });
                 }
                 "include" => {
                     if depth < MAX_INCLUDE_DEPTH {
@@ -519,8 +622,6 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                                     included_budget,
                                     current,
                                     blocks,
-                                    ignored_scope,
-                                    unknown_route,
                                     report,
                                 );
                             }
@@ -533,43 +634,25 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     );
                 }
                 "hostname" => {
-                    if let Some(blk) = current.as_mut() {
-                        blk.hostname.get_or_insert_with(|| val_tokens[0].clone());
-                    }
+                    ensure_current(current).hostname.get_or_insert_with(|| val_tokens[0].clone());
                 }
                 "user" => {
-                    if let Some(blk) = current.as_mut() {
-                        blk.user.get_or_insert_with(|| val_tokens[0].clone());
-                    }
+                    ensure_current(current).user.get_or_insert_with(|| val_tokens[0].clone());
                 }
                 "port" => {
-                    if let Some(blk) = current.as_mut() {
-                        blk.port.get_or_insert_with(|| val_tokens[0].clone());
-                    }
+                    ensure_current(current).port.get_or_insert_with(|| val_tokens[0].clone());
                 }
                 "identityfile" => {
-                    if let Some(blk) = current.as_mut() {
-                        blk.identity_file
-                            .get_or_insert_with(|| val_tokens.join(" "));
-                    }
+                    let value = val_tokens.join(" ");
+                    ensure_current(current).identity_file.get_or_insert(value);
                 }
                 "proxyjump" => {
-                    if *ignored_scope && !val_tokens.join(" ").trim().eq_ignore_ascii_case("none") {
-                        *unknown_route = true;
-                    }
-                    if let Some(blk) = current.as_mut() {
-                        blk.proxy_jump
-                            .get_or_insert_with(|| val_tokens.join(" "));
-                    }
+                    let value = val_tokens.join(" ");
+                    ensure_current(current).proxy_jump.get_or_insert(value);
                 }
                 "proxycommand" => {
-                    if *ignored_scope && !val_tokens.join(" ").trim().eq_ignore_ascii_case("none") {
-                        *unknown_route = true;
-                    }
-                    if let Some(blk) = current.as_mut() {
-                        blk.proxy_command
-                            .get_or_insert_with(|| val_tokens.join(" "));
-                    }
+                    let value = val_tokens.join(" ");
+                    ensure_current(current).proxy_command.get_or_insert(value);
                 }
                 _ => {}
             }
@@ -580,8 +663,6 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
     let mut current: Option<PendingBlock> = None;
     let mut included_budget = 0usize;
     let mut blocks = Vec::new();
-    let mut ignored_scope = true;
-    let mut unknown_route = false;
     parse_text_recursive(
         text,
         home_dir,
@@ -589,17 +670,59 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         &mut included_budget,
         &mut current,
         &mut blocks,
-        &mut ignored_scope,
-        &mut unknown_route,
         &mut report,
     );
     if let Some(block) = current { blocks.push(block); }
+    // A proxy route inside a Match block whose criteria cannot be
+    // evaluated here might apply to some aliases; neither applying nor
+    // dropping it is safe, so the whole import is refused. Evaluable
+    // global, wildcard and Match routes are applied per alias below.
+    let set_route = |value: &Option<String>| {
+        value.as_deref().is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none"))
+    };
+    let unknown_route = blocks.iter().any(|block| {
+        block.match_criteria.as_ref().is_some_and(|criteria| criteria.unknown)
+            && (set_route(&block.proxy_jump) || set_route(&block.proxy_command))
+    });
     if unknown_route {
         report.skip(
             "OpenSSH configuration".to_string(),
-            "A global, wildcard or Match proxy route cannot be applied safely; no sites imported".to_string(),
+            "A Match block with unevaluable criteria sets a proxy route; no sites imported".to_string(),
         );
         return report;
+    }
+
+    // Resolve each declared alias against every block in order, keeping
+    // the first value obtained for each directive (OpenSSH's rule). The
+    // scan is single-pass like OpenSSH's: a `Match user …` criterion
+    // tests the login name obtained from the blocks before it, or the
+    // local user name while no User directive has applied yet.
+    let local_user = sshboss_platform::terminal::current_username();
+    let mut effective_blocks: Vec<PendingBlock> = Vec::new();
+    let mut seen_aliases = std::collections::HashSet::new();
+    for block in &blocks {
+        for alias in &block.aliases {
+            if !seen_aliases.insert(alias.to_ascii_lowercase()) {
+                continue;
+            }
+            let mut effective = PendingBlock {
+                aliases: vec![alias.clone()],
+                ..PendingBlock::default()
+            };
+            for candidate in &blocks {
+                let criteria_user = effective.user.clone().unwrap_or_else(|| local_user.clone());
+                if !block_applies(candidate, alias, &criteria_user, &local_user) {
+                    continue;
+                }
+                if effective.hostname.is_none() { effective.hostname = candidate.hostname.clone(); }
+                if effective.user.is_none() { effective.user = candidate.user.clone(); }
+                if effective.port.is_none() { effective.port = candidate.port.clone(); }
+                if effective.identity_file.is_none() { effective.identity_file = candidate.identity_file.clone(); }
+                if effective.proxy_jump.is_none() { effective.proxy_jump = candidate.proxy_jump.clone(); }
+                if effective.proxy_command.is_none() { effective.proxy_command = candidate.proxy_command.clone(); }
+            }
+            effective_blocks.push(effective);
+        }
     }
 
     // A first pass builds an order-independent alias index. Never fall back to
@@ -607,7 +730,7 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
     let mut declared = std::collections::HashSet::new();
     let mut routed = std::collections::HashSet::new();
     let mut nested_jumps: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
-    for block in &blocks {
+    for block in &effective_blocks {
         let has_route = [&block.proxy_jump, &block.proxy_command].iter().any(|value| {
             value.as_deref().is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none"))
         });
@@ -622,13 +745,13 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         }
     }
     let mut index = ImportReport::default();
-    for block in &blocks {
+    for block in &effective_blocks {
         let mut base = block.clone();
         base.proxy_jump = None;
         base.proxy_command = None;
         flush_block(Some(base), home_dir, &mut index, &[], &declared, &routed, &nested_jumps);
     }
-    for block in blocks {
+    for block in effective_blocks {
         flush_block(Some(block), home_dir, &mut report, &index.imported, &declared, &routed, &nested_jumps);
     }
     report
@@ -1638,7 +1761,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn openssh_importer_imports_plain_hosts_and_skips_wildcards_and_match() {
+    fn openssh_importer_imports_plain_hosts_and_applies_wildcards_and_match() {
         let cfg = "\
             Include ~/.ssh/conf.d/*.conf\n\
             Host *\n\
@@ -1660,7 +1783,74 @@ mod tests {
         assert_eq!(site.username, "postgres");
         let expected_key = home.join(".ssh/id_ed25519").to_string_lossy().into_owned();
         assert_eq!(site.private_key.as_deref(), Some(expected_key.as_str()));
-        assert_eq!(report.skipped.len(), 3);
+        // Only the unmatched Include is reported: the Host * block has no
+        // site of its own, and the Match block does not match prod-db, so
+        // its User must not override the block's postgres.
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.skipped[0].label, "Include ~/.ssh/conf.d/*.conf");
+    }
+
+    #[test]
+    fn openssh_importer_applies_host_star_match_and_global_defaults_first_value_wins() {
+        let cfg = "\
+            User globaluser\n\
+            Host * !bastion\n\
+              User staruser\n\
+              Port 2200\n\
+            Host *.corp\n\
+              User corpuser\n\
+            Host app.corp app2\n\
+              HostName %n.internal.example\n\
+            Host bastion\n\
+              HostName bastion.example\n\
+            Match host app2 user staruser\n\
+              Port 2222\n\
+            Match host *.corp\n\
+              Port 2022\n";
+        let report = parse_openssh_config(cfg, Some(Path::new("/home/alice")));
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        let by_name = |name: &str| report.imported.iter().find(|s| s.name == name).unwrap();
+        // Global User comes first, so it beats Host *; Host * port applies;
+        // the *.corp Match port comes before nothing else for app.corp…
+        // the Match host block is after the Host * block, whose Port 2200
+        // was obtained first, so 2200 wins over both later Match ports.
+        let app_corp = by_name("app.corp");
+        assert_eq!(app_corp.username, "globaluser");
+        assert_eq!(app_corp.port, 2200);
+        assert_eq!(app_corp.host, "app.corp.internal.example");
+        // app2: Match user tests the provisionally resolved user
+        // (globaluser), so `user staruser` does not match; port stays 2200.
+        let app2 = by_name("app2");
+        assert_eq!(app2.username, "globaluser");
+        assert_eq!(app2.port, 2200);
+        // bastion is excluded from Host * by the negated pattern: no port
+        // default, but the global user still applies.
+        let bastion = by_name("bastion");
+        assert_eq!(bastion.username, "globaluser");
+        assert_eq!(bastion.port, 22);
+    }
+
+    #[test]
+    fn openssh_importer_match_blocks_supply_values_when_earlier_blocks_do_not() {
+        let cfg = "\
+            Host db\n\
+              HostName db.internal.example\n\
+            Match host db\n\
+              User dbadmin\n\
+              Port 2222\n\
+            Match user dbadmin host db\n\
+              IdentityFile ~/.ssh/db_key\n";
+        let report = parse_openssh_config(cfg, Some(Path::new("/home/alice")));
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        let db = report.imported.iter().find(|s| s.name == "db").unwrap();
+        assert_eq!(db.username, "dbadmin");
+        assert_eq!(db.port, 2222);
+        // Separator-insensitive: the expanded path keeps the config's `/`
+        // after the home directory on every platform.
+        assert_eq!(
+            db.private_key.as_deref().map(|p| p.replace('\\', "/")),
+            Some("/home/alice/.ssh/db_key".to_string())
+        );
     }
 
     #[test]
@@ -1804,17 +1994,41 @@ mod tests {
     }
 
     #[test]
-    fn openssh_import_refuses_ignored_scope_with_proxy_route() {
-        for prefix in ["Host *", "Match host *.internal", "Host * special"] {
+    fn openssh_import_applies_wildcard_global_and_match_proxy_routes_per_host() {
+        // A proxy in a Host * block now routes every matching alias.
+        for prefix in ["Host *", "Host * special"] {
             let config = format!("{prefix}\n ProxyJump gateway\n Host app\n HostName private.example\n");
             let report = parse_openssh_config(&config, None);
-            assert!(report.imported.is_empty(), "{prefix}");
-            assert!(report.skipped.iter().any(|entry| entry.reason.contains("no sites imported")));
+            let app = report.imported.iter().find(|site| site.name == "app").unwrap_or_else(|| panic!("{prefix}: {:?}", report.skipped));
+            assert_eq!(app.tunnel_host.as_deref(), Some("gateway"), "{prefix}");
         }
+        // A Match proxy routes only the aliases its criteria match.
+        let config = "Match host *.internal\n ProxyJump gateway\n Host app\n HostName private.example\n";
+        let report = parse_openssh_config(&config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        assert_eq!(app.tunnel_host, None);
+        let config = "Match host app\n ProxyJump gateway\n Host app\n HostName private.example\n";
+        let report = parse_openssh_config(&config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        assert_eq!(app.tunnel_host.as_deref(), Some("gateway"));
+        // A global ProxyCommand applies to every alias.
         let config = "ProxyCommand ssh -W %h:%p gateway\nHost app\n HostName private.example\n";
-        assert!(parse_openssh_config(config, None).imported.is_empty());
+        let report = parse_openssh_config(config, None);
+        let app = report.imported.iter().find(|site| site.name == "app").unwrap();
+        assert_eq!(
+            app.proxy_command.as_deref(),
+            Some("ssh -W private.example:22 gateway")
+        );
+        // ProxyJump none in a wildcard block routes nothing.
         let harmless = "Host *\n ProxyJump none\nHost app\n HostName private.example\n";
-        assert!(parse_openssh_config(harmless, None).imported.iter().any(|site| site.name == "app"));
+        let app = parse_openssh_config(harmless, None).imported.iter().find(|site| site.name == "app").unwrap().clone();
+        assert_eq!(app.tunnel_host, None);
+        // But a proxy inside a Match block whose criteria cannot be
+        // evaluated here (exec) still refuses the whole import.
+        let config = "Match exec \"test -f ~/.ssh/flag\"\n ProxyJump gateway\n Host app\n HostName private.example\n";
+        let report = parse_openssh_config(&config, None);
+        assert!(report.imported.is_empty());
+        assert!(report.skipped.iter().any(|entry| entry.reason.contains("no sites imported")));
     }
 
     #[test]

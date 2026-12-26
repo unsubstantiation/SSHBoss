@@ -5,6 +5,8 @@
 //! other modules.
 
 use sshboss_platform::AsyncStream;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -83,7 +85,7 @@ pub async fn negotiate_kdrive(
             } else {
                 let count = stream.read(&mut incoming).await
                     .map_err(|_| ProtoError::Transport("Could not read KDrive handshake.".into()))?;
-                if count == 0 { return Err(ProtoError::Transport("KDrive graphics channel closed during handshake.".into())); }
+                if count == 0 { return Err(ProtoError::Transport("KDrive graphics channel closed during handshake; an NX (nxagent) session cannot complete a KDrive handshake — the built-in viewer renders KDrive sessions only.".into())); }
                 decoder.feed(&incoming[..count])
                     .map_err(|_| ProtoError::Transport("KDrive handshake response exceeded limits.".into()))?;
             }
@@ -368,6 +370,138 @@ impl KDriveWriter {
     }
 }
 
+
+/// Handle for a running NX tunnel (see [`serve_nx_tunnel`]). Aborts the
+/// accept loop on drop; per-connection pumps end when the local peer
+/// (nxproxy) disconnects, which the owner should arrange first.
+pub struct NxTunnelHandle {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl NxTunnelHandle {
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for NxTunnelHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Candidate local ports for the NX tunnel, mirroring x2goclient: the
+/// graphics port + 1000, skipping the session's sound/filesystem ports.
+fn nx_local_port_candidates(graphics_port: u16, sound_port: u16, fs_port: u16) -> Vec<u16> {
+    let mut ports = Vec::new();
+    let mut candidate = u32::from(graphics_port) + 1000;
+    while ports.len() < 200 && candidate <= u32::from(u16::MAX) {
+        let port = candidate as u16;
+        if port != 0 && port != sound_port && port != fs_port {
+            ports.push(port);
+        }
+        candidate += 1;
+    }
+    ports
+}
+
+/// Binds `127.0.0.1:<graphics_port + 1000>` (first free candidate) and pumps
+/// every accepted connection over its own SSH direct-tcpip channel to the
+/// agent's graphics port on the server's loopback. This is the forwarding
+/// a local `nxproxy` in client mode expects: it connects to
+/// `localhost:<local_port>` with the session cookie, and nxagent accepts on
+/// the server side. Returns the handle and the bound local port.
+pub async fn serve_nx_tunnel(
+    ssh: Arc<SshConnection>,
+    graphics_port: u16,
+    sound_port: u16,
+    fs_port: u16,
+) -> Result<(NxTunnelHandle, u16), ProtoError> {
+    let mut listener = None;
+    let mut local_port = 0;
+    for candidate in nx_local_port_candidates(graphics_port, sound_port, fs_port) {
+        match tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+            Ok(bound) => {
+                listener = Some(bound);
+                local_port = candidate;
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some(listener) = listener else {
+        return Err(ProtoError::Transport(
+            "Could not bind a local port for the NX session tunnel.".into(),
+        ));
+    };
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = match listener.accept().await {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            let ssh = Arc::clone(&ssh);
+            tokio::spawn(async move {
+                if let Ok(mut channel) =
+                    ssh.open_direct_tcpip_stream("127.0.0.1", graphics_port).await
+                {
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut channel).await;
+                }
+            });
+        }
+    });
+    Ok((NxTunnelHandle { task }, local_port))
+}
+
+/// Validates a path for embedding in nxproxy's comma-separated option
+/// syntax: separators or newlines would silently rewrite the options.
+fn nx_option_path(path: &Path) -> Result<String, &'static str> {
+    let text = path.to_str().ok_or("Invalid NX proxy path.")?;
+    if text.is_empty() || text.bytes().any(|b| matches!(b, b',' | b'\n' | b'\r' | 0)) {
+        return Err("Invalid NX proxy path.");
+    }
+    Ok(text.to_string())
+}
+
+/// Builds the client-mode options file content nxproxy expects, in the
+/// exact shape x2goclient writes: root/connect/cookie/port/errors plus the
+/// display suffix. The cookie is the session secret from the agent reply;
+/// the resulting text must never be logged.
+pub fn nxproxy_options_content(
+    root: &Path,
+    session_dir: &Path,
+    cookie: &str,
+    local_port: u16,
+    display: u16,
+) -> Result<String, &'static str> {
+    if cookie.len() != 32 || !cookie.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid X2Go session cookie.");
+    }
+    if local_port == 0 || display == 0 {
+        return Err("Invalid NX proxy port or display.");
+    }
+    Ok(format!(
+        "nx/nx,root={},connect=localhost,cookie={},port={},errors={}/sessions:{}",
+        nx_option_path(root)?,
+        cookie,
+        local_port,
+        nx_option_path(session_dir)?,
+        display
+    ))
+}
+
+/// Builds the `-S` session argument: `nx/nx,options=<file>:<display>`.
+pub fn nxproxy_session_argument(options_path: &Path, display: u16) -> Result<String, &'static str> {
+    if display == 0 {
+        return Err("Invalid NX proxy display.");
+    }
+    Ok(format!(
+        "nx/nx,options={}:{}",
+        nx_option_path(options_path)?,
+        display
+    ))
+}
+
 #[cfg(test)]
 mod handshake_tests {
     use super::*;
@@ -571,5 +705,45 @@ mod handshake_tests {
         server.read_exact(&mut wire).await.unwrap();
         assert_eq!(u32::from_le_bytes(wire[0..4].try_into().unwrap()), 9);
         assert_eq!(&wire[CLIENT_EVENT_SIZE..], b"clip-test");
+    }
+
+    #[test]
+    fn nxproxy_options_match_x2goclient_shape() {
+        let content = nxproxy_options_content(
+            Path::new("/home/alice/.sshboss-nx"),
+            Path::new("/home/alice/.sshboss-nx/S-alice-50-1_stD"),
+            "0123456789abcdef0123456789abcdef",
+            31001,
+            50,
+        )
+        .unwrap();
+        assert_eq!(
+            content,
+            "nx/nx,root=/home/alice/.sshboss-nx,connect=localhost,cookie=0123456789abcdef0123456789abcdef,port=31001,errors=/home/alice/.sshboss-nx/S-alice-50-1_stD/sessions:50"
+        );
+        assert_eq!(
+            nxproxy_session_argument(Path::new("/home/alice/.sshboss-nx/S-alice-50-1_stD/options"), 50).unwrap(),
+            "nx/nx,options=/home/alice/.sshboss-nx/S-alice-50-1_stD/options:50"
+        );
+    }
+
+    #[test]
+    fn nxproxy_builders_reject_unsafe_inputs() {
+        let root = Path::new("/tmp/nx");
+        assert!(nxproxy_options_content(root, root, "not-a-cookie", 31001, 50).is_err());
+        assert!(nxproxy_options_content(root, root, "0123456789abcdef0123456789abcdef", 0, 50).is_err());
+        assert!(nxproxy_options_content(root, root, "0123456789abcdef0123456789abcdef", 31001, 0).is_err());
+        assert!(nxproxy_options_content(Path::new("/tmp/a,b"), root, "0123456789abcdef0123456789abcdef", 31001, 50).is_err());
+        assert!(nxproxy_options_content(Path::new("/tmp/a\nb"), root, "0123456789abcdef0123456789abcdef", 31001, 50).is_err());
+        assert!(nxproxy_session_argument(Path::new("/tmp/a,b/options"), 50).is_err());
+        assert!(nxproxy_session_argument(Path::new("/tmp/options"), 0).is_err());
+    }
+
+    #[test]
+    fn nx_local_ports_offset_and_skip_session_ports() {
+        let ports = nx_local_port_candidates(30001, 31000, 31002);
+        assert_eq!(&ports[..3], &[31001, 31003, 31004]);
+        assert!(!ports.contains(&31000) && !ports.contains(&31002));
+        assert!(nx_local_port_candidates(65500, 0, 0).is_empty());
     }
 }

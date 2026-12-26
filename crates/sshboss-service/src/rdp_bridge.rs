@@ -6,6 +6,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use ironrdp_cliprdr::backend::ClipboardMessage;
+use ironrdp_svc::SvcMessage;
 use serde_json::Value;
 use sshboss_proto::kdrive_input::DesktopInputEvent;
 use sshboss_proto::rdp_input::RdpInputTranslator;
@@ -22,6 +24,7 @@ const VIEWER_LEASE: Duration = Duration::from_secs(60);
 enum Command {
     Input(DesktopInputEvent, oneshot::Sender<Result<(), &'static str>>),
     Release(oneshot::Sender<Result<(), &'static str>>),
+    Resize { width: u32, height: u32, reply: oneshot::Sender<Result<bool, &'static str>> },
 }
 
 // Keeping packet reads separate from response writes is essential: the read
@@ -33,6 +36,9 @@ trait SessionDriver: Send + 'static {
     fn input(&mut self, translator: &mut RdpInputTranslator, event: &DesktopInputEvent)
         -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
     fn release(&mut self, translator: &mut RdpInputTranslator) -> impl Future<Output = Result<(), ProtoError>> + Send;
+    fn resize(&mut self, width: u32, height: u32) -> impl Future<Output = Result<bool, ProtoError>> + Send;
+    fn apply_clipboard(&mut self, event: ClipboardMessage) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
+    fn apply_dvc(&mut self, messages: Vec<SvcMessage>) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
 }
 
 impl SessionDriver for RdpSession {
@@ -44,6 +50,26 @@ impl SessionDriver for RdpSession {
     }
     async fn release(&mut self, translator: &mut RdpInputTranslator) -> Result<(), ProtoError> {
         self.release_desktop_input(translator).await
+    }
+    async fn resize(&mut self, width: u32, height: u32) -> Result<bool, ProtoError> { self.resize(width, height).await }
+    async fn apply_clipboard(&mut self, event: ClipboardMessage) -> Result<RdpUpdate, ProtoError> {
+        self.apply_clipboard(event).await
+    }
+    async fn apply_dvc(&mut self, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+        self.apply_dvc_messages(messages).await
+    }
+}
+
+/// Outbound queues produced outside the packet loop: local OS clipboard
+/// events and microphone-capture dynamic-channel packets.
+pub struct RdpOutbound {
+    pub clipboard: Option<mpsc::Receiver<ClipboardMessage>>,
+    pub dvc: Option<mpsc::Receiver<Vec<SvcMessage>>>,
+}
+
+impl RdpOutbound {
+    pub fn empty() -> Self {
+        Self { clipboard: None, dvc: None }
     }
 }
 
@@ -71,6 +97,16 @@ impl RdpInput {
         result.await.map_err(|_| "RDP viewer is closed.")?
     }
 
+    /// Ask the server for a new desktop size. `Ok(false)` means the resize
+    /// could not be sent yet (Display Control not ready); the attempt is
+    /// logged by the session layer.
+    pub async fn resize(&self, width: u32, height: u32) -> Result<bool, &'static str> {
+        self.lease.send_replace(Instant::now());
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Command::Resize { width, height, reply })?;
+        result.await.map_err(|_| "RDP viewer is closed.")?
+    }
+
     fn enqueue(&self, command: Command) -> Result<(), &'static str> {
         match self.commands.try_send(command) {
             Ok(()) => Ok(()),
@@ -94,14 +130,14 @@ pub struct RdpBridge {
 }
 
 impl RdpBridge {
-    pub fn start(session: RdpSession) -> Self { Self::spawn(session, VIEWER_LEASE) }
+    pub fn start(session: RdpSession, outbound: RdpOutbound) -> Self { Self::spawn(session, outbound, VIEWER_LEASE) }
 
-    fn spawn<S: SessionDriver>(session: S, lease_duration: Duration) -> Self {
+    fn spawn<S: SessionDriver>(session: S, outbound: RdpOutbound, lease_duration: Duration) -> Self {
         let (commands, input) = mpsc::channel(INPUT_QUEUE);
         let (output, frames) = mpsc::channel(OUTPUT_QUEUE);
         let (stop, stop_rx) = watch::channel(false);
         let (lease, lease_rx) = watch::channel(Instant::now());
-        let task = tokio::spawn(run(session, input, output, stop_rx, lease_rx, lease_duration));
+        let task = tokio::spawn(run(session, outbound, input, output, stop_rx, lease_rx, lease_duration));
         Self { commands, frames, stop, lease, task: Some(task) }
     }
 
@@ -126,6 +162,7 @@ impl RdpBridge {
 
     pub async fn send_input(&self, value: &Value) -> Result<(), &'static str> { self.input().send(value).await }
     pub async fn release_input(&self) -> Result<(), &'static str> { self.input().release().await }
+    pub async fn resize(&self, width: u32, height: u32) -> Result<bool, &'static str> { self.input().resize(width, height).await }
 
     pub fn is_finished(&self) -> bool { self.task.as_ref().is_none_or(JoinHandle::is_finished) }
 
@@ -168,12 +205,26 @@ async fn command<S: SessionDriver>(session: &mut S, translator: &mut RdpInputTra
             let _ = reply.send(if ok { Ok(()) } else { Err("RDP input release failed; the viewer was closed.") });
             ok
         }
+        Command::Resize { width, height, reply } => {
+            match session.resize(width, height).await {
+                Ok(applied) => {
+                    let _ = reply.send(Ok(applied));
+                    true
+                }
+                Err(_) => {
+                    let _ = reply.send(Err("RDP resize failed; the viewer was closed."));
+                    false
+                }
+            }
+        }
     }
 }
 
-async fn run<S: SessionDriver>(mut session: S, mut commands: mpsc::Receiver<Command>, output: mpsc::Sender<RdpFrame>,
+async fn run<S: SessionDriver>(mut session: S, outbound: RdpOutbound, mut commands: mpsc::Receiver<Command>, output: mpsc::Sender<RdpFrame>,
                                mut stop: watch::Receiver<bool>, mut lease: watch::Receiver<Instant>, lease_duration: Duration) {
     let mut translator = RdpInputTranslator::default();
+    let mut clipboard_rx = outbound.clipboard;
+    let mut dvc_rx = outbound.dvc;
     let mut pending = None;
     let mut deadline = *lease.borrow_and_update() + lease_duration;
     loop {
@@ -188,6 +239,20 @@ async fn run<S: SessionDriver>(mut session: S, mut commands: mpsc::Receiver<Comm
                 value = commands.recv() => match value {
                     Some(value) => if !command(&mut session, &mut translator, value, &mut pending).await { break; },
                     None => break,
+                },
+                event = async { match &mut clipboard_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match event {
+                    Some(event) => match session.apply_clipboard(event).await {
+                        Ok(update) => if !consume_update(update, &mut pending) { break; },
+                        Err(_) => break,
+                    },
+                    None => clipboard_rx = None,
+                },
+                messages = async { match &mut dvc_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match messages {
+                    Some(messages) => match session.apply_dvc(messages).await {
+                        Ok(update) => if !consume_update(update, &mut pending) { break; },
+                        Err(_) => break,
+                    },
+                    None => dvc_rx = None,
                 },
                 changed = stop.changed() => if changed.is_err() || *stop.borrow_and_update() { break; },
                 changed = lease.changed() => if changed.is_err() { break; } else { deadline = *lease.borrow_and_update() + lease_duration; },
@@ -208,6 +273,20 @@ async fn run<S: SessionDriver>(mut session: S, mut commands: mpsc::Receiver<Comm
                 value = commands.recv() => match value {
                     Some(value) => if !command(&mut session, &mut translator, value, &mut pending).await { break; },
                     None => break,
+                },
+                event = async { match &mut clipboard_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match event {
+                    Some(event) => match session.apply_clipboard(event).await {
+                        Ok(update) => if !consume_update(update, &mut pending) { break; },
+                        Err(_) => break,
+                    },
+                    None => clipboard_rx = None,
+                },
+                messages = async { match &mut dvc_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match messages {
+                    Some(messages) => match session.apply_dvc(messages).await {
+                        Ok(update) => if !consume_update(update, &mut pending) { break; },
+                        Err(_) => break,
+                    },
+                    None => dvc_rx = None,
                 },
                 _ = output.closed() => break,
                 changed = stop.changed() => if changed.is_err() || *stop.borrow_and_update() { break; },
@@ -252,6 +331,18 @@ mod tests {
             let _ = self.activity.send("release");
             Ok(())
         }
+        async fn resize(&mut self, _: u32, _: u32) -> Result<bool, ProtoError> {
+            let _ = self.activity.send("resize");
+            Ok(true)
+        }
+        async fn apply_clipboard(&mut self, _: ClipboardMessage) -> Result<RdpUpdate, ProtoError> {
+            let _ = self.activity.send("clipboard");
+            Ok(RdpUpdate::NoFrame)
+        }
+        async fn apply_dvc(&mut self, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+            let _ = self.activity.send("dvc");
+            Ok(RdpUpdate::NoFrame)
+        }
     }
 
     fn fixture() -> (Fixture, mpsc::Sender<u64>, mpsc::UnboundedReceiver<&'static str>, oneshot::Receiver<()>) {
@@ -264,7 +355,7 @@ mod tests {
     #[tokio::test]
     async fn bridge_delivers_frames_orders_input_and_closes_the_connection() {
         let (session, updates, mut activity, dropped) = fixture();
-        let mut bridge = RdpBridge::spawn(session, Duration::from_secs(5));
+        let mut bridge = RdpBridge::spawn(session, RdpOutbound::empty(), Duration::from_secs(5));
         updates.send(7).await.unwrap();
         let frame = tokio::time::timeout(Duration::from_secs(2), bridge.frames.recv()).await.unwrap().unwrap();
         assert_eq!(frame.sequence, 7);
@@ -278,9 +369,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bridge_forwards_resize_and_outbound_clipboard_events() {
+        let (session, _updates, mut activity, dropped) = fixture();
+        let (clipboard_tx, clipboard_rx) = mpsc::channel(4);
+        let outbound = RdpOutbound { clipboard: Some(clipboard_rx), dvc: None };
+        let bridge = RdpBridge::spawn(session, outbound, Duration::from_secs(5));
+        assert!(bridge.resize(1280, 800).await.unwrap());
+        assert_eq!(activity.recv().await, Some("resize"));
+        clipboard_tx
+            .send(ClipboardMessage::SendInitiateCopy(Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(activity.recv().await, Some("clipboard"));
+        bridge.close().await;
+        tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn overflowing_input_closes_the_bridge_instead_of_losing_releases() {
         let (session, _updates, _activity, dropped) = fixture();
-        let bridge = RdpBridge::spawn(session, Duration::from_secs(5));
+        let bridge = RdpBridge::spawn(session, RdpOutbound::empty(), Duration::from_secs(5));
         for _ in 0..INPUT_QUEUE {
             let (reply, _rx) = oneshot::channel();
             assert!(bridge.input().enqueue(Command::Release(reply)).is_ok());
@@ -293,7 +401,7 @@ mod tests {
     #[tokio::test]
     async fn abandoned_viewer_expires_and_drops_the_connection() {
         let (session, _updates, _activity, dropped) = fixture();
-        let _bridge = RdpBridge::spawn(session, Duration::from_millis(50));
+        let _bridge = RdpBridge::spawn(session, RdpOutbound::empty(), Duration::from_millis(50));
         tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().unwrap();
     }
 }
@@ -316,7 +424,10 @@ pub(crate) fn test_bridge(frame: RdpFrame) -> RdpBridge {
         async fn process(&mut self, frame: RdpFrame) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::Frame(frame)) }
         async fn input(&mut self, _: &mut RdpInputTranslator, _: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
         async fn release(&mut self, _: &mut RdpInputTranslator) -> Result<(), ProtoError> { Ok(()) }
+        async fn resize(&mut self, _: u32, _: u32) -> Result<bool, ProtoError> { Ok(true) }
+        async fn apply_clipboard(&mut self, _: ClipboardMessage) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
+        async fn apply_dvc(&mut self, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
     }
     let (keep_open, wait) = tokio::sync::watch::channel(false);
-    RdpBridge::spawn(FrameFixture { frame: Some(frame), keep_open, wait }, Duration::from_secs(60))
+    RdpBridge::spawn(FrameFixture { frame: Some(frame), keep_open, wait }, RdpOutbound::empty(), Duration::from_secs(60))
 }

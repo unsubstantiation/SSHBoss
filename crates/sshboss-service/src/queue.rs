@@ -1354,7 +1354,7 @@ impl QueueManager {
                         }
                     }
                 };
-                match outcome {
+                let result = match outcome {
                     Some(Ok(_)) => Ok(()),
                     Some(Err(error)) => Err(format!("Captured upload incomplete: {error}")),
                     None => {
@@ -1364,7 +1364,13 @@ impl QueueManager {
                         Err(format!("Captured upload incomplete: cancelled; destination may exist. Capture retained for inspection.{}",
                             saved.err().map(|e| format!(" State persistence failed: {e}")).unwrap_or_default()))
                     }
-                }
+                };
+                // This task stays in the queue history with its handle; at a
+                // terminal state it must not keep the record lease, or the
+                // recovery panel cannot open the record to inspect or retire
+                // it until the history is cleared.
+                operation.release_lease_at_terminal_state();
+                result
             },
             QueueJob::RemoteDownload {
                 session,

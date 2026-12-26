@@ -15,7 +15,8 @@
       "backgroundTransfers": true,
       "sshAgent": true,
       "gssapi": true,
-      "gssapiKex": false,
+      "gssapiKex": true,
+      "nx3": true,
       "biometrics": true
     },
     "windows": {
@@ -33,7 +34,8 @@
       "backgroundTransfers": true,
       "sshAgent": true,
       "gssapi": true,
-      "gssapiKex": false,
+      "gssapiKex": true,
+      "nx3": true,
       "biometrics": true
     },
     "android": {
@@ -52,6 +54,7 @@
       "sshAgent": false,
       "gssapi": false,
       "gssapiKex": false,
+      "nx3": false,
       "biometrics": true
     }
   }

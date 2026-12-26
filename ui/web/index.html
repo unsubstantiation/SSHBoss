@@ -761,6 +761,9 @@
               <div class="field-stack"><label for="prefSpeed">Speed limit (KiB/s):</label>
                 <input type="number" id="prefSpeed" class="input-field" value="0">
               </div>
+              <div class="field-stack"><label for="prefVaultAutoLock">Lock vault after idle minutes (0 = never):</label>
+                <input type="number" id="prefVaultAutoLock" class="input-field" value="0" min="0" max="1440">
+              </div>
               <div class="field-stack"><label for="prefFilemask">File mask:</label>
                 <input type="text" id="prefFilemask" class="input-field" placeholder="e.g. *.txt|*.bak (empty = every file)">
               </div>
@@ -898,7 +901,7 @@
         <button type="button" class="modal-close" data-close-modal="remoteDesktopModal" aria-label="Close">&#10005;</button>
       </div>
       <div class="modal-body">
-        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp) rides the SSH tunnel when a jump is configured. The built-in X2Go KDrive viewer is experimental and requires the KDrive server backend; NX support has been removed.</div>
+        <div class="hint">Open a desktop session on the remote host. RDP (3389, xrdp) rides the SSH tunnel when a jump is configured. X2Go offers the experimental built-in KDrive viewer, or an NX session rendered by a local nxproxy window (needs an nxproxy binary on this computer).</div>
         <div class="dialog-section">
           <div class="dialog-section-title">Target Session &amp; Protocol</div>
           <div class="form-grid-2">
@@ -908,7 +911,7 @@
             <div class="field-stack"><label for="remoteDesktopKind">Kind:</label>
               <select id="remoteDesktopKind" class="select-field" data-remote-desktop-change="kind">
                 <option value="rdp">RDP</option>
-                <option value="x2go">X2Go / KDrive — experimental viewer</option>
+                <option value="x2go">X2Go desktop</option>
               </select>
             </div>
             <div class="field-stack"><label for="remoteDesktopHost">Host:</label><input type="text" id="remoteDesktopHost" class="input-field" data-remote-desktop-selection-input placeholder="127.0.0.1 (empty = session host)"></div>
@@ -923,6 +926,12 @@
           <div class="form-row"><label>X2Go session:</label>
             <select id="x2goSessionSelect" class="select-field">
               <option value="">Start new X2Go session</option>
+            </select>
+          </div>
+          <div class="form-row"><label>X2Go backend:</label>
+            <select id="x2goBackendSelect" class="select-field" data-remote-desktop-change="backend">
+              <option value="kdrive">KDrive (built-in viewer)</option>
+              <option value="nx">NX (nxproxy window)</option>
             </select>
           </div>
           <div class="form-row"><label>X2Go options:</label>
@@ -1502,6 +1511,7 @@
                 </select>
               </div>
               <div class="field-stack"><label for="siteS3SessionToken">Session token:</label><input type="password" id="siteS3SessionToken" class="input-field" placeholder="(not stored by default)" autocomplete="new-password"></div>
+              <div class="field-stack"><label for="siteS3TokenExpiry">Session token expiry:</label><input type="datetime-local" id="siteS3TokenExpiry" class="input-field" step="1"><p class="hint" id="siteS3TokenExpiryHint" style="display:none"></p></div>
               <div class="field-stack"><label for="siteS3StorageClass">Storage class:</label>
                 <select id="siteS3StorageClass" class="select-field">
                   <option value="">Default</option>
@@ -2280,6 +2290,7 @@
           </div>
           <div class="checkbox-grid">
             <label class="checkbox-row"><input type="checkbox" id="transferResume" checked> <span>Resume a part-transferred file</span></label>
+            <label class="checkbox-row"><input type="checkbox" id="transferCaptureUpload"> <span>Retain an encrypted copy of S3 uploads for recovery (files up to 16 MiB)</span></label>
             <label class="checkbox-row"><input type="checkbox" id="transferPreserveTime" checked> <span>Preserve the modification time</span></label>
             <label class="checkbox-row"><input type="checkbox" id="transferNewerOnly"> <span>Skip files the destination already has newer</span></label>
             <label class="checkbox-row"><input type="checkbox" id="transferAppend"> <span>Append to the destination instead of replacing it (SFTP)</span></label>

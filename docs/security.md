@@ -20,8 +20,12 @@ Three rules apply everywhere:
 ## Vault
 
 The vault password is never stored. The vault's key is derived from it and held
-in memory only until you lock the vault or exit. There is no idle auto-lock. See
-[vault and backup](vault-and-backup.md) for formats and recovery.
+in memory only until you lock the vault or exit. Optionally, preferences can
+lock the vault automatically after a number of idle minutes (0 = never): the
+lock applies on the next request once the limit has passed, and like locking
+by hand it disconnects every session; while transfers or a remote
+external-editor upload are pending it waits until they finish.
+See [vault and backup](vault-and-backup.md) for formats and recovery.
 
 | Risk | What limits it | What remains |
 | --- | --- | --- |
@@ -101,8 +105,15 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 - **Delegation** is off by default. A server you delegate to can act as you until
   the ticket expires.
 - Mutual authentication is required.
-- GSSAPI key exchange is refused, as is any Kerberos request on Android. Neither
-  falls back.
+- GSSAPI key exchange (RFC 4462, `AuthGSSAPIKEX`) is supported where a Kerberos
+  runtime exists, and refused on Android. It is negotiated only when you turn
+  it on; a server that does not offer it falls back to ordinary key exchange.
+  The GSS context authenticates the server and the exchange hash; a host key
+  the server presents during the exchange is still checked as usual, and
+  every supported host key algorithm except the Kerberos-only `null` one
+  requires it. Group-exchange GSS methods and the `gssapi-keyex` auth method
+  are not implemented; after a GSSAPI key exchange, log in with
+  `gssapi-with-mic` or another method as usual.
 - `LogicalHostName` changes the service name, not the address. SSHBoss does not
   warn when the two differ.
 
@@ -110,8 +121,11 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 
 - A token is saved only if you choose to keep it on a site. It is then in the
   vault, and in full backups. The session interchange export refuses it.
-- SSHBoss does not track or renew expiry. When requests start to fail, reopen the
-  tab with a new token.
+- You can record when the token expires on the site settings. SSHBoss then
+  refuses S3 operations with a clear error once that moment passes, instead of
+  failing with provider 403s — but it does not renew the token for you: paste a
+  renewed token (and its expiry) to continue. A token with no recorded expiry
+  is used until the provider rejects it.
 - After you close a tab, a running transfer or pending conflict can still hold
   the token. Finish or cancel those, or revoke the token at the provider.
 
@@ -123,4 +137,6 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 - S3 tokens are not tested against a live token service.
 - Physical Android devices, Android share providers and most third-party
   servers.
-- The master key cannot be rotated.
+- Changing the vault password re-wraps the vault's key under the new password;
+  the key itself never changes, so a leaked vault key stays valid until every
+  stored secret behind it has itself been rotated.

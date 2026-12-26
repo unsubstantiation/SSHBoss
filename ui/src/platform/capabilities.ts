@@ -30,6 +30,7 @@ const HOST_CAPABILITY_FLAGS = [
   'sshAgent',
   'gssapi',
   'gssapiKex',
+  'nx3',
   'biometrics',
 ] as const satisfies readonly (keyof HostCapabilitiesResponse)[];
 
@@ -68,6 +69,7 @@ export function hostCapabilities(response: unknown = null): HostCapabilities {
     sshAgent: candidate.sshAgent as boolean,
     gssapi: candidate.gssapi as boolean,
     gssapiKex: candidate.gssapiKex as boolean,
+    nx3: candidate.nx3 as boolean,
     biometrics: candidate.biometrics as boolean,
   };
 }
@@ -104,6 +106,7 @@ function unavailableHostCapabilities(): HostCapabilities {
     sshAgent: false,
     gssapi: false,
     gssapiKex: false,
+    nx3: false,
     biometrics: false,
   };
 }
@@ -145,6 +148,9 @@ export function hostDifferenceReason(
   }
   if (capability === 'gssapiKex' && !caps.gssapiKex) {
     return 'GSSAPI key exchange is not supported; leave it off or the connection is refused.';
+  }
+  if (capability === 'nx3' && !caps.nx3) {
+    return 'NX sessions need a local nxproxy binary (X2Go Client or the nxproxy package); this build cannot open them.';
   }
   return null;
 }

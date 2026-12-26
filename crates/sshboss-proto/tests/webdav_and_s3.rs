@@ -345,6 +345,9 @@ async fn handle_mock_dav(
             if pre_code != StatusCode::OK {
                 return pre_code.into_response();
             }
+            if !guard.items.contains_key(&path) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if let (Ok(doc), Some(res)) = (
                 roxmltree::Document::parse(&xml_str),
                 guard.items.get_mut(&path),
@@ -1107,6 +1110,34 @@ async fn handle_mock_s3(
     }
 }
 
+
+#[tokio::test]
+async fn s3_expired_session_token_is_refused_before_any_request_is_sent() {
+    let pki = common::generate_test_tls_pki(2);
+    let state = Arc::new(Mutex::new(MockS3State::new()));
+    let port = spawn_https_router(Router::new().fallback(handle_mock_s3).with_state(Arc::clone(&state)), &pki).await;
+    let base = |expires_at_ms: Option<u64>| S3ConnectConfig {
+        use_https: true, host: "localhost".into(), port,
+        region: Some("us-east-1".into()), access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+        secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+        session_token: Some(Zeroizing::new("sts-token".into())),
+        session_token_expires_at_ms: expires_at_ms,
+        path_style: true,
+        tls: TlsSettings { pinned_public_key: Some(pki.server_spki_pin.clone()),
+            ca_cert_pem: Some(pki.ca_cert_pem.clone()), ..Default::default() },
+        ..Default::default()
+    };
+    // An expired token is refused locally with a clear message instead of
+    // reaching the provider as an opaque 403.
+    let expired = S3Session::connect(base(Some(1_000_000)), None, 0).await.unwrap();
+    let error = expired.list_dir("/").await.unwrap_err();
+    assert!(error.to_string().contains("session token expired"), "{error}");
+    // A token expiring in the future, or with no recorded expiry, is used.
+    let fresh = S3Session::connect(base(Some(u64::MAX / 2)), None, 0).await.unwrap();
+    fresh.list_dir("/").await.unwrap();
+    let untracked = S3Session::connect(base(None), None, 0).await.unwrap();
+    untracked.list_dir("/").await.unwrap();
+}
 
 #[tokio::test]
 async fn s3_conditional_multipart_refuses_ambiguous_published_result() {
@@ -2406,4 +2437,321 @@ async fn s3_copy_object_http_200_embedded_error_and_broken_version_pagination_fa
         assert!(err.contains(expected), "{scenario}: {err}");
     }
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn s3_chmod_and_mtime_attempt_metadata_copy_and_surface_missing_objects() {
+    let pki = common::generate_test_tls_pki(2);
+    let state = Arc::new(Mutex::new(MockS3State::new()));
+    let port = spawn_https_router(
+        Router::new()
+            .fallback(handle_mock_s3)
+            .with_state(Arc::clone(&state)),
+        &pki,
+    )
+    .await;
+    let s3 = S3Session::connect(
+        S3ConnectConfig {
+            use_https: true,
+            host: "localhost".into(),
+            port,
+            region: Some("us-east-1".into()),
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+            path_style: true,
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/alpha-bucket/dir/note.txt",
+        b"meta me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+
+    // chmod attempts a metadata-replace self-copy carrying the mode.
+    s3.chmod("/alpha-bucket/dir/note.txt", 0o600).await.unwrap();
+    let headers = state.lock().await.last_write_headers.clone();
+    assert_eq!(
+        headers.get("x-amz-meta-sshmode").map(String::as_str),
+        Some("0600"),
+        "{headers:?}"
+    );
+    assert_eq!(
+        headers.get("x-amz-metadata-directive").map(String::as_str),
+        Some("REPLACE")
+    );
+    let content = download_bytes(
+        &s3,
+        "/alpha-bucket/dir/note.txt",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(content, b"meta me");
+
+    // mtime attempts the same with the unix timestamp metadata.
+    s3.set_mtime("/alpha-bucket/dir/note.txt", 1_700_000_000)
+        .await
+        .unwrap();
+    let headers = state.lock().await.last_write_headers.clone();
+    assert_eq!(
+        headers.get("x-amz-meta-sshmtime").map(String::as_str),
+        Some("1700000000")
+    );
+
+    // A missing object is surfaced after the HEAD attempt, not refused
+    // up front.
+    let missing = s3
+        .chmod("/alpha-bucket/dir/absent.txt", 0o644)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("No such S3 object"), "{missing}");
+    s3.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn webdav_chmod_and_mtime_proppatch_attempts_are_accepted_by_mock() {
+    let pki = common::generate_test_tls_pki(1);
+    let store = Arc::new(Mutex::new(MockDavStore::new()));
+    let router = Router::new()
+        .fallback(handle_mock_dav)
+        .with_state(Arc::clone(&store));
+    let port = spawn_https_router(router, &pki).await;
+    let dav = WebDavSession::connect(
+        WebDavConnectConfig {
+            scheme: ProtocolScheme::Webdavs,
+            host: "localhost".to_string(),
+            port,
+            base_path: "/dav".to_string(),
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                min_version: Some(TlsVersion::Tls13),
+                max_version: Some(TlsVersion::Tls13),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(&dav, "/note.txt", b"dav meta", TransferRequest::default())
+        .await
+        .unwrap();
+
+    // chmod attempts a DAV:permissions PROPPATCH (r/w/d from owner bits).
+    dav.chmod("/note.txt", 0o600).await.unwrap();
+    let guard = store.lock().await;
+    let recorded = guard
+        .items
+        .values()
+        .filter_map(|r| r.props.get("permissions"))
+        .next()
+        .expect("mock recorded a permissions PROPPATCH");
+    assert_eq!(recorded, "rwd");
+    // Release the store before the next request: the mock handler needs
+    // the same lock to answer it, so holding the guard across the await
+    // below would deadlock the test.
+    drop(guard);
+
+    // mtime PROPPATCH succeeds against the multistatus mock.
+    dav.set_mtime("/note.txt", 1_700_000_000).await.unwrap();
+
+    // Missing objects surface the server's 404.
+    let missing = dav
+        .chmod("/absent.txt", 0o644)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("No such file or directory"), "{missing}");
+    dav.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn webdav_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let pki = common::generate_test_tls_pki(7);
+    let store = Arc::new(Mutex::new(MockDavStore::new()));
+    let router = Router::new()
+        .fallback(handle_mock_dav)
+        .with_state(Arc::clone(&store));
+    let port = spawn_https_router(router, &pki).await;
+    let dav = WebDavSession::connect(
+        WebDavConnectConfig {
+            scheme: ProtocolScheme::Webdavs,
+            host: "localhost".to_string(),
+            port,
+            base_path: "/dav".to_string(),
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                min_version: Some(TlsVersion::Tls13),
+                max_version: Some(TlsVersion::Tls13),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(&dav, "/src.txt", b"move me", TransferRequest::default())
+        .await
+        .unwrap();
+    upload_bytes(&dav, "/taken.txt", b"mine", TransferRequest::default())
+        .await
+        .unwrap();
+
+    let same = dav
+        .rename_no_replace("/src.txt", "/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = dav
+        .rename_no_replace("/src.txt", "/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(&dav, "/src.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert_eq!(
+        download_bytes(&dav, "/taken.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"mine"
+    );
+
+    dav.rename_no_replace("/src.txt", "/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(&dav, "/moved.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert!(dav.stat("/src.txt").await.unwrap().is_none());
+    dav.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn s3_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let pki = common::generate_test_tls_pki(8);
+    let state = Arc::new(Mutex::new(MockS3State::new()));
+    let port = spawn_https_router(
+        Router::new()
+            .fallback(handle_mock_s3)
+            .with_state(Arc::clone(&state)),
+        &pki,
+    )
+    .await;
+    let s3 = S3Session::connect(
+        S3ConnectConfig {
+            use_https: true,
+            host: "localhost".into(),
+            port,
+            region: Some("us-east-1".into()),
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+            path_style: true,
+            tls: TlsSettings {
+                pinned_public_key: Some(pki.server_spki_pin.clone()),
+                ca_cert_pem: Some(pki.ca_cert_pem.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/alpha-bucket/dir/src.txt",
+        b"move me",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+    upload_bytes(
+        &s3,
+        "/alpha-bucket/dir/taken.txt",
+        b"mine",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+
+    let same = s3
+        .rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = s3
+        .rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/src.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"move me"
+    );
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/taken.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"mine"
+    );
+
+    s3.rename_no_replace("/alpha-bucket/dir/src.txt", "/alpha-bucket/dir/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(
+            &s3,
+            "/alpha-bucket/dir/moved.txt",
+            TransferRequest::default()
+        )
+        .await
+        .unwrap(),
+        b"move me"
+    );
+    assert!(s3.stat("/alpha-bucket/dir/src.txt").await.unwrap().is_none());
+    s3.close().await.unwrap();
 }

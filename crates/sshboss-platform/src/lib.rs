@@ -53,6 +53,9 @@ pub mod gui_os;
 pub mod harness_os;
 pub mod terminal;
 pub mod watcher;
+pub mod nx_backends;
+#[cfg(feature = "rdp-backends")]
+pub mod rdp_backends;
 
 #[cfg(any(not(windows), test))]
 fn is_executable_file(path: &Path) -> bool {

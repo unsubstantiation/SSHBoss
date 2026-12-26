@@ -123,7 +123,7 @@ async fn x2go_bridge_endpoints_poll_write_and_close_the_right_tab() {
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, mut server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
-    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
+    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)) });
     let missing = svc.dispatch(request("GET", "/api/x2go/poll?tab=8", json!({})));
     assert_eq!(missing.status, 400);
     let mut header = [0u8; sshboss_proto::kdrive_wire::SERVER_HEADER_SIZE];
@@ -169,13 +169,13 @@ async fn x2go_reopen_reaps_finished_abandoned_bridge() {
     let (client, server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
     svc.state.lock().unwrap().x2go.insert(7, X2GoRegistered {
-        generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal),
+        generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)),
     });
     drop(server);
     cleanup.await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if svc.state.lock().unwrap().x2go.get(&7).unwrap().bridge.is_finished() { break; }
+            if svc.state.lock().unwrap().x2go.get_mut(&7).unwrap().viewer.is_finished() { break; }
             tokio::task::yield_now().await;
         }
     }).await.unwrap();
@@ -192,7 +192,7 @@ async fn x2go_reopen_waits_for_cancelled_suspend_cleanup() {
     let (started, observed) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();
     svc.state.lock().unwrap().x2go.insert(7, X2GoRegistered {
-        generation: "1".into(), bridge: x2go_bridge::test_blocked_bridge(client, started, wait),
+        generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_blocked_bridge(client, started, wait)),
     });
     let other = svc.clone();
     let request = tokio::spawn(async move {
@@ -220,7 +220,7 @@ async fn closing_a_tab_releases_its_x2go_bridge() {
     let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
     let (client, _server) = tokio::io::duplex(1024);
     let (signal, cleanup) = tokio::sync::oneshot::channel();
-    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), bridge: x2go_bridge::test_bridge(client, signal) });
+    svc.state.lock().expect("state mutex").x2go.insert(7, X2GoRegistered { generation: "1".into(), viewer: X2GoViewer::KDrive(x2go_bridge::test_bridge(client, signal)) });
     let reply = svc.dispatch(ApiEnvelope { method:"POST".into(), path:"/api/tabs/close".into(), body:json!({"tab":7}) });
     assert_eq!(reply.status, 200);
     assert!(tokio::time::timeout(std::time::Duration::from_secs(2), cleanup).await.unwrap().is_ok());
@@ -2210,6 +2210,67 @@ async fn editor_create_only_refuses_racing_destination_and_deleted_original() {
     let deleted = svc.dispatch_async(post(json!({"tab":id,"path":"/deleted.txt","content":"stale","base_etag":"\"old\""}))).await;
     assert_eq!(deleted.status, 409, "{}", deleted.payload);
     assert!(session.bytes_of("/deleted.txt").is_none());
+}
+
+/// On a protocol without server ETags the built-in editor hands back the
+/// checksum of the bytes it read, and the save publishes a staged
+/// replacement only while that checksum still matches the destination:
+/// a missing or stale checksum refuses and leaves the file (and no staged
+/// sibling) behind, and a save-as conflict carries the destination's
+/// checksum for the confirmed retry.
+#[tokio::test]
+async fn editor_checksum_save_replaces_only_the_version_that_was_read() {
+    use sshboss_proto::RemoteSession as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = unlocked_service(tmp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    let session = Arc::new(MockSession::new());
+    session.set_scheme(ProtocolScheme::Sftp);
+    session.add_file("/edit.txt", b"original");
+    let id = insert_remote_tab(&svc, session.clone(), &tmp.path().to_string_lossy());
+    let read = || ApiEnvelope { method: "GET".into(), path: format!("/api/remote/edit?tab={id}&path=%2Fedit.txt"), body: json!({}) };
+    let post = |body| ApiEnvelope { method: "POST".into(), path: "/api/remote/save".into(), body };
+    macro_rules! assert_no_stage_left {
+        () => {
+            assert!(
+                session.list_dir("/").await.unwrap().iter()
+                    .all(|entry| !entry.name.contains("sshboss-edit")),
+                "a staged editor replacement was left behind"
+            )
+        };
+    }
+    let opened = svc.dispatch_async(read()).await;
+    assert_eq!(opened.status, 200, "{}", opened.payload);
+    assert!(opened.payload["info"]["etag"].is_null(), "{}", opened.payload);
+    let original_checksum = sshboss_crypto::digests::sha256_hex(b"original");
+    assert_eq!(opened.payload["info"]["checksum_sha256"], original_checksum);
+    // Without the checksum the save is refused, version or no version.
+    let unguarded = svc.dispatch_async(post(json!({"tab":id,"path":"/edit.txt","content":"unguarded"}))).await;
+    assert_ne!(unguarded.status, 200);
+    assert_eq!(session.bytes_of("/edit.txt").as_deref(), Some(b"original".as_slice()));
+    // Another writer replaces the file: the stale checksum refuses and the
+    // staged replacement is cleaned up rather than published over it.
+    session.add_file("/edit.txt", b"other writer");
+    let stale = svc.dispatch_async(post(json!({"tab":id,"path":"/edit.txt","content":"stale","base_checksum":original_checksum}))).await;
+    assert_ne!(stale.status, 200, "{}", stale.payload);
+    assert_eq!(session.bytes_of("/edit.txt").as_deref(), Some(b"other writer".as_slice()));
+    assert_no_stage_left!();
+    // Reloading takes the new checksum, and that save goes through.
+    let reopened = svc.dispatch_async(read()).await;
+    assert_eq!(reopened.status, 200, "{}", reopened.payload);
+    let saved = svc.dispatch_async(post(json!({"tab":id,"path":"/edit.txt","content":"editor","base_checksum":reopened.payload["info"]["checksum_sha256"] }))).await;
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    assert_eq!(saved.payload["needs_reload"], true);
+    assert_eq!(session.bytes_of("/edit.txt").as_deref(), Some(b"editor".as_slice()));
+    assert_no_stage_left!();
+    // A save-as onto the same name reports the destination checksum, and
+    // confirming with it replaces exactly the version that was checked.
+    let conflict = svc.dispatch_async(post(json!({"tab":id,"path":"/edit.txt","content":"replacement","create_only":true}))).await;
+    assert_eq!(conflict.status, 409, "{}", conflict.payload);
+    assert_eq!(conflict.payload["conflict_checksum"], sshboss_crypto::digests::sha256_hex(b"editor"));
+    let confirmed = svc.dispatch_async(post(json!({"tab":id,"path":"/edit.txt","content":"replacement","base_checksum":conflict.payload["conflict_checksum"] }))).await;
+    assert_eq!(confirmed.status, 200, "{}", confirmed.payload);
+    assert_eq!(session.bytes_of("/edit.txt").as_deref(), Some(b"replacement".as_slice()));
+    assert_no_stage_left!();
 }
 
 #[test]

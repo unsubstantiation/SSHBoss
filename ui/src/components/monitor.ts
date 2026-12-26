@@ -850,6 +850,22 @@ export class ServerMonitor {
     const snap = sample.status === 'ok' ? sample.snapshot : null;
     const valid = (value: number | null | undefined): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
     const series = this.history.get(sample.tab) ?? [];
+    if (series.length === 0 && sample.history) {
+      // Seed from the backend's persisted history (first poll after a
+      // launch or tab selection), so the chart shows the last 15 minutes
+      // again instead of starting empty.
+      type HistoryEntry = { time: number; cpu: number | null; mem: number | null; disk: number | null };
+      const byTime = new Map<number, HistoryEntry>();
+      for (const field of ['cpu', 'mem', 'disk'] as const) {
+        for (const point of sample.history[field] ?? []) {
+          if (!Number.isFinite(point.t) || !Number.isFinite(point.v) || point.t < now - 15 * 60_000) continue;
+          const entry = byTime.get(point.t) ?? { time: point.t, cpu: null, mem: null, disk: null };
+          entry[field] = point.v;
+          byTime.set(point.t, entry);
+        }
+      }
+      series.push(...[...byTime.values()].sort((a, b) => a.time - b.time));
+    }
     const previous = series[series.length - 1];
     if (previous && now - previous.time > Math.max(2 * (this.interval + this.timeout) * 1000, 10_000)) {
       series.push({ time: previous.time + 1, cpu: null, mem: null, disk: null });
@@ -872,7 +888,7 @@ export class ServerMonitor {
     select.dataset.monitorFocus = `${id}:history`;
     select.addEventListener('change', () => { this.historyMinutes = Number(select.value); this.renderContent(); });
     label.append(select); section.append(label);
-    section.append(this.element('p', 'hint', this.t('Session-only history, up to 15 minutes or 900 samples per server. Gaps indicate unavailable data.')));
+    section.append(this.element('p', 'hint', this.t('History is saved on this device and kept for the last 15 minutes per server, across restarts. Gaps indicate unavailable data.')));
     const series = this.history.get(id) ?? [];
     const end = Date.now(); const start = end - this.historyMinutes * 60_000;
     const points = series.filter(point => point.time >= start && point.time <= end);

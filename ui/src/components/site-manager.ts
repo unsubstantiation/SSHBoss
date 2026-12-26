@@ -65,6 +65,7 @@ export interface SiteRecord {
   other_local_dir?: string;
   has_proxy_password?: boolean;
   has_s3_session_token?: boolean;
+  s3_session_token_expires_at?: number | null;
   tunnel?: boolean;
   tunnel_host?: string;
   tunnel_port?: number | string;
@@ -742,6 +743,31 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         ? t('(stored - leave empty to use the saved one)')
         : t('(not stored by default)');
     }
+    if ($('siteS3TokenExpiry')) {
+      const expiryMs = typeof site.s3_session_token_expires_at === 'number' && site.s3_session_token_expires_at > 0
+        ? site.s3_session_token_expires_at : 0;
+      const expiryInput = $('siteS3TokenExpiry')!;
+      if (expiryMs > 0) {
+        const d = new Date(expiryMs);
+        const pad = (n: number): string => String(n).padStart(2, '0');
+        expiryInput.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      } else {
+        expiryInput.value = '';
+      }
+      const hint = $('siteS3TokenExpiryHint');
+      if (hint) {
+        if (expiryMs > 0) {
+          const when = new Date(expiryMs).toLocaleString();
+          hint.textContent = expiryMs <= Date.now()
+            ? t('Session token expired {date}; S3 operations are refused until a renewed token is saved.', { date: when })
+            : t('Session token expires {date}.', { date: when });
+          hint.style.display = '';
+        } else {
+          hint.textContent = '';
+          hint.style.display = 'none';
+        }
+      }
+    }
     if ($('siteS3StorageClass')) $('siteS3StorageClass')!.value = site.s3_storage_class || '';
     if ($('siteS3Acl')) $('siteS3Acl')!.value = site.s3_acl || '';
     if ($('siteS3Sse')) $('siteS3Sse')!.value = site.s3_sse_algorithm || '';
@@ -840,6 +866,8 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     const altPort = rawAltPort.trim() === ''
       ? primaryPort : portFieldValue(rawAltPort, defaultPort($('siteProtocol')!.value));
     const sessionToken = valOf('siteS3SessionToken');
+    const tokenExpiryRaw = valOf('siteS3TokenExpiry').trim();
+    const tokenExpiryMs = tokenExpiryRaw ? Date.parse(tokenExpiryRaw) : NaN;
     return {
       protocol: $('siteProtocol')!.value,
       host: $('siteHost')!.value.trim(),
@@ -923,6 +951,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       x2go_command: valOf('siteX2goCommand').trim(),
       preset: valOf('sitePreset').trim(),
       ...(sessionToken ? { s3_session_token: sessionToken } : {}),
+      // Always sent (null clears): the input is loaded from the stored
+      // expiry, so an unchanged form round-trips it, while clearing the
+      // input deliberately drops it instead of resurrecting the old value.
+      s3_session_token_expires_at: Number.isFinite(tokenExpiryMs) && tokenExpiryMs > 0 ? Math.floor(tokenExpiryMs) : null,
       tunnel_error: siteTunnelError,
     };
   }

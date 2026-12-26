@@ -110,7 +110,7 @@ pub struct UploadOperation {
     path: PathBuf,
     identity: String,
     vault: Arc<dyn SecretVault>,
-    _lease: UploadLease,
+    _lease: Option<UploadLease>,
     sealed_capture: Vec<u8>,
     snapshot: UploadSnapshot,
     state: PublicationState,
@@ -151,7 +151,7 @@ impl UploadOperation {
             Ok(_) => return Err("Upload operation already exists; recover it instead.".into()),
         }
         let sealed_capture = snapshot.seal(identity, vault.as_ref())?;
-        let mut operation = Self { path, identity: identity.into(), vault, _lease: lock,
+        let mut operation = Self { path, identity: identity.into(), vault, _lease: Some(lock),
             sealed_capture, snapshot, state: PublicationState::Prepared, poisoned: false };
         operation.persist(PublicationState::Prepared)?;
         Ok(operation)
@@ -177,11 +177,24 @@ impl UploadOperation {
         };
         let sealed_capture = plaintext[header..].to_vec();
         let snapshot = UploadSnapshot::restore(&sealed_capture, identity, vault.as_ref())?;
-        Ok(Self { path, identity: identity.into(), vault, _lease: lock,
+        Ok(Self { path, identity: identity.into(), vault, _lease: Some(lock),
             sealed_capture, snapshot, state, poisoned: false })
     }
 
     pub fn state(&self) -> PublicationState { self.state }
+
+    /// Release the exclusive lease once this handle can no longer publish.
+    /// The transfer queue keeps completed tasks — and their operation
+    /// handles — in its history; retaining the lease there would leave
+    /// the recovery panel unable to open the record ("owned by another
+    /// attempt") until the history is cleared. Terminal states reject
+    /// further publication from this handle regardless, and a Prepared
+    /// record keeps its lease so a queued retry stays the only publisher.
+    pub fn release_lease_at_terminal_state(&mut self) {
+        if self.state != PublicationState::Prepared {
+            self._lease = None;
+        }
+    }
     pub fn snapshot(&self) -> &UploadSnapshot { &self.snapshot }
 
     /// Must succeed before sending any potentially publishing request. A failed

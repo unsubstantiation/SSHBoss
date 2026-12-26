@@ -84,6 +84,8 @@ export interface UserPreferences {
   append: boolean;
   no_permissions: boolean;
   priority: boolean;
+  capture_upload: boolean;
+  vault_auto_lock_minutes: number;
   confirm_overwrite: boolean;
   confirm_delete: boolean;
   permissions: string;
@@ -211,6 +213,7 @@ export interface HostCapabilitiesResponse {
   sshAgent: boolean;
   gssapi: boolean;
   gssapiKex: boolean;
+  nx3: boolean;
   biometrics: boolean;
 }
 
@@ -358,6 +361,7 @@ export interface MonitorSnapshot {
   custom?: MonitorCustomReading[];
   warnings: string[];
 }
+export interface MonitorHistoryPoint { t: number; v: number }
 export interface MonitorSample {
   tab: number;
   key?: string;
@@ -372,7 +376,7 @@ export interface MonitorSample {
   snapshot: MonitorSnapshot | null;
   stale_snapshot?: MonitorSnapshot | null;
   last_good_sampled_at?: number | null;
-  history?: Record<string, number[]>;
+  history?: Record<string, MonitorHistoryPoint[]>;
   sparklines?: Record<string, string>;
   consecutive_failures?: number;
   outage_since_ms?: number | null;

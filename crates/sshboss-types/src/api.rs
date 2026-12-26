@@ -219,6 +219,8 @@ pub struct HostCapabilitiesResponse {
     pub ssh_agent: bool,
     pub gssapi: bool,
     pub gssapi_kex: bool,
+    /// A local nxproxy binary is available for NX (nxagent) X2Go sessions.
+    pub nx3: bool,
     pub biometrics: bool,
 }
 

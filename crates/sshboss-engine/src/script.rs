@@ -247,7 +247,7 @@ const SCRIPT_COMMAND_HELPS: &[(&str, &str)] = &[
     ),
     (
         "show",
-        "show\n  Not available in this build: the connection runs the SFTP\n  subsystem, so remote shell commands cannot be shown.",
+        "show <command>\n  Runs a shell command on the server and shows its\n  output, like 'call'. Requires a connection whose protocol\n  can run commands (SSH, SFTP or SCP).",
     ),
     (
         "session",
@@ -907,9 +907,7 @@ impl ScriptInterpreter {
             "property" => self.cmd_property(args).await,
             "versions" => self.cmd_versions(args).await,
             "terminal" => self.cmd_terminal(args),
-            "show" => Err(self
-                .tr("Not available in this build: the connection runs the SFTP subsystem, so remote shell commands cannot be shown.")
-                .to_string()),
+            "show" => self.cmd_show(&effective_line, args).await,
             _ => Err(format!("Unsupported command '{canonical}'.")),
         };
 

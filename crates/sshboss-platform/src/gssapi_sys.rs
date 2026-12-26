@@ -20,6 +20,10 @@ pub trait SystemGssapiContext: Send + Sync {
         input_token: Option<&[u8]>,
         mic_data: &[u8],
     ) -> Result<PlatformGssStep, String>;
+    /// Computes a MIC over `data` with the established context (RFC 4462
+    /// exchange-hash verification during GSSAPI key exchange). Unlike
+    /// `step(None, …)`, this never resets the context.
+    fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, String>;
 }
 
 /// Returns `true` if a system Kerberos V5 GSSAPI / SSPI runtime library can be loaded.
@@ -454,6 +458,53 @@ mod linux_impl {
 
             Err(self.format_gss_error(maj, minor))
         }
+
+        fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
+            if self.ctx.is_null() {
+                return Err("GSSAPI context is not established.".to_string());
+            }
+            let mut data_copy = data.to_vec();
+            let mut in_buf = GssBufferDesc {
+                length: data_copy.len(),
+                value: data_copy.as_mut_ptr() as *mut c_void,
+            };
+            let mut out_buf = GssBufferDesc {
+                length: 0,
+                value: std::ptr::null_mut(),
+            };
+            let mut minor: OmUint32 = 0;
+            // SAFETY: `self.ctx` is an established GSSAPI context with `GSS_C_INTEG_FLAG`.
+            let maj = unsafe {
+                (self.api.get_mic)(
+                    &mut minor,
+                    self.ctx,
+                    0,
+                    &mut in_buf,
+                    &mut out_buf,
+                )
+            };
+            let mic_vec = if (maj & 0xffff_0000) == 0
+                && !out_buf.value.is_null()
+                && out_buf.length > 0
+            {
+                // SAFETY: `out_buf` was populated by `gss_get_mic`.
+                unsafe {
+                    std::slice::from_raw_parts(out_buf.value as *const u8, out_buf.length)
+                        .to_vec()
+                }
+            } else {
+                Vec::new()
+            };
+            // SAFETY: Releases `out_buf`.
+            unsafe {
+                let mut rel_min = 0;
+                let _ = (self.api.release_buffer)(&mut rel_min, &mut out_buf);
+            }
+            if (maj & 0xffff_0000) != 0 || mic_vec.is_empty() {
+                return Err(self.format_gss_error(maj, minor));
+            }
+            Ok(mic_vec)
+        }
     }
 
     impl Drop for DlopenKrb5Context {
@@ -840,6 +891,41 @@ mod windows_impl {
                 token: (!out_token.is_empty()).then_some(out_token),
                 mic: sig_storage,
             })
+        }
+
+        fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
+            let Some(ctx) = self.ctx.as_mut() else {
+                return Err("GSSAPI context is not established.".to_string());
+            };
+            let mut data_copy = data.to_vec();
+            let mut sig_storage = vec![0u8; 512];
+            let mut sig_bufs = [
+                SecBuffer {
+                    cb_buffer: data_copy.len() as u32,
+                    buffer_type: SECBUFFER_DATA,
+                    pv_buffer: data_copy.as_mut_ptr() as *mut c_void,
+                },
+                SecBuffer {
+                    cb_buffer: sig_storage.len() as u32,
+                    buffer_type: SECBUFFER_TOKEN,
+                    pv_buffer: sig_storage.as_mut_ptr() as *mut c_void,
+                },
+            ];
+            let mut sig_desc = SecBufferDesc {
+                ul_version: SECBUFFER_VERSION,
+                c_buffers: 2,
+                p_buffers: sig_bufs.as_mut_ptr(),
+            };
+            // SAFETY: `sig_bufs` points to valid stack/heap buffers outliving `MakeSignature`.
+            let status = unsafe { (self.api.make_signature)(ctx, 0, &mut sig_desc, 0) };
+            if status != SEC_E_OK || sig_bufs[1].cb_buffer == 0 {
+                return Err(format!(
+                    "SSPI MakeSignature failed (0x{status:08x})",
+                    status = status as u32
+                ));
+            }
+            sig_storage.truncate(sig_bufs[1].cb_buffer as usize);
+            Ok(sig_storage)
         }
     }
 

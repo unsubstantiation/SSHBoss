@@ -109,6 +109,16 @@ impl CommanderService {
             if !ids.insert(id) { return api_error(400, "Duplicate monitor tab ID."); }
         }
         let settings = match monitor::load_settings(&self.config_root(), self.secret_vault.as_ref()) { Ok(value) => value, Err(error) => return api_error(500, error) };
+        // Saved monitor history seeds tabs that have not sampled yet in
+        // this process, so charts survive restarts. A damaged store is
+        // logged and replaced by fresh history rather than blocking polls.
+        let mut persisted_history = match monitor::load_persisted_history(&self.config_root(), self.secret_vault.as_ref()) {
+            Ok(value) => value,
+            Err(error) => {
+                self.add_log(&format!("[Monitor] Could not load saved monitor history: {error}"), "error");
+                monitor::PersistedMonitorHistory::new()
+            }
+        };
         let threshold = settings.settings.outage_threshold;
         let (monitors_registry, targets) = {
             let state = self.state.lock().expect("state mutex");
@@ -131,6 +141,9 @@ impl CommanderService {
             }).collect::<Vec<_>>();
             (state.monitors.clone(), targets)
         };
+        for (monitors, id, key, ..) in &targets {
+            monitors.seed_history(*id, persisted_history.get(key).cloned().unwrap_or_default());
+        }
         let mut jobs = tokio::task::JoinSet::new();
         for (monitors, id, key, name, host, port, protocol, connected, ssh, customs) in targets {
             jobs.spawn(async move {
@@ -150,6 +163,23 @@ impl CommanderService {
             }
         }
         samples.sort_by_key(|sample: &sshboss_types::MonitorSample| ids.iter().position(|id| *id == sample.tab).unwrap_or(usize::MAX));
+        // Persist fresh history, throttled to one write per server key
+        // per minute, so the charts survive a restart.
+        let mut history_dirty = false;
+        for sample in &samples {
+            if sample.snapshot.is_none() || sample.key.is_empty() || sample.history.is_empty() { continue; }
+            let newest = sample.history.values().flatten().map(|p| p.t).max().unwrap_or(0);
+            let persisted_newest = persisted_history.get(&sample.key).and_then(|m| m.values().flatten().map(|p| p.t).max()).unwrap_or(0);
+            if newest > persisted_newest && newest - persisted_newest >= 60_000 {
+                persisted_history.insert(sample.key.clone(), sample.history.clone());
+                history_dirty = true;
+            }
+        }
+        if history_dirty {
+            if let Err(error) = monitor::save_persisted_history(&self.config_root(), self.secret_vault.as_ref(), &persisted_history) {
+                self.add_log(&format!("[Monitor] Could not save monitor history: {error}"), "error");
+            }
+        }
         monitors_registry.evaluate_alerts(&mut samples, &settings.settings, sshboss_types::date::unix_now_ms());
         for sample in &samples {
             if sample.outage_started {
@@ -189,12 +219,25 @@ impl CommanderService {
 
     pub(crate) async fn x2go_open_inner(&self, body: Value) -> ApiReply {
         use sshboss_proto::x2go_control::{
-            resume_command, resume_guarded_agent, start_command, start_guarded_agent, X2GoDesktop, X2GoLink,
+            backend_of_session_id, resume_command, resume_guarded_agent, start_command_for,
+            start_guarded_agent_for, X2GoBackend, X2GoDesktop, X2GoLink,
         };
         use sshboss_proto::x2go_transport::GuardedKDriveSession;
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
         let resume_session_id = body.get("resume_session_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let allow_clipboard = x2go_clipboard_opt_in(&body);
+        let backend = match body.get("backend").and_then(Value::as_str) {
+            None | Some("") | Some("kdrive") => X2GoBackend::KDrive,
+            Some("nx") => X2GoBackend::Nx,
+            Some(_) => return api_error(400, "Select the KDrive or NX X2Go backend."),
+        };
+        if let Some(resume_id) = resume_session_id {
+            if let Some(derived) = backend_of_session_id(resume_id) {
+                if derived != backend {
+                    return api_error(400, format!("Session {resume_id} is a {} session; reopen it with that backend selected.", derived.as_str()));
+                }
+            }
+        }
         let desktop = match body.get("desktop").and_then(Value::as_str) {
             Some("XFCE") => Some(X2GoDesktop::Xfce),
             Some("MATE") => Some(X2GoDesktop::Mate),
@@ -208,7 +251,7 @@ impl CommanderService {
             if resume_command(resume_id, width, height, X2GoLink::Lan, allow_clipboard).is_err() {
                 return api_error(400, "Invalid X2Go resume session or dimensions.");
             }
-        } else if start_command(width, height, desktop.unwrap_or(X2GoDesktop::Xfce), X2GoLink::Lan, allow_clipboard).is_err() {
+        } else if start_command_for(backend, width, height, desktop.unwrap_or(X2GoDesktop::Xfce), X2GoLink::Lan, allow_clipboard).is_err() {
             return api_error(400, "Invalid X2Go desktop dimensions.");
         }
         let (session, ssh) = {
@@ -216,7 +259,7 @@ impl CommanderService {
             // An abandoned viewer may have expired and completed cleanup with
             // nobody left to call close. Reap it only after the actor finishes;
             // never race an in-flight suspend or terminate on the same tab.
-            if state.x2go.get(&id).is_some_and(|entry| entry.bridge.is_finished()) {
+            if state.x2go.get_mut(&id).is_some_and(|entry| entry.viewer.is_finished()) {
                 state.x2go.remove(&id);
             }
             if state.x2go.contains_key(&id) || state.x2go_pending.contains(&id) || state.x2go_stopping.contains(&id) { return api_error(409, "An X2Go viewer is already open, starting, or stopping for this tab."); }
@@ -227,23 +270,56 @@ impl CommanderService {
             (session, ssh)
         };
         let _reservation = X2GoOpenReservation { state: self.state.clone(), tab: id };
-        match tokio::time::timeout(std::time::Duration::from_secs(15),
-            sshboss_proto::remote_desktop::check_via_ssh(session.as_ref(), sshboss_proto::remote_desktop::RemoteDesktopKind::X2Go)).await {
-            Ok(Ok(true)) => {},
-            Ok(Ok(false)) => return api_error(400, "X2Go KDrive components were not detected on this server."),
-            _ => return api_error(400, "Could not check the X2Go server."),
+        let components_ok = match backend {
+            X2GoBackend::KDrive => tokio::time::timeout(std::time::Duration::from_secs(15),
+                sshboss_proto::remote_desktop::check_via_ssh(session.as_ref(), sshboss_proto::remote_desktop::RemoteDesktopKind::X2Go)).await
+                .unwrap_or_else(|_| Err(sshboss_proto::ProtoError::Transport("X2Go server check timed out.".into()))),
+            X2GoBackend::Nx => {
+                let probe = sshboss_proto::x2go_control::probe_command_for_backend(X2GoBackend::Nx);
+                match tokio::time::timeout(std::time::Duration::from_secs(15), session.exec_command(probe)).await {
+                    Ok(Ok(out)) => match out.exit_code {
+                        Some(0) => Ok(true),
+                        Some(1) => Ok(false),
+                        code => Err(sshboss_proto::ProtoError::Transport(format!("Desktop probe failed (exit status {code:?}): {}", String::from_utf8_lossy(&out.stderr)))),
+                    },
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(sshboss_proto::ProtoError::Transport("X2Go server check timed out.".into())),
+                }
+            }
+        };
+        match components_ok {
+            Ok(true) => {},
+            Ok(false) => return api_error(400, match backend {
+                X2GoBackend::KDrive => "X2Go KDrive components were not detected on this server.",
+                X2GoBackend::Nx => "X2Go NX components (nxagent) were not detected on this server.",
+            }),
+            Err(_) => return api_error(400, "Could not check the X2Go server."),
         }
+        let nx_program = if backend == X2GoBackend::Nx {
+            match sshboss_platform::nx_backends::find_nxproxy() {
+                Some(program) => Some(program),
+                None => return api_error(400, format!(
+                    "No local nxproxy binary is available for NX sessions. {}",
+                    sshboss_platform::nx_backends::nxproxy_install_hint()
+                )),
+            }
+        } else {
+            None
+        };
         let (agent, is_resumed) = if let Some(resume_id) = resume_session_id {
             match resume_guarded_agent(ssh.clone(), resume_id, width, height, X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, true),
                 Err(error) => return api_error(400, error.to_string()),
             }
         } else {
-            match start_guarded_agent(ssh.clone(), width, height, desktop.expect("desktop validated"), X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
+            match start_guarded_agent_for(backend, ssh.clone(), width, height, desktop.expect("desktop validated"), X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, false),
                 Err(error) => return api_error(400, error.to_string()),
             }
         };
+        if backend == X2GoBackend::Nx {
+            return self.x2go_open_nx(id, ssh.clone(), agent, is_resumed, desktop, nx_program.expect("nx program checked"), width, height, allow_clipboard).await;
+        }
         let session_id_out = agent.session().session_id().to_string();
         let mut channel = match GuardedKDriveSession::attach(agent, width, height, std::time::Duration::from_secs(15)).await {
             Ok(channel) => channel,
@@ -263,9 +339,9 @@ impl CommanderService {
             right_alt_is_alt_gr: flag_field(&body, "right_alt_is_alt_gr"),
         };
         let bridge = x2go_bridge::X2GoBridge::start(channel, allow_clipboard, input_options);
-        let generation = match self.register_x2go_bridge(id, &ssh, bridge) {
+        let generation = match self.register_x2go_viewer(id, &ssh, X2GoViewer::KDrive(bridge)) {
             Ok(generation) => generation,
-            Err(bridge) => return match if is_resumed { bridge.suspend().await } else { bridge.close().await } {
+            Err(viewer) => return match viewer.finish(is_resumed).await {
                 Ok(()) => api_error(409, "The selected SSH session changed while X2Go was starting."),
                 Err(_) => api_error(409, "The SSH session changed while X2Go was starting; agent cleanup could not be confirmed."),
             },
@@ -280,7 +356,143 @@ impl CommanderService {
                 "resumed": is_resumed,
                 "clipboard": allow_clipboard,
                 "width": width,
-                "height": height
+                "height": height,
+                "backend": backend.as_str()
+            }),
+        }
+    }
+
+    /// Shared NX startup failure: release the agent (terminating a new
+    /// session, suspending a resumed one) and report whether that cleanup
+    /// was confirmed.
+    async fn x2go_nx_fail(agent: sshboss_proto::x2go_control::X2GoAgentGuard, message: String) -> ApiReply {
+        match agent.cleanup_after_failure().await {
+            Ok(()) => api_error(400, message),
+            Err(_) => api_error(400, format!("{message} Agent cleanup could not be confirmed.")),
+        }
+    }
+
+    /// NX attach: tunnel the agent's graphics port to a local listener,
+    /// spawn nxproxy against it, and run the desktop once the proxy reports
+    /// the agent connection. The desktop then lives in an nxproxy window on
+    /// this host's X server; SSHBoss owns the proxy, tunnel and agent guard.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn x2go_open_nx(
+        &self,
+        tab: u64,
+        ssh: Arc<sshboss_proto::ssh::SshConnection>,
+        agent: sshboss_proto::x2go_control::X2GoAgentGuard,
+        is_resumed: bool,
+        desktop: Option<sshboss_proto::x2go_control::X2GoDesktop>,
+        nx_program: std::path::PathBuf,
+        width: u16,
+        height: u16,
+        allow_clipboard: bool,
+    ) -> ApiReply {
+        let (display, graphics_port, sound_port, sshfs_port, session_id_out, cookie) = {
+            let session = agent.session();
+            (
+                session.display(),
+                session.graphics_port(),
+                session.sound_port,
+                session.sshfs_port,
+                session.session_id().to_string(),
+                session.cookie().to_string(),
+            )
+        };
+        let root = std::env::temp_dir().join("sshboss-nx");
+        let dir = root.join(format!("S-{session_id_out}"));
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            return Self::x2go_nx_fail(agent, format!("Could not create the NX session directory: {error}")).await;
+        }
+        sshboss_platform::nx_backends::restrict_directory_permissions(&root);
+        sshboss_platform::nx_backends::restrict_directory_permissions(&dir);
+        let (tunnel, local_port) = match sshboss_proto::x2go_transport::serve_nx_tunnel(ssh.clone(), graphics_port, sound_port, sshfs_port).await {
+            Ok(pair) => pair,
+            Err(error) => return Self::x2go_nx_fail(agent, error.to_string()).await,
+        };
+        let options = match sshboss_proto::x2go_transport::nxproxy_options_content(&root, &dir, &cookie, local_port, display) {
+            Ok(text) => text,
+            Err(error) => {
+                tunnel.abort();
+                return Self::x2go_nx_fail(agent, error.to_string()).await;
+            }
+        };
+        drop(cookie);
+        let options_path = dir.join("options");
+        if let Err(error) = std::fs::write(&options_path, options) {
+            tunnel.abort();
+            return Self::x2go_nx_fail(agent, format!("Could not write the nxproxy options file: {error}")).await;
+        }
+        let session_argument = match sshboss_proto::x2go_transport::nxproxy_session_argument(&options_path, display) {
+            Ok(argument) => argument,
+            Err(error) => {
+                tunnel.abort();
+                return Self::x2go_nx_fail(agent, error.to_string()).await;
+            }
+        };
+        let service = self.clone();
+        let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
+            service.add_log(&format!("[NX] {line}"), "info");
+        });
+        let mut proxy = match sshboss_platform::nx_backends::NxProxySession::spawn(
+            &nx_program,
+            &["-S".to_string(), session_argument],
+            log,
+        ) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                tunnel.abort();
+                return Self::x2go_nx_fail(agent, format!("Could not start nxproxy ({}): {error}", nx_program.display())).await;
+            }
+        };
+        if !sshboss_platform::nx_backends::local_x_display_configured() {
+            self.add_log("[NX] No DISPLAY is set in this process's environment; nxproxy draws into a local X server, so the desktop window needs one (start SSHBoss from a desktop session, run an X server such as VcXsrv/XQuartz, or set DISPLAY).", "error");
+        }
+        self.add_log(&format!("[NX] Started {} for session {session_id_out} (display :{display}); the desktop opens in an nxproxy window on this computer.", nx_program.display()), "info");
+        if let Err(error) = proxy.wait_ready(std::time::Duration::from_secs(30)).await {
+            let mut detail = error;
+            if detail.len() > 1200 {
+                detail = detail.split_off(detail.len() - 1200);
+                while !detail.is_char_boundary(0) { detail.remove(0); }
+            }
+            self.add_log(&format!("[NX] {detail}"), "error");
+            proxy.terminate();
+            tunnel.abort();
+            return Self::x2go_nx_fail(agent, "The NX session did not connect (nxproxy output is in the log).".to_string()).await;
+        }
+        if !is_resumed {
+            let command = agent.session().desktop_command(desktop.expect("desktop validated for NX start"));
+            let started = ssh.exec_command_bounded(&command, std::time::Duration::from_secs(15), 8192).await;
+            if !matches!(started, Ok(out) if out.exit_code == Some(0)) {
+                self.add_log("[NX] Could not start the X2Go desktop (x2goruncommand).", "error");
+                proxy.terminate();
+                tunnel.abort();
+                return Self::x2go_nx_fail(agent, "Could not start the X2Go desktop.".to_string()).await;
+            }
+        }
+        let viewer = X2GoViewer::Nx(Box::new(NxViewerSession { proxy, tunnel, agent }));
+        let generation = match self.register_x2go_viewer(tab, &ssh, viewer) {
+            Ok(generation) => generation,
+            Err(viewer) => return match viewer.finish(is_resumed).await {
+                Ok(()) => api_error(409, "The selected SSH session changed while X2Go was starting."),
+                Err(_) => api_error(409, "The selected SSH session changed while X2Go was starting; agent cleanup could not be confirmed."),
+            },
+        };
+        ApiReply {
+            status: 200,
+            payload: json!({
+                "success": true,
+                "tab": tab,
+                "generation": generation,
+                "session_id": session_id_out,
+                "resumed": is_resumed,
+                "clipboard": allow_clipboard,
+                "width": width,
+                "height": height,
+                "backend": "nx",
+                "display": display,
+                "proxy": nx_program.to_string_lossy(),
             }),
         }
     }
@@ -299,14 +511,17 @@ impl CommanderService {
         };
         match sshboss_proto::x2go_control::list_sessions(ssh.as_ref(), std::time::Duration::from_secs(15)).await {
             Ok(list) => {
-                let items: Vec<Value> = list.into_iter().map(|s| json!({
+                let items: Vec<Value> = list.into_iter().map(|s| {
+                    let backend = sshboss_proto::x2go_control::backend_of_session_id(&s.session_id).map(|b| b.as_str());
+                    json!({
                     "session_id": s.session_id,
                     "display": s.display,
                     "agent_pid": s.agent_pid,
                     "status": s.status,
                     "created_at": s.created_at,
                     "desktop": s.desktop,
-                })).collect();
+                    "backend": backend,
+                })}).collect();
                 ApiReply { status: 200, payload: json!({ "success": true, "sessions": items }) }
             }
             Err(error) => api_error(400, error.to_string()),
@@ -339,18 +554,18 @@ impl CommanderService {
 
     /// Install only on the exact connection that started the agent. The caller
     /// retains ownership on failure so dropping the bridge still cleans up.
-    pub(crate) fn register_x2go_bridge(&self, tab_id: u64, ssh: &Arc<sshboss_proto::ssh::SshConnection>,
-                            bridge: x2go_bridge::X2GoBridge) -> Result<String, x2go_bridge::X2GoBridge> {
+    pub(crate) fn register_x2go_viewer(&self, tab_id: u64, ssh: &Arc<sshboss_proto::ssh::SshConnection>,
+                            viewer: X2GoViewer) -> Result<String, X2GoViewer> {
         let mut state = self.state.lock().expect("state mutex");
         let matches = state.tabs.get(&tab_id).filter(|tab| tab.connected && !tab.is_local)
             .and_then(|tab| tab.remote.as_ref())
             .and_then(|remote| remote.ssh_connection())
             .is_some_and(|current| Arc::ptr_eq(current, ssh));
-        if !matches || state.x2go.contains_key(&tab_id) { return Err(bridge); }
-        let Some(next) = state.x2go_next_generation.checked_add(1) else { return Err(bridge); };
+        if !matches || state.x2go.contains_key(&tab_id) { return Err(viewer); }
+        let Some(next) = state.x2go_next_generation.checked_add(1) else { return Err(viewer); };
         state.x2go_next_generation = next;
         let generation = next.to_string();
-        state.x2go.insert(tab_id, X2GoRegistered { generation: generation.clone(), bridge });
+        state.x2go.insert(tab_id, X2GoRegistered { generation: generation.clone(), viewer });
         Ok(generation)
     }
 
@@ -360,10 +575,14 @@ impl CommanderService {
         };
         let mut state = self.state.lock().expect("state mutex");
         let Some(registered) = state.x2go.get_mut(&id).filter(|entry| query.get("generation") == Some(&entry.generation)) else { return api_error(400, "X2Go viewer is not open."); };
-        match registered.bridge.poll() {
-            Ok(message) => ApiReply { status: 200, payload: json!({"success": true, "message": message}) },
-            Err(error) => api_error(400, error),
-        }
+        let message = match &mut registered.viewer {
+            X2GoViewer::KDrive(bridge) => match bridge.poll() {
+                Ok(message) => message,
+                Err(error) => return api_error(400, error),
+            },
+            X2GoViewer::Nx(session) => Some(json!({"type": "nx-session", "running": session.proxy.is_running()})),
+        };
+        ApiReply { status: 200, payload: json!({"success": true, "message": message}) }
     }
 
     /// Maps an X2Go viewer input outcome onto its reply: success, or the
@@ -377,20 +596,28 @@ impl CommanderService {
 
     pub(crate) async fn x2go_input(&self, body: Value) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
-        let lookup_input = || {
+        let lookup_input = || -> Result<Option<x2go_bridge::X2GoInput>, &'static str> {
             let state = self.state.lock().expect("state mutex");
-            state
+            let Some(entry) = state
                 .x2go
                 .get(&id)
                 .filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()))
-                .map(|entry| entry.bridge.input())
+            else { return Ok(None) };
+            match &entry.viewer {
+                X2GoViewer::KDrive(bridge) => Ok(Some(bridge.input())),
+                X2GoViewer::Nx(_) => Err("NX sessions take keyboard and mouse in the nxproxy window; SSHBoss does not forward input for NX sessions."),
+            }
         };
         if let Some(event_val) = body.get("event") {
             let event = match sshboss_proto::kdrive_input::DesktopInputEvent::from_json(event_val) {
                 Ok(ev) => ev,
                 Err(err) => return api_error(400, err),
             };
-            let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
+            let input = match lookup_input() {
+                Ok(Some(input)) => input,
+                Ok(None) => return api_error(400, "X2Go viewer is not open."),
+                Err(error) => return api_error(400, error),
+            };
             return Self::input_reply(input.send_desktop_input(event).await);
         }
         if let Some(geom) = body.get("geometry").and_then(Value::as_object) {
@@ -404,7 +631,11 @@ impl CommanderService {
                 Ok(pkt) => pkt,
                 Err(err) => return api_error(400, err),
             };
-            let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
+            let input = match lookup_input() {
+                Ok(Some(input)) => input,
+                Ok(None) => return api_error(400, "X2Go viewer is not open."),
+                Err(error) => return api_error(400, error),
+            };
             return Self::input_reply(input.write(packet).await);
         }
         // 41 bytes encode to exactly 56 base64 characters; cap before decoding.
@@ -416,7 +647,11 @@ impl CommanderService {
                 Some(packet) => packet,
                 None => return api_error(400, "Invalid KDrive input event."),
             };
-        let Some(input) = lookup_input() else { return api_error(400, "X2Go viewer is not open."); };
+        let input = match lookup_input() {
+            Ok(Some(input)) => input,
+            Ok(None) => return api_error(400, "X2Go viewer is not open."),
+            Err(error) => return api_error(400, error),
+        };
         Self::input_reply(input.write(packet).await)
     }
 
@@ -432,7 +667,10 @@ impl CommanderService {
         let input = {
             let state = self.state.lock().expect("state mutex");
             match state.x2go.get(&id).filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
-                Some(entry) => entry.bridge.input(),
+                Some(entry) => match &entry.viewer {
+                    X2GoViewer::KDrive(bridge) => bridge.input(),
+                    X2GoViewer::Nx(_) => return api_error(400, "NX clipboard is handled inside the session by nxproxy; SSHBoss does not bridge it."),
+                },
                 None => return api_error(400, "X2Go viewer is not open."),
             }
         };
@@ -452,15 +690,15 @@ impl CommanderService {
 
     pub(crate) async fn x2go_finish(&self, body: Value, suspend: bool) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
-        let bridge = {
+        let viewer = {
             let mut state = self.state.lock().expect("state mutex");
             if state.x2go.get(&id).is_some_and(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
-                let bridge = state.x2go.remove(&id).map(|entry| entry.bridge);
-                if bridge.is_some() { state.x2go_stopping.insert(id); }
-                bridge
+                let viewer = state.x2go.remove(&id).map(|entry| entry.viewer);
+                if viewer.is_some() { state.x2go_stopping.insert(id); }
+                viewer
             } else { None }
         };
-        let Some(bridge) = bridge else {
+        let Some(viewer) = viewer else {
             return if suspend { api_error(400, "X2Go viewer is not open.") }
                 else { api_success() };
         };
@@ -470,7 +708,7 @@ impl CommanderService {
         let reservation = X2GoStopReservation { state: self.state.clone(), tab: id };
         let task = tokio::spawn(async move {
             let _reservation = reservation;
-            if suspend { bridge.suspend().await } else { bridge.close().await }
+            viewer.finish(suspend).await
         });
         match task.await {
             Ok(Ok(())) => ApiReply { status: 200, payload: json!({"success": true, "suspended": suspend}) },
@@ -1007,6 +1245,14 @@ impl CommanderService {
             Ok(decoded) => decoded,
             Err(error) => return api_error(400, error),
         };
+        // Protocols without a server ETag guard the save with the checksum
+        // of the bytes actually read, so a replacement can be refused after
+        // the file changed underneath the editor.
+        let checksum_sha256 = if etag.is_none() && editor_checksum_supported(session.scheme()) {
+            Some(sshboss_crypto::digests::sha256_hex(&bytes))
+        } else {
+            None
+        };
         ApiReply { status: 200, payload: json!({
             "success": true,
             "path": path,
@@ -1016,6 +1262,7 @@ impl CommanderService {
                 "mtime": entry.mtime,
                 "mtime_ns": entry.mtime.to_string(),
                 "etag": etag,
+                "checksum_sha256": checksum_sha256,
                 "encoding": enc_label,
                 "eol": eol_style,
                 "bom": had_bom,
@@ -1023,8 +1270,11 @@ impl CommanderService {
         })}
     }
 
-    /// Saves with exclusive creation or a server-enforced strong ETag. Protocols
-    /// without conditional replacement are restricted to saving a new name.
+    /// Saves with exclusive creation, a server-enforced strong ETag, or —
+    /// on SFTP, SCP and FTP, which have no conditional replacement — a
+    /// SHA-256 of the original bytes rechecked against a staged replacement
+    /// immediately before it is renamed over the original. Any other
+    /// protocol is restricted to saving a new name.
     pub(crate) async fn remote_save_async(&self, body: Value) -> ApiReply {
         let tab = match self.connected_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         if tab.is_local {
@@ -1061,27 +1311,48 @@ impl CommanderService {
             if entry.is_dir { return api_error(400, OVERWRITE_A_DIRECTORY_UNSUPPORTED) }
             if entry.is_symlink { return api_error(400, EDITOR_SYMLINK_OVERWRITE_REFUSED) }
             if create_only {
-                let tag = match editor_etag(session.as_ref(), &path).await {
-                    Ok(tag) => tag,
-                    Err(error) => return api_error(409, error),
-                };
-                return ApiReply { status: 409, payload: json!({
-                    "success": false, "exists": true, "conflict_etag": tag,
-                    "error": "A file with that name already exists.",
-                }) };
+                if keeps_etags(session.scheme()) {
+                    let tag = match editor_etag(session.as_ref(), &path).await {
+                        Ok(tag) => tag,
+                        Err(error) => return api_error(409, error),
+                    };
+                    return ApiReply { status: 409, payload: json!({
+                        "success": false, "exists": true, "conflict_etag": tag,
+                        "error": "A file with that name already exists.",
+                    }) };
+                }
+                if editor_checksum_supported(session.scheme()) {
+                    let digest = match session.checksum("sha-256", &path).await {
+                        Ok(digest) if valid_editor_checksum(&digest) => digest,
+                        Ok(_) => return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED),
+                        Err(error) => return api_error(409, error.to_string()),
+                    };
+                    return ApiReply { status: 409, payload: json!({
+                        "success": false, "exists": true, "conflict_checksum": digest,
+                        "error": "A file with that name already exists.",
+                    }) };
+                }
+                return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
         }
         let base_etag = body.get("base_etag").and_then(Value::as_str);
-        if existing.is_none() && base_etag.is_some() && !create_only {
+        let base_checksum = body.get("base_checksum").and_then(Value::as_str);
+        if existing.is_none() && (base_etag.is_some() || base_checksum.is_some()) && !create_only {
             return api_error(409, "The file was removed while it was open in the editor; reload before saving.");
         }
-        if !create_only {
+        let checksum_replace = !create_only
+            && !keeps_etags(session.scheme())
+            && editor_checksum_supported(session.scheme());
+        if !create_only && !checksum_replace {
             if !keeps_etags(session.scheme()) {
                 return api_error(409, UNSAFE_REMOTE_REPLACE_UNSUPPORTED);
             }
             if !base_etag.is_some_and(editor_strong_etag) {
                 return api_error(409, "A strong version from the original file is required; reload before saving.");
             }
+        }
+        if checksum_replace && !base_checksum.is_some_and(valid_editor_checksum) {
+            return api_error(409, "A content checksum from the original file is required; reload before saving.");
         }
         let encoding_opt = body.get("encoding").and_then(Value::as_str);
         let eol_opt = body.get("eol").and_then(Value::as_str);
@@ -1096,7 +1367,8 @@ impl CommanderService {
         // New files must use the transport's exclusive-create primitive; a
         // stat followed by a normal upload can overwrite a concurrent creator.
         // Unsupported transports must fail closed, not fall back to upload.
-        // Existing-file saves require the version obtained by conditional read.
+        // Existing-file saves require the version obtained by conditional
+        // read, or the checksum of the bytes that were read.
         let preserved_mode = existing
             .as_ref()
             .map(|entry| sshboss_engine::filemask::mode_from_permissions_str(&entry.permissions))
@@ -1108,6 +1380,12 @@ impl CommanderService {
         let upload = if create_only {
             let mut source = std::io::Cursor::new(encoded_bytes.as_slice());
             session.upload_exclusive(&path, save_opts, &mut source, Some(encoded_bytes.len() as u64), None).await
+        } else if checksum_replace {
+            editor_save_by_checksum(
+                session.as_ref(), &path,
+                base_checksum.expect("validated checksum above"),
+                save_opts, &encoded_bytes,
+            ).await
         } else {
             let mut source = std::io::Cursor::new(encoded_bytes.as_slice());
             session.upload_if_match(&path, base_etag.expect("validated ETag"), save_opts, &mut source, Some(encoded_bytes.len() as u64), None).await
@@ -1590,6 +1868,13 @@ impl CommanderService {
         let host = text_field(&body, "host").trim().to_string();
         let tab_id = tabs::parse_tab_id_value(body.get("tab"));
         let mut kind = match Self::parse_desktop_kind_str(kind_str) { Ok(kind) => kind, Err(error) => return api_error(400, error) };
+        let x2go_backend = match body.get("x2go_backend").and_then(|v| v.as_str()) {
+            None | Some("") => sshboss_proto::x2go_control::X2GoBackend::KDrive,
+            Some(name) => match sshboss_proto::x2go_control::X2GoBackend::from_name(name) {
+                Some(backend) => backend,
+                None => return api_error(400, "Select the KDrive or NX X2Go backend."),
+            },
+        };
         let mut target_host = host.clone();
         let mut target_port: u16 = body.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
         // Prefer desktop tab spec if provided
@@ -1655,14 +1940,29 @@ impl CommanderService {
         let descr = server_description(kind);
         let (script, default_script, is_custom) = self.target_install_script(kind.as_str());
         let xfce_resolved = (kind == RemoteDesktopKind::X2Go).then(|| self.target_install_script("x2go_xfce"));
-        let probe = probe_command_for_kind(kind);
+        let probe = if kind == RemoteDesktopKind::X2Go && x2go_backend == sshboss_proto::x2go_control::X2GoBackend::Nx {
+            sshboss_proto::x2go_control::probe_command_for_backend(sshboss_proto::x2go_control::X2GoBackend::Nx)
+        } else {
+            probe_command_for_kind(kind)
+        };
 
         // If we have an SSH session, probe via exec
         if let Some(sess) = via_session {
             let desktop = if kind == RemoteDesktopKind::X2Go {
                 Some(sshboss_proto::remote_desktop::detect_x2go_desktop(sess.as_ref()).await)
             } else { None };
-            let found = sshboss_proto::remote_desktop::check_via_ssh(sess.as_ref(), kind).await;
+            let found = if kind == RemoteDesktopKind::X2Go && x2go_backend == sshboss_proto::x2go_control::X2GoBackend::Nx {
+                match sess.exec_command(probe).await {
+                    Ok(out) => match out.exit_code {
+                        Some(0) => Ok(true),
+                        Some(1) => Ok(false),
+                        code => Err(sshboss_proto::ProtoError::Transport(format!("Desktop probe failed (exit status {code:?}): {}", String::from_utf8_lossy(&out.stderr)))),
+                    },
+                    Err(error) => Err(error),
+                }
+            } else {
+                sshboss_proto::remote_desktop::check_via_ssh(sess.as_ref(), kind).await
+            };
             let xfce = xfce_resolved.as_ref();
             let mut report = json!({
                 "success": true,
@@ -1676,6 +1976,7 @@ impl CommanderService {
                 "default_xfce_install_script": xfce.map(|(_, default, _)| default),
                 "xfce_is_custom": xfce.map(|(_, _, custom)| custom),
                 "kind": kind.as_str(),
+                "x2go_backend": x2go_backend.as_str(),
                 "host": target_host,
                 "port": target_port,
                 "package": pkg,

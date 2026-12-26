@@ -301,6 +301,10 @@ pub struct S3ConnectConfig {
     pub access_key_id: String,
     pub secret_access_key: Zeroizing<String>,
     pub session_token: Option<Zeroizing<String>>,
+    /// When the session token stops working (Unix ms), if known. Signing
+    /// refuses an expired token with an explicit error instead of sending a
+    /// request the provider will reject with an opaque 403.
+    pub session_token_expires_at_ms: Option<u64>,
     /// Default bucket if `remote_path` does not begin with `/<bucket>/`.
     pub default_bucket: Option<String>,
     /// Use path-style `https://host:port/bucket/key` URLs (default `true` for
@@ -331,6 +335,7 @@ impl Default for S3ConnectConfig {
             access_key_id: String::new(),
             secret_access_key: Zeroizing::new(String::new()),
             session_token: None,
+            session_token_expires_at_ms: None,
             default_bucket: None,
             path_style: true,
             multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
@@ -607,6 +612,16 @@ impl S3Session {
         extra_headers: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<reqwest::Response, ProtoError> {
+        if self.cfg.session_token.is_some() {
+            if let Some(expires_at) = self.cfg.session_token_expires_at_ms {
+                if sshboss_types::date::unix_now_ms() >= expires_at {
+                    return Err(ProtoError::Transport(format!(
+                        "The S3 session token expired at {}. Paste a renewed token (and its expiry) into the site settings before using this site again.",
+                        sshboss_types::date::format_http_date((expires_at / 1000) as i64),
+                    )));
+                }
+            }
+        }
         let (host_header, canonical_uri, base_url) = self.endpoint_for(bucket, key);
         let qs = query_params
             .iter()
@@ -999,6 +1014,78 @@ impl S3Session {
         }
         ensure_s3_head_success(&resp, remote_path)?;
         Ok(Some(resp))
+    }
+
+    /// S3 has no native chmod/utime, so the attempt is a self-copy with
+    /// `MetadataDirective=REPLACE` carrying SSHBoss metadata headers
+    /// (`x-amz-meta-sshmode`, `x-amz-meta-sshmtime`). Existing user
+    /// metadata and the object's cache headers are preserved from the
+    /// HEAD response. A refusal (missing copy permission, unsupported
+    /// metadata directive, …) surfaces the server's own S3 error.
+    async fn set_object_meta(
+        &self,
+        remote_path: &str,
+        meta: &[(&str, &str)],
+    ) -> Result<(), ProtoError> {
+        let (Some(bucket), key) = self.split_bucket_and_key(remote_path)? else {
+            return Err(ProtoError::Transport(
+                "S3 object path requires bucket and key.".to_string(),
+            ));
+        };
+        if key.is_empty() {
+            return Err(ProtoError::Transport(
+                "S3 object key must not be empty.".to_string(),
+            ));
+        }
+        let Some(head) = self.head_object(remote_path, &[]).await? else {
+            return Err(ProtoError::Transport(format!(
+                "No such S3 object '{remote_path}'."
+            )));
+        };
+        let mut headers = self.write_headers_vec();
+        // `content-length` is deliberately not carried over: the copy
+        // request body is empty, and repeating the source length would
+        // make the server wait for bytes that never arrive.
+        for name in [
+            "content-type",
+            "cache-control",
+            "content-disposition",
+            "content-encoding",
+            "content-language",
+            "expires",
+        ] {
+            if let Some(value) = header_text(&head, name) {
+                headers.push((name.to_string(), value.to_string()));
+            }
+        }
+        for (name, value) in head.headers().iter() {
+            let lowered = name.as_str().to_ascii_lowercase();
+            if lowered.starts_with("x-amz-meta-") {
+                if let Ok(value) = value.to_str() {
+                    headers.push((lowered, value.to_string()));
+                }
+            }
+        }
+        for (name, value) in meta {
+            headers.push((format!("x-amz-meta-{name}"), (*value).to_string()));
+        }
+        headers.push((
+            "x-amz-copy-source".to_string(),
+            encode_path(&format!("/{bucket}/{key}")),
+        ));
+        headers.push((
+            "x-amz-metadata-directive".to_string(),
+            "REPLACE".to_string(),
+        ));
+        let resp = self
+            .send_signed(Method::PUT, Some(&bucket), &key, &[], &headers, Vec::new())
+            .await?;
+        let status = resp.status();
+        let xml = resp.text().await.unwrap_or_default();
+        if !status.is_success() || xml.contains("<Error>") {
+            return Err(parse_s3_error_xml(status, &xml));
+        }
+        Ok(())
     }
 
     pub async fn stat_version(
@@ -2038,16 +2125,75 @@ impl RemoteSession for S3Session {
         Ok(())
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        if self.stat_version(to, "").await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        // Exact-object case: one conditional copy (If-None-Match: *) refuses
+        // server-side if the destination appeared after the check above.
+        // Prefix renames fall through to `rename`, whose per-key copies run
+        // after this same destination check.
+        let (Some(src_bucket), src_key) = self.split_bucket_and_key(from)? else {
+            return self.rename(from, to).await;
+        };
+        let (Some(dst_bucket), dst_key) = self.split_bucket_and_key(to)? else {
+            return self.rename(from, to).await;
+        };
+        if src_key.trim_matches('/').is_empty()
+            || dst_key.trim_matches('/').is_empty()
+            || src_key.ends_with('/')
+            || self.stat_version(from, "").await?.is_none()
+        {
+            return self.rename(from, to).await;
+        }
+        let copy_source = encode_path(&format!("/{src_bucket}/{src_key}"));
+        let mut headers = self.write_headers_vec();
+        headers.push(("x-amz-copy-source".to_string(), copy_source));
+        headers.push(("If-None-Match".to_string(), "*".to_string()));
+        let resp = self
+            .send_signed(
+                Method::PUT,
+                Some(&dst_bucket),
+                &dst_key,
+                &[],
+                &headers,
+                Vec::new(),
+            )
+            .await?;
+        let status = resp.status();
+        let xml = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 412 {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        if !status.is_success() || xml.contains("<Error>") {
+            return Err(parse_s3_error_xml(status, &xml));
+        }
+        self.remove_file(from).await
+    }
+
     async fn symlink(&self, _target: &str, _link_path: &str) -> Result<(), ProtoError> {
         crate::unsupported_symlink(ProtocolScheme::S3)
     }
 
-    async fn chmod(&self, _remote_path: &str, _mode: u32) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("chmod", ProtocolScheme::S3))
+    async fn chmod(&self, remote_path: &str, mode: u32) -> Result<(), ProtoError> {
+        let mode_s = format!("{:04o}", mode & 0o7777);
+        self.set_object_meta(remote_path, &[("sshmode", &mode_s)])
+            .await
     }
 
-    async fn set_mtime(&self, _remote_path: &str, _mtime: i64) -> Result<(), ProtoError> {
-        Err(ProtoError::UnsupportedCapability("set_mtime", ProtocolScheme::S3))
+    async fn set_mtime(&self, remote_path: &str, mtime: i64) -> Result<(), ProtoError> {
+        let mtime_s = mtime.max(0).to_string();
+        self.set_object_meta(remote_path, &[("sshmtime", &mtime_s)])
+            .await
     }
 
     async fn checksum(&self, algorithm: &str, remote_path: &str) -> Result<String, ProtoError> {

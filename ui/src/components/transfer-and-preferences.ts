@@ -51,6 +51,7 @@ export interface TransferSettingsShape {
   append: boolean;
   noPermissions: boolean;
   priority: boolean;
+  captureUpload?: boolean;
   permissions?: string;
   preserveTimeDirs?: boolean;
 }
@@ -154,6 +155,7 @@ export const TRANSFER_DEFAULTS: TransferSettingsShape = {
   append: false,
   noPermissions: false,
   priority: false,
+  captureUpload: false,
 };
 
 const PRESET_OVERRIDE_FIELDS: Record<string, string> = {
@@ -238,6 +240,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       append: !!prefs.append,
       noPermissions: !!prefs.no_permissions,
       priority: !!prefs.priority,
+      captureUpload: !!prefs.capture_upload,
       permissions: prefs.permissions || '',
       preserveTimeDirs: !!prefs.preserve_time_dirs,
     };
@@ -257,6 +260,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       append: !!settings.append,
       no_permissions: !!settings.noPermissions,
       priority: !!settings.priority,
+      capture_upload: !!settings.captureUpload,
       permissions: settings.permissions || '',
       preserve_time_dirs: !!settings.preserveTimeDirs,
       confirm_overwrite: !curPrefs() || curPrefs()!.confirm_overwrite !== false,
@@ -632,6 +636,8 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     $('transferResumeSize')!.value = String(numericSupport
       ? parseInt(resumeSupport, 10) : (curSettings().resumeSize || 0));
     $('transferResume')!.checked = !!curSettings().resume;
+    const captureEl = $('transferCaptureUpload');
+    if (captureEl) captureEl.checked = !!curSettings().captureUpload;
     $('transferPreserveTime')!.checked = curSettings().preserveTime !== false;
     $('transferNewerOnly')!.checked = !!curSettings().newerOnly;
     $('transferAppend')!.checked = !!curSettings().append;
@@ -673,6 +679,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       noPermissions: $('transferNoPermissions')!.checked,
       permissions,
       priority: $('transferPriority')!.checked,
+      captureUpload: !!($('transferCaptureUpload') && $('transferCaptureUpload')!.checked),
     }, curPrefs());
     if (!await persistTransferSettings()) return;
     closeModal('transferModal');
@@ -708,6 +715,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       opts.preserve_time_dirs = true;
     }
     if (curSettings().preset) opts.preset = curSettings().preset;
+    if (curSettings().captureUpload) opts.capture_upload = true;
     return opts;
   }
 
@@ -719,6 +727,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
     $('prefTransfer')!.value = (prefs.preset_overrides || []).includes('transfer') ? (prefs.transfer || 'binary') : '';
     $('prefFilemask')!.value = prefs.filemask || '';
     $('prefSpeed')!.value = String(prefs.speed || 0);
+    if ($('prefVaultAutoLock')) $('prefVaultAutoLock')!.value = String(prefs.vault_auto_lock_minutes || 0);
     if ($('prefResumeSupport') && $('prefResumeSize')) {
       const rs = String(prefs.resumesupport || '');
       const numericRs = /^[0-9]+$/.test(rs);
@@ -750,6 +759,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       transfer: $('prefTransfer')!.value || 'binary',
       filemask: $('prefFilemask')!.value.trim(),
       speed: parseInt($('prefSpeed')!.value, 10) || 0,
+      vault_auto_lock_minutes: Math.min(1440, Math.max(0, parseInt(($('prefVaultAutoLock') && $('prefVaultAutoLock')!.value) || '0', 10) || 0)),
       resumesupport,
       resume: $('prefResume')!.checked,
       preserve_time: $('prefPreserveTime')!.checked,

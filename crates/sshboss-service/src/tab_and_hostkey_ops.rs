@@ -35,7 +35,13 @@ impl CommanderService {
         }
         let session = body.get("session").cloned().unwrap_or(json!({}));
         let site_name = body.get("site_name").and_then(Value::as_str).filter(|s| !s.is_empty());
-        if site_name.is_none() && session_is_local(&session) { return self.handle_tabs_open(body); }
+        if site_name.is_none() && session_is_local(&session) {
+            // Local tabs need no dialling, so they are created inline here;
+            // every remote tab goes through the async dial below.
+            let left = session.get("local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let right = session.get("other_local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            return self.create_local_tab(left, right);
+        }
         let root = self.config_root();
         let (mut spec, mut clean) = match tabs::parse_gui_session_spec(&session, site_name, &root, self.secret_vault.as_ref()) {
             Ok(value) => value,
@@ -1010,17 +1016,6 @@ impl CommanderService {
     pub(crate) fn handle_open_local_tab(&self, body: Value) -> ApiReply {
         let req = parse_api_request::<OpenLocalTabRequest>(body);
         self.create_local_tab(req.local_dir, req.other_local_dir)
-    }
-
-    pub(crate) fn handle_tabs_open(&self, body: Value) -> ApiReply {
-        let session = body.get("session").cloned().unwrap_or(json!({}));
-        if session_is_local(&session) {
-            let left = session.get("local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let right = session.get("other_local_dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            return self.create_local_tab(left, right);
-        }
-        // Remote tabs not yet implemented asynchronously – return hostkey challenge placeholder
-        ApiReply{ status: 400, payload: json!({"success": false, "error": "Remote tabs require async connection (not yet)", "tab": json!({"id": 0})})}
     }
 
     pub(crate) fn create_local_tab(&self, left_raw: String, right_raw: String) -> ApiReply {

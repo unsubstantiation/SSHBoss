@@ -39,7 +39,8 @@ such a site.
 ## Kerberos
 
 Supported on Linux (GSSAPI) and Windows (SSPI), not on Android. GSSAPI key
-exchange is not supported either. Delegation is off by default: enable it only
+exchange (`AuthGSSAPIKEX`) works the same way where a runtime exists.
+Delegation is off by default: enable it only
 for a server you operate. The jump host has its own Kerberos settings and never
 inherits the destination's. See
 [security](security.md#kerberos) for the limits of what has been tested.

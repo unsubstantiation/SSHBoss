@@ -29,6 +29,7 @@ export interface RemoteDesktopOptionLike {
   value: string;
   hidden: boolean;
   disabled: boolean;
+  dataset?: { backend?: string };
 }
 
 export interface RemoteDesktopElementLike {
@@ -105,7 +106,7 @@ export interface RemoteDesktopDeps {
   $(id: string): RemoteDesktopElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
   state: { tabs?: RemoteDesktopTabLike[]; activeTab?: number | string | null };
-  hostCaps(): { platform?: string; desktopLaunchers?: boolean } | null | undefined;
+  hostCaps(): { platform?: string; desktopLaunchers?: boolean; nx3?: boolean } | null | undefined;
   setScriptEditorValue(id: string, value: string): void;
   getScriptEditorValue(id: string): string;
   normalizeScriptText(text: string): string;
@@ -180,6 +181,7 @@ interface X2GoViewerRun {
   } | null;
   writes: Promise<void>;
   allowClipboard: boolean;
+  backend: string;
   resizeObserver: ResizeObserver | null;
   resizeTimer: ReturnType<typeof setTimeout> | null;
   removeResizeListener: (() => void) | null;
@@ -258,6 +260,17 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         option.disabled = !!unavailable;
       }
       if (kindSelect.selectedOptions[0]?.disabled) kindSelect.value = 'rdp';
+    }
+    const backendSelect = $('x2goBackendSelect');
+    if (backendSelect) {
+      for (const option of Array.from(backendSelect.options)) {
+        if (option.value === 'nx') {
+          const unavailable = !caps?.nx3;
+          option.hidden = !!unavailable;
+          option.disabled = !!unavailable;
+        }
+      }
+      if (backendSelect.selectedOptions[0]?.disabled) backendSelect.value = 'kdrive';
     }
     const tabs = (state.tabs || []).filter(tb =>
       tb.session && ['sftp', 'scp', 'ssh', 'rdp', 'x2go'].includes((tb.session.protocol || '').toLowerCase()),
@@ -638,6 +651,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (parseInt(tabVal, 10)) void checkRemoteDesktop();
   }
 
+  function remoteDesktopBackendChanged(): void {
+    resetRemoteDesktopCheckState();
+    const tabVal = $('remoteDesktopTab')?.value || '';
+    if (parseInt(tabVal, 10)) void checkRemoteDesktop();
+  }
+
   function updateRemoteDesktopScript(): void {
     const previous = remoteDesktopState.lastCheck;
     if (!previous || !previous.data) {
@@ -670,6 +689,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   async function checkRemoteDesktop(): Promise<void> {
     const selectedTab = parseInt($('remoteDesktopTab')?.value || '', 10);
     const kind = $('remoteDesktopKind')?.value || 'rdp';
+    const x2goBackend = $('x2goBackendSelect')?.value === 'nx' ? 'nx' : 'kdrive';
     const statusEl = $('remoteDesktopStatus');
     if (!selectedTab) {
       if (statusEl) statusEl.textContent = t('No SSH session selected.');
@@ -693,6 +713,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const data = await apiPost<DesktopCheckData>('/api/desktop/check', {
         tab: selectedTab,
         kind,
+        x2go_backend: kind === 'x2go' ? x2goBackend : undefined,
         host,
         port,
         tunnel_via_ssh: !!$('remoteDesktopTunnel')?.checked,
@@ -710,7 +731,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       if (data && data.available && !desktopMissing && !desktopUnknown) {
         if (statusEl) {
           statusEl.textContent = kind === 'x2go'
-            ? t('KDrive components and {desktop} desktop detected. The built-in viewer is experimental.', { desktop: data.desktop })
+            ? (x2goBackend === 'nx'
+              ? t('NX components and {desktop} desktop detected. The desktop opens in an nxproxy window on this computer.', { desktop: data.desktop })
+              : t('KDrive components and {desktop} desktop detected. The built-in viewer is experimental.', { desktop: data.desktop }))
             : t('Available — ready to open.');
         }
         if (promptEl) promptEl.style.display = 'none';
@@ -761,12 +784,13 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (!selectedTab) return;
     const res = await apiPost<{
       success?: boolean;
-      sessions?: Array<{ session_id: string; display: string | number; status: string }>;
+      sessions?: Array<{ session_id: string; display: string | number; status: string; backend?: string }>;
     }>('/api/x2go/sessions', { tab: selectedTab });
     if (!res || !res.success || !Array.isArray(res.sessions)) return;
     for (const sess of res.sessions) {
       const opt = d.createElement('option');
       opt.value = sess.session_id;
+      opt.dataset.backend = sess.backend || '';
       opt.textContent = sess.session_id + ' (:' + sess.display + ', ' + sess.status + ')';
       sel.appendChild(opt);
     }
@@ -1087,8 +1111,16 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       return;
     }
     const w = getWin();
-    if (!w.SSHBossCore || !w.SSHBossCore.KDriveViewerSession ||
-        typeof w.createImageBitmap !== 'function') {
+    // A listed session's backend is fixed by its server-side session type;
+    // a fresh session uses the backend picker.
+    let backend: string = $('x2goBackendSelect')?.value === 'nx' ? 'nx' : 'kdrive';
+    const resumeNow = $('x2goSessionSelect')?.value || '';
+    const listedBackend = ($('x2goSessionSelect')?.selectedOptions?.[0] as RemoteDesktopOptionLike | undefined)?.dataset?.backend;
+    if (resumeNow && (listedBackend === 'nx' || listedBackend === 'kdrive')) {
+      backend = listedBackend;
+    }
+    if (backend !== 'nx' && (!w.SSHBossCore || !w.SSHBossCore.KDriveViewerSession ||
+        typeof w.createImageBitmap !== 'function')) {
       toast(t('This window cannot decode X2Go desktop images.'), true);
       return;
     }
@@ -1106,6 +1138,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       viewer: null,
       writes: Promise.resolve(),
       allowClipboard,
+      backend,
       resizeObserver: null,
       resizeTimer: null,
       removeResizeListener: null,
@@ -1147,7 +1180,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       return next;
     };
     try {
-      run.viewer = new w.SSHBossCore.KDriveViewerSession(surfaceEl, {
+      if (backend !== 'nx') {
+        const ViewerSession = w.SSHBossCore?.KDriveViewerSession;
+        if (!ViewerSession) throw new Error('This window cannot decode X2Go desktop images.');
+        run.viewer = new ViewerSession(surfaceEl, {
         sendInput: event => postInput({ event }),
         resize: (rw, rh) => postInput({ geometry: { width: rw, height: rh } }),
         close: closeRemote,
@@ -1161,13 +1197,15 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
             closeX2GoViewer(true);
           }
         },
-      });
+        });
+      }
       const openPayload: Record<string, unknown> = {
         tab: selectedTab,
         desktop: previous.data.desktop,
         width,
         height,
         allow_clipboard: allowClipboard,
+        backend,
       };
       if (resumeSessionId) openPayload.resume_session_id = resumeSessionId;
       const opened = await apiPost<{
@@ -1187,6 +1225,37 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         return;
       }
       if (!run.opened) throw new Error((opened && opened.error) || 'Could not open X2Go.');
+      if (backend === 'nx') {
+        // The desktop is drawn by the local nxproxy process, not into this
+        // page; poll slowly only to notice when that session ends.
+        if (statusEl) statusEl.textContent = t('NX session running — the desktop is shown by nxproxy in a window on this computer. Use Suspend to resume it later or Close to terminate it.');
+        const fitBtn = $('x2goFitWindowBtn'); if (fitBtn) fitBtn.hidden = true;
+        if (sendBtn) sendBtn.style.display = 'none';
+        const nxPoll = async (): Promise<void> => {
+          if (run.cancelled) return;
+          try {
+            const reply = await apiGet<{ success?: boolean; error?: string; message?: { type?: string; running?: boolean } }>(
+              '/api/x2go/poll?tab=' + encodeURIComponent(run.tab) + '&generation=' + encodeURIComponent(run.generation || ''));
+            if (run.cancelled) return;
+            if (!reply || !reply.success) throw new Error((reply && reply.error) || 'NX session ended.');
+            if (reply.message && reply.message.type === 'nx-session' && reply.message.running === false) {
+              toast(t('The NX session ended.'), true);
+              closeX2GoViewer(true);
+              return;
+            }
+          } catch (error) {
+            if (!run.cancelled) {
+              toastError(String(error), t('The NX session ended.'));
+              closeX2GoViewer(true);
+            }
+            return;
+          }
+          if (!run.cancelled) run.timer = setTimeout(() => { void nxPoll(); }, 2000);
+        };
+        void nxPoll();
+        return;
+      }
+      const fitBtnK = $('x2goFitWindowBtn'); if (fitBtnK) fitBtnK.hidden = false;
       watchX2GoResize(run);
       if (statusEl) statusEl.textContent = t('Waiting for the remote desktop…');
       const poll = async (): Promise<void> => {
@@ -1322,6 +1391,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     resetCustomRemoteDesktopScript,
     remoteDesktopSelectionChanged,
     remoteDesktopKindChanged,
+    remoteDesktopBackendChanged,
     updateRemoteDesktopScript,
     checkRemoteDesktop,
     refreshX2GoSessions,

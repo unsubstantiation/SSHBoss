@@ -26,8 +26,10 @@ Open a server over SSH, open **Monitor**, then select the servers to watch.
 Shortcuts: `t` detail, `n` next server, `m` compact GPU cards, `c` choose
 servers, `s` shell, `q` or Escape close.
 
-Settings and custom metrics are saved. History is not: the small charts keep 60
-samples, and the detail view keeps 15 minutes.
+Settings, custom metrics and history are saved (history in the same protected
+store). The backend keeps the last hour of timestamped samples per server and
+persists the last 15 minutes, so the detail view's charts survive restarts; the
+small charts use the same series.
 
 ## Reading the values
 

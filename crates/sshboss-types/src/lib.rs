@@ -372,6 +372,16 @@ pub struct UserPreferences {
     pub append: bool,
     pub no_permissions: bool,
     pub priority: bool,
+    /// Retain an encrypted copy of S3 uploads so an unknown outcome can be
+    /// reconciled later. Off by default: enabling it changes an upload into a
+    /// create-only publication of the retained copy.
+    #[serde(default)]
+    pub capture_upload: bool,
+    /// Lock the vault after this many idle minutes (0 = never). Locking
+    /// disconnects tabs exactly like locking by hand; while transfers or a
+    /// remote external-editor upload are pending, the lock waits for them.
+    #[serde(default)]
+    pub vault_auto_lock_minutes: u32,
     pub confirm_overwrite: bool,
     pub confirm_delete: bool,
     /// Permission mode applied to transferred files: empty follows the
@@ -406,6 +416,8 @@ impl Default for UserPreferences {
             append: false,
             no_permissions: false,
             priority: false,
+            capture_upload: false,
+            vault_auto_lock_minutes: 0,
             confirm_overwrite: true,
             confirm_delete: true,
             permissions: String::new(),
@@ -774,6 +786,16 @@ pub struct MonitorSnapshot {
     pub warnings: Vec<String>,
 }
 
+/// One point of a monitor history series: a value at a sample time
+/// (milliseconds since the Unix epoch).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct MonitorHistoryPoint {
+    #[serde(default)]
+    pub t: u64,
+    #[serde(default)]
+    pub v: f64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonitorSample {
     pub tab: u64,
@@ -796,9 +818,12 @@ pub struct MonitorSample {
     /// Timestamp (ms) of the last successful sample for this server.
     #[serde(default)]
     pub last_good_sampled_at: Option<u64>,
-    /// Rolling 60-sample history series maintained by the backend engine.
+    /// Rolling history series maintained by the backend engine and
+    /// persisted per server across restarts (see the monitor docs for the
+    /// retention window). Points carry their sample time so series with
+    /// gaps stay aligned.
     #[serde(default)]
-    pub history: std::collections::BTreeMap<String, Vec<f64>>,
+    pub history: std::collections::BTreeMap<String, Vec<MonitorHistoryPoint>>,
     /// Precomputed 400x48 SVG polyline coordinate lists per series key.
     #[serde(default)]
     pub sparklines: std::collections::BTreeMap<String, String>,
