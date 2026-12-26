@@ -345,6 +345,9 @@ async fn handle_mock_dav(
             if pre_code != StatusCode::OK {
                 return pre_code.into_response();
             }
+            if !guard.items.contains_key(&path) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if let (Ok(doc), Some(res)) = (
                 roxmltree::Document::parse(&xml_str),
                 guard.items.get_mut(&path),

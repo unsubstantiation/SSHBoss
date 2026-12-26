@@ -1043,13 +1043,15 @@ impl S3Session {
             )));
         };
         let mut headers = self.write_headers_vec();
+        // `content-length` is deliberately not carried over: the copy
+        // request body is empty, and repeating the source length would
+        // make the server wait for bytes that never arrive.
         for name in [
             "content-type",
             "cache-control",
             "content-disposition",
             "content-encoding",
             "content-language",
-            "content-length",
             "expires",
         ] {
             if let Some(value) = header_text(&head, name) {
