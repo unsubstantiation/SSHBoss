@@ -1222,12 +1222,3 @@ Private-MAC: 1459a716b2ebdea871aa101e3a6fe0801798df2f
         assert!(cfg.nodelay);
     }
 }
-eq!(
-            cfg.inactivity_timeout, None,
-            "blind inactivity_timeout kills healthy SSH terminals after mobile suspend/app-switch"
-        );
-        assert_eq!(cfg.keepalive_interval, Some(Duration::from_secs(20)));
-        assert_eq!(cfg.keepalive_max, 6);
-        assert!(cfg.nodelay);
-    }
-}

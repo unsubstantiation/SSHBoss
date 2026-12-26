@@ -636,7 +636,6 @@ impl ClientKex {
                             if !complete {
                                 return Err(Error::KexInit);
                             }
-                            context_complete = true;
                         }
 
                         self.exchange.server_ephemeral.clear();
