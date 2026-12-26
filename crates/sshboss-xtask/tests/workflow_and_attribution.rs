@@ -384,6 +384,14 @@ fn xrdp_fixture_retries_focus_and_reports_its_logs() {
         fixtures.contains("focus.log"),
         "the RDP xsession must log its focus attempts for the failure report"
     );
+    assert!(
+        fixtures.contains("KillDisconnected=true"),
+        "sesman must kill disconnected fixture sessions so each phase starts fresh"
+    );
+    assert!(
+        fixtures.contains("rm -f /tmp/sshboss-live-rdp/ready"),
+        "the RDP xsession must clear stale readiness at session start"
+    );
     let test = sshboss_xtask::read_text_lf(
         root.join("crates/sshboss-proto/tests/live_rdp.rs"),
     )

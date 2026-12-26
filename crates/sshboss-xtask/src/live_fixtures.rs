@@ -51,26 +51,34 @@ extendedKeyUsage=serverAuth
 ";
 
 /// xrdp starts the session through this file, so it stays a shell script.
-/// `live_rdp` and the service viewer case read `ready` and `result`.
+/// `live_rdp` waits for `ready` plus a frame before typing; the service
+/// viewer waits for `ready` the same way.
 ///
-/// The focus step retries instead of firing once: the one-shot
-/// `timeout 20s xdotool search --sync ... windowfocus --sync` left `ready`
-/// untouched whenever the window or its focus lagged the single attempt
-/// (openbox not yet managing the window, focus not yet sticking), and the
-/// live test then timed out wholesale with no way to tell a missing frame
-/// from a missing focus (run 51985718373). Each attempt carries its own
-/// short clock and logs to `focus.log`; the loop is bounded well inside
-/// the test's own 90-second wait.
+/// The focus step retries and then keeps re-asserting focus for the whole
+/// session: the one-shot `timeout 20s xdotool search --sync ...
+/// windowfocus --sync` left `ready` untouched whenever the window or its
+/// focus lagged the single attempt (run 51985718373), and a frame can
+/// arrive before the window is focused at all, which sends a client's
+/// first keys nowhere (run 51996997999, service viewer). Each attempt
+/// logs to `focus.log`.
+///
+/// State is per-session: the script clears `ready` and truncates `result`
+/// first, and the fixture sets sesman's KillDisconnected so every
+/// connection starts a fresh session here. Without that, a reused
+/// session's stale `ready` would satisfy a later client's wait early,
+/// and its `result` would still hold the previous phase's input.
 const RDP_XSESSION: &str = r#"#!/bin/sh
+rm -f /tmp/sshboss-live-rdp/ready
+: > /tmp/sshboss-live-rdp/result
 openbox >/tmp/sshboss-live-rdp/window-manager.log 2>&1 &
 xterm -title SSHBossRdpInput -e sh -c 'while IFS= read -r line; do printf %s "$line" >> /tmp/sshboss-live-rdp/result; done' >/tmp/sshboss-live-rdp/xterm.log 2>&1 &
-for attempt in $(seq 1 45); do
-  if timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync 2>>/tmp/sshboss-live-rdp/focus.log && timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowactivate --sync 2>>/tmp/sshboss-live-rdp/focus.log; then
-    touch /tmp/sshboss-live-rdp/ready
-    break
-  fi
-  sleep 1
-done
+xterm_pid=$!
+( while kill -0 "$xterm_pid" 2>/dev/null; do
+    if timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync 2>>/tmp/sshboss-live-rdp/focus.log && timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowactivate --sync 2>>/tmp/sshboss-live-rdp/focus.log; then
+      touch /tmp/sshboss-live-rdp/ready
+    fi
+    sleep 1
+  done ) &
 wait
 "#;
 
@@ -324,6 +332,14 @@ fn provision_rdp() -> Result<(), String> {
     run_with_input(&["sudo", "tee", "/home/rdptest/.xsession"], RDP_XSESSION)?;
     run(&["sudo", "chown", "rdptest:rdptest", "/home/rdptest/.xsession"])?;
     run(&["sudo", "chmod", "700", "/home/rdptest/.xsession"])?;
+    // Each connection must start a fresh .xsession (see RDP_XSESSION):
+    // KillDisconnected ends the session on disconnect instead of leaving
+    // it for reconnect, so per-session `ready`/`result` state is never
+    // carried over from a previous test phase.
+    run(&[
+        "sudo", "sh", "-c",
+        "grep -q '^KillDisconnected=' /etc/xrdp/sesman.ini && sed -i 's/^KillDisconnected=.*/KillDisconnected=true/' /etc/xrdp/sesman.ini || sed -i '/^\\[Sessions\\]/a KillDisconnected=true' /etc/xrdp/sesman.ini",
+    ])?;
     run(&["sudo", "systemctl", "restart", "xrdp-sesman", "xrdp"])?;
     run(&["sudo", "systemctl", "--no-pager", "--full", "status", "xrdp-sesman", "xrdp"])?;
 
