@@ -43,19 +43,6 @@ jobs:
     # of a new dependency closure must link every test binary cold (pull
     # requests restore master's cache, they never write it).
     timeout-minutes: 90
-    # TEMPORARY diagnostic split: live-fixture env at job level so the
-    # per-package steps below stay short. Remove with the split.
-    env:
-      SSHBOSS_LIVE_SFTP: "1"
-      SSHBOSS_LIVE_SFTP_BACKUP: "1"
-      SSHBOSS_LIVE_PROXY: "1"
-      SSHBOSS_LIVE_WEBDAV: "1"
-      SSHBOSS_LIVE_FTP: "1"
-      SSHBOSS_LIVE_FTPES: "1"
-      SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
-      SSHBOSS_LIVE_S3: "1"
-      SSHBOSS_LIVE_SCP: "1"
-      RUST_MIN_STACK: "16777216"
     steps:
       - uses: actions/checkout@v7
 
@@ -129,71 +116,21 @@ jobs:
           set -euo pipefail
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --workspace --no-run
 
-      # TEMPORARY diagnostic split v2 (revert once the hang is fixed):
-      # per-package steps, with the webdav/s3 binary split further to
-      # isolate whether the hang is in the batch-1 tests or older ones.
-      - name: Exercise the service tests
-        timeout-minutes: 12
+      - name: Exercise the offline workspace unit tests
+        env:
+          SSHBOSS_LIVE_SFTP: "1"
+          SSHBOSS_LIVE_SFTP_BACKUP: "1"
+          SSHBOSS_LIVE_PROXY: "1"
+          SSHBOSS_LIVE_WEBDAV: "1"
+          SSHBOSS_LIVE_FTP: "1"
+          SSHBOSS_LIVE_FTPES: "1"
+          SSHBOSS_LIVE_FTPS_IMPLICIT: "1"
+          SSHBOSS_LIVE_S3: "1"
+          SSHBOSS_LIVE_SCP: "1"
+          RUST_MIN_STACK: "16777216"
         run: |
           set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-service -- --nocapture
-
-      - name: Exercise the proto lib tests
-        if: always()
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --lib -- --nocapture
-
-      - name: Exercise the ftp integration tests
-        if: always()
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test ftp_and_ftps -- --nocapture
-
-      - name: Exercise the webdav chmod test
-        if: always()
-        timeout-minutes: 4
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test webdav_and_s3 -- webdav_chmod --nocapture
-
-      - name: Exercise the s3 chmod test
-        if: always()
-        timeout-minutes: 4
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test webdav_and_s3 -- s3_chmod --nocapture
-
-      - name: Exercise the remaining webdav and s3 tests
-        if: always()
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test webdav_and_s3 -- --skip webdav_chmod --skip s3_chmod --nocapture
-
-      - name: Exercise the ssh, sftp, scp, transport and doc tests
-        if: always()
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --test ssh_sftp_scp_tunnel --test x2go_transport --test live_rdp --test live_x2go -- --nocapture
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-proto --doc -- --nocapture
-
-      - name: Exercise the engine tests
-        if: always()
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast -p sshboss-engine -- --nocapture
-
-      - name: Exercise the remaining workspace tests
-        if: always()
-        timeout-minutes: 8
-        run: |
-          set -euo pipefail
-          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace --exclude sshboss-service --exclude sshboss-proto --exclude sshboss-engine -- --nocapture
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace -- --nocapture
 
   windows-engine:
     name: Test the engine and platform crates on Windows
