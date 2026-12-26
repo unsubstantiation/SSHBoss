@@ -209,6 +209,26 @@ impl ironrdp_dvc::DvcChannelListener for RdpAudioCaptureListener {
     }
 }
 
+#[cfg(target_os = "android")]
+impl ironrdp_dvc::DvcChannelListener for RdpAudioCaptureListener {
+    fn channel_name(&self) -> &str {
+        ironrdp_rdpeai::CHANNEL_NAME
+    }
+
+    fn create(
+        &mut self,
+        _channel_id: ironrdp_dvc::DynamicChannelId,
+    ) -> Option<Box<dyn ironrdp_dvc::DvcClientProcessor>> {
+        // Microphone capture is unavailable on Android; the listener is
+        // never attached there (see `rdp_audio_capture_available`).
+        None
+    }
+
+    fn is_available(&self) -> bool {
+        false
+    }
+}
+
 /// Build the RDPDR processor for the requested drives, as
 /// `(device_id, name, root, read_only)` tuples. Platform backends serve
 /// the drives; where a platform has no native backend a no-op backend
