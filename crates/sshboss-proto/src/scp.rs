@@ -530,6 +530,20 @@ impl RemoteSession for ScpSession {
         Ok(())
     }
 
+    async fn rename_no_replace(&self, from: &str, to: &str) -> Result<(), ProtoError> {
+        if from == to {
+            return Err(ProtoError::Transport(
+                "Source and destination paths are identical.".to_string(),
+            ));
+        }
+        if self.stat(to).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{to}' already exists; the move would replace it."
+            )));
+        }
+        self.rename(from, to).await
+    }
+
     async fn copy_file(&self, from: &str, to: &str) -> Result<(), ProtoError> {
         let nf = prepare_remote_path(from)?;
         let nt = prepare_remote_path(to)?;

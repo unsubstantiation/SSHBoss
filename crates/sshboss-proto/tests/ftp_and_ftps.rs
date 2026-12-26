@@ -1266,3 +1266,72 @@ async fn plain_ftp_rename_no_replace_refuses_taken_destination_and_moves_absent_
     assert!(ftp.stat("/incoming/src.txt").await.unwrap().is_none());
     ftp.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn plain_ftp_upload_exclusive_refuses_taken_path_and_uploads_absent_one() {
+    let port = start_mock_ftp_server(false, None, ListDialect::Mlsd, false).await;
+    let ftp = FtpSession::connect(
+        FtpConnectConfig {
+            scheme: ProtocolScheme::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            username: "ftpuser".into(),
+            password: Some(Zeroizing::new("secret".into())),
+            ..Default::default()
+        },
+        None,
+        0,
+    )
+    .await
+    .expect("connect plain FTP");
+    upload_bytes(
+        &ftp,
+        "/incoming/taken.txt",
+        b"mine",
+        TransferRequest::default(),
+    )
+    .await
+    .unwrap();
+
+    let overwrite: &[u8] = b"overwrite";
+    let mut source = std::io::Cursor::new(overwrite);
+    let err = ftp
+        .upload_exclusive(
+            "/incoming/taken.txt",
+            TransferRequest::default(),
+            &mut source,
+            Some(overwrite.len() as u64),
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(&ftp, "/incoming/taken.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"mine"
+    );
+
+    let fresh: &[u8] = b"fresh";
+    let mut source = std::io::Cursor::new(fresh);
+    let written = ftp
+        .upload_exclusive(
+            "/incoming/fresh.txt",
+            TransferRequest::default(),
+            &mut source,
+            Some(fresh.len() as u64),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(written, fresh.len() as u64);
+    assert_eq!(
+        download_bytes(&ftp, "/incoming/fresh.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"fresh"
+    );
+    ftp.close().await.unwrap();
+}

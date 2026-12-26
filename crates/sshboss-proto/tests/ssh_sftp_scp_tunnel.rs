@@ -1262,6 +1262,61 @@ async fn scp_copy_file_refuses_self_copy_and_signals_unsupported_when_cp_missing
     scp.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn scp_rename_no_replace_refuses_taken_destination_and_moves_absent_one() {
+    let user_key = common::generate_ed25519_ssh_key(0x4c, "scp-noreplace");
+    let (port, host_sha256, _host_md5, _fs) =
+        start_mock_ssh_server(0x4d, user_key.private_key.public_key().clone(), false).await;
+    let cfg = SshConnectConfig {
+        tab_id: 92,
+        role: "destination".to_string(),
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "tester".to_string(),
+        private_key_pem: Some(Zeroizing::new(user_key.openssh_pem)),
+        pinned_host_key: Some(host_sha256),
+        ..Default::default()
+    };
+    let scp = ScpSession::connect(&cfg, None, 0).await.expect("SCP connect");
+    upload_bytes(&scp, "/home/tester/src.txt", b"move me", TransferRequest::default())
+        .await
+        .unwrap();
+    upload_bytes(&scp, "/home/tester/taken.txt", b"mine", TransferRequest::default())
+        .await
+        .unwrap();
+
+    let same = scp
+        .rename_no_replace("/home/tester/src.txt", "/home/tester/src.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(same.contains("identical"), "{same}");
+
+    let err = scp
+        .rename_no_replace("/home/tester/src.txt", "/home/tester/taken.txt")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(
+        download_bytes(&scp, "/home/tester/src.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+
+    scp.rename_no_replace("/home/tester/src.txt", "/home/tester/moved.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        download_bytes(&scp, "/home/tester/moved.txt", TransferRequest::default())
+            .await
+            .unwrap(),
+        b"move me"
+    );
+    assert!(scp.stat("/home/tester/src.txt").await.unwrap().is_none());
+    scp.close().await.unwrap();
+}
 
 #[tokio::test]
 async fn jump_socks_relay_requires_secret_and_supports_reqwest() {

@@ -1476,6 +1476,27 @@ impl RemoteSession for FtpSession {
         Ok(transferred)
     }
 
+    async fn upload_exclusive(
+        &self,
+        remote_path: &str,
+        opts: TransferRequest,
+        source: &mut (dyn AsyncRead + Unpin + Send),
+        total_size: Option<u64>,
+        progress: Option<&ProgressCallback>,
+    ) -> Result<u64, ProtoError> {
+        validate_ftp_arg(remote_path)?;
+        // FTP has no create-only verb for a named path (STOU lets the server
+        // pick the name), so exclusivity is a stat check plus the upload:
+        // an existing entry refuses before any byte is sent, and the window
+        // between the check and STOR is the protocol's residual risk.
+        if self.stat(remote_path).await?.is_some() {
+            return Err(ProtoError::Transport(format!(
+                "'{remote_path}' already exists; the upload would replace it."
+            )));
+        }
+        self.upload(remote_path, opts, source, total_size, progress).await
+    }
+
     async fn upload_ftp_unique(
         &self, directory: &str, opts: TransferRequest,
         source: &mut (dyn AsyncRead + Unpin + Send), total_size: Option<u64>,
