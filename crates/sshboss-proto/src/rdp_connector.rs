@@ -10,8 +10,8 @@ use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
 use ironrdp_connector::{ClientConnector, Config, ConnectionOutcome, ConnectionResult, Credentials};
 use ironrdp_tokio::{MovableTokioFramed, NetworkClient};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
-use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
-use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel};
+use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use tokio::sync::mpsc;
 use tokio_rustls::client::TlsStream;
 use tracing::{debug, info, warn};
@@ -263,6 +263,28 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
     }
 }
 
+/// Apply the saved/per-open desktop display options to a connector config:
+/// the requested bitmap color depth and bulk-compression advertisement.
+///
+/// A color depth of `8` can still appear in older saved sites; the connector
+/// supports only 15/16/24/32, so [`negotiate_with_channels`] refuses `8`
+/// (and any other unsupported depth) before any byte is sent. Compression
+/// advertises RDP 6.1 bulk compression; the negotiated type comes back on
+/// the connection result and the session stage decompresses with it.
+pub fn apply_desktop_options(config: &mut Config, color_depth: Option<u8>, compression: bool) {
+    if let Some(depth) = color_depth {
+        config.bitmap = Some(ironrdp_connector::BitmapConfig {
+            color_depth: u32::from(depth),
+            lossy_compression: false,
+            codecs: BitmapCodecs(Vec::new()),
+            drawing_orders: false,
+        });
+    }
+    if compression {
+        config.compression_type = Some(CompressionType::Rdp61);
+    }
+}
+
 /// A successfully negotiated session; the owner must drive its active stage
 /// and close the stream when the viewer or owning tab closes.
 pub struct RdpConnection {
@@ -366,6 +388,14 @@ pub async fn negotiate_with_channels(
     }
     if config.multitransport_flags.is_some() {
         warn!("RDP multitransport requested but no UDP sideband transport is attached; refusing the attempt");
+    }
+    if let Some(bitmap) = &config.bitmap {
+        if !matches!(bitmap.color_depth, 15 | 16 | 24 | 32) {
+            return Err(NegotiateFailure::Failed(ProtoError::Transport(format!(
+                "Unsupported RDP color depth {} (supported: 15, 16, 24, 32).",
+                bitmap.color_depth
+            ))));
+        }
     }
     if config.enable_credssp == config.enable_tls || config.enable_standard_rdp_security ||
         !matches!(&config.credentials, Credentials::UsernamePassword { .. }) ||
@@ -616,6 +646,33 @@ mod tests {
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
         config.enable_standard_rdp_security = true;
         assert!(negotiate(stream, config, None, Duration::from_secs(1)).await.is_err());
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn desktop_options_set_bitmap_depth_and_compression() {
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        apply_desktop_options(&mut config, None, false);
+        assert!(config.bitmap.is_none());
+        assert!(config.compression_type.is_none());
+        apply_desktop_options(&mut config, Some(24), true);
+        assert_eq!(config.bitmap.as_ref().map(|bitmap| bitmap.color_depth), Some(24));
+        assert_eq!(config.compression_type, Some(CompressionType::Rdp61));
+    }
+
+    #[tokio::test]
+    async fn refuses_unsupported_color_depth_before_sending_data() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        apply_desktop_options(&mut config, Some(8), false);
+        let error = negotiate(stream, config, None, Duration::from_secs(1)).await
+            .map_err(|error| error.to_string())
+            .unwrap_err();
+        assert!(error.contains("color depth"), "{error}");
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }

@@ -12,11 +12,16 @@ Both viewers run inside SSHBoss and are **experimental**.
 3. The server's certificate must be trusted and match the host you entered, even
    over SSH. For a private authority, paste its certificate under **Additional
    CA certificate** after verifying it.
-4. Network Level Authentication is the default. If the server does not support
-   it, as with ordinary xrdp, select **Use TLS-only compatibility mode**. A site
-   saved with TLS security pre-selects it here; SSHBoss never switches to it
-   automatically after a failed NLA attempt. Standard RDP security is not
-   supported by the built-in viewer.
+4. Network Level Authentication is the default (`auto`). If the server does not
+   support it, as with ordinary xrdp, select **Use TLS-only compatibility mode**.
+   A site's saved **RDP security** setting applies to every open: `nla` forces
+   NLA and `tls` forces TLS-only (a per-open TLS-only choice that contradicts a
+   saved named mode is refused), while `auto` follows the dialog checkbox.
+   SSHBoss never switches modes automatically after a failed attempt. Sites
+   saved with standard RDP security (`rdp`) or external security (`ext`) are
+   refused with an explicit error: the connector's standard-security variant
+   is unencrypted and this viewer's transport is TLS-bound, so neither is
+   silently downgraded to NLA or TLS.
 
 Close the viewer or its tab to disconnect.
 
@@ -25,10 +30,21 @@ redirection, the EGFX graphics pipeline and dynamic resizing are attempted
 when the site settings ask for them; a server refusal is logged and the
 session continues without that channel. Server redirections are followed
 (at most two hops) through the same verified route and security mode.
+
+**Saved site options** (Site Manager → Remote desktop options, or
+`-rawsettings`) are applied on open: domain, security (above), color depth
+(15/16/24/32-bit; a saved 8-bit value is refused), initial desktop size,
+fullscreen (the viewer requests fullscreen when the first frame arrives),
+drive redirection plus explicit `label=path;…` drive mappings, clipboard
+sharing, audio mode (on this computer / on server / disabled), microphone
+redirection, and bulk compression (advertises RDP 6.1; the session
+decompresses). Per-open dialog choices for size, domain and TLS-only take
+precedence over the saved values.
+
 **Limits:** the desktop is limited to 2,097,152 pixels, multitransport (UDP)
-sidebands and RemoteApp windows are not rendered, and standard RDP security
-is not offered. Direct RDP through a proxy is refused; a proxy used to reach
-the SSH jump works.
+sidebands and RemoteApp windows are not rendered, 8-bit color depth is
+refused, and standard RDP security is not offered. Direct RDP through a
+proxy is refused; a proxy used to reach the SSH jump works.
 
 **Android:** drag to use the left mouse button. **Touch scroll mode** and **Touch
 right-click mode** change what a touch does. **Keyboard** appears if the server
@@ -73,6 +89,17 @@ ask it to.
 
 From a connected SSH tab you can start or resume a session, resize it, share text
 clipboard if you turn that on, and suspend or end it.
+
+**Saved site options** are applied to new and resumed sessions on both
+backends: desktop session (XFCE/MATE/LXDE/KDE/GNOME), a custom desktop
+command (a single program name or path such as `xfce4-session`, run through
+`x2goruncommand` instead of the known desktop name; anything with arguments
+or shell metacharacters is refused), link type (LAN/WAN/ADSL/ISDN/modem) and
+pack method (documented tokens such as `16m-jpeg-9` or `16m-png`). Per-open
+`desktop`/`link`/`pack`/`command` fields override the saved values; the
+dialog flow sends the probed desktop explicitly, so a saved session type
+mainly applies to opens that omit it. Unknown saved link/pack values are
+refused with an error naming the setting rather than silently falling back.
 
 - **Closing the viewer ends the session.** Use **Suspend** to keep it.
 - After an unexpected failure, a new session is ended and a resumed one is
