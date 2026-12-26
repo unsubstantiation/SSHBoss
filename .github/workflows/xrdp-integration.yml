@@ -53,8 +53,20 @@ jobs:
         run: |
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp -- --nocapture
           ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-service live_xrdp_service_viewer -- --nocapture
+      # The window manager, xterm and focus logs carry the fixture-side
+      # account of a timeout; the focus log is the xsession's per-attempt
+      # focus errors (see live_fixtures). The tails also go out as
+      # annotations: the step log is the first thing truncated when a job
+      # dies, the summary is not.
       - name: Report fixture logs on failure
         if: failure()
         run: |
           sudo tail -n 100 /var/log/xrdp.log /var/log/xrdp-sesman.log || true
-          cat /tmp/sshboss-live-rdp/window-manager.log /tmp/sshboss-live-rdp/xterm.log || true
+          cat /tmp/sshboss-live-rdp/window-manager.log /tmp/sshboss-live-rdp/xterm.log /tmp/sshboss-live-rdp/focus.log || true
+          for log in /tmp/sshboss-live-rdp/window-manager.log \
+                     /tmp/sshboss-live-rdp/xterm.log \
+                     /tmp/sshboss-live-rdp/focus.log; do
+            tail -n 20 "$log" 2>/dev/null | while IFS= read -r line; do
+              printf '::error title=xrdp fixture log (%s)::%s\n' "$log" "$line"
+            done
+          done

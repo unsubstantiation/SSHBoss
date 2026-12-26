@@ -241,6 +241,11 @@ fn windows_publication_requires_the_build_and_test_jobs() {
     assert!(!tests.lines().any(|line| line.starts_with("    needs:")));
     assert!(build.contains("cargo build --release -p sshboss-tauri --features native-shell"));
     assert!(build.contains("windows-container-gui-smoke"));
+    // The vault smoke gets one announced retry (see the workflow): its
+    // single-shot form is what run 51949921461 died on.
+    assert!(build.contains(
+        "::notice::retried after Smoke test native vault placement, permissions and unlock refused on attempt $attempt"
+    ));
     assert!(build.contains("name: windows-portable-staging"));
     assert!(build.contains("npm --prefix ui test"));
     assert!(publish.contains("needs: [build, tests]"));
@@ -336,6 +341,67 @@ fn linux_host_build_jobs_install_the_alsa_development_package() {
             .lines()
             .any(|l| l.starts_with("Build-Depends:") && l.contains("libasound2-dev")),
         "debian/control Build-Depends must carry libasound2-dev"
+    );
+}
+
+#[test]
+fn debian_portable_job_installs_cmake_for_libopus() {
+    // libopus_sys (via opus2, pulled in by the RDP audio backends) builds its
+    // bundled Opus with CMake. Hosted Ubuntu runners preinstall cmake, so
+    // every Ubuntu job passed while the bare debian:bookworm container job
+    // failed with "is `cmake` not installed?" (run 51985718292). A clean
+    // Debian dpkg-buildpackage needs the same declaration in Build-Depends.
+    let root = repo_root();
+    let debian =
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
+    let portable = &job_blocks(&debian)["debian-portable"];
+    assert!(
+        portable.contains("cmake"),
+        "debian-portable must install cmake for libopus_sys's build script"
+    );
+    let control = sshboss_xtask::read_text_lf(root.join("debian/control")).unwrap();
+    assert!(
+        control
+            .lines()
+            .any(|l| l.starts_with("Build-Depends:") && l.split(", ").any(|d| d == "cmake")),
+        "debian/control Build-Depends must carry cmake"
+    );
+}
+
+#[test]
+fn xrdp_fixture_retries_focus_and_reports_its_logs() {
+    // The live xrdp test timed out wholesale at run 51985718373: one shot at
+    // focusing the fixture window, no retry, and a panic that said neither
+    // whether a frame arrived nor what the fixture logged. The session now
+    // retries the focus, the test names frame/ready separately with the
+    // fixture logs attached, and the workflow repeats those logs as
+    // annotations so the summary (not only the raw log) shows them.
+    let root = repo_root();
+    let fixtures =
+        sshboss_xtask::read_text_lf(root.join("crates/sshboss-xtask/src/live_fixtures.rs"))
+            .unwrap();
+    assert!(
+        fixtures.contains("focus.log"),
+        "the RDP xsession must log its focus attempts for the failure report"
+    );
+    let test = sshboss_xtask::read_text_lf(
+        root.join("crates/sshboss-proto/tests/live_rdp.rs"),
+    )
+    .unwrap();
+    assert!(
+        test.contains("fixture_diagnostics"),
+        "live_rdp must attach fixture diagnostics to its timeouts"
+    );
+    assert!(
+        test.contains("frame={saw_frame}, ready={ready}"),
+        "live_rdp must report the frame and ready conditions separately"
+    );
+    let workflow =
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/xrdp-integration.yml"))
+            .unwrap();
+    assert!(
+        workflow.contains("::error title=xrdp fixture log"),
+        "the xrdp failure step must emit fixture logs as annotations"
     );
 }
 

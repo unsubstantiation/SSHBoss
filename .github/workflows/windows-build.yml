@@ -75,9 +75,22 @@ jobs:
         shell: bash
         run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
 
+      # One announced retry: the smoke launches the just-built GUI and
+      # drives a real window, and a single-shot refusal under load is what
+      # run 51949921461 died on (exit -1073741502) while every other master
+      # run passed. A genuine defect fails both attempts and still names
+      # the failure; the retry cannot turn a real break into a pass the
+      # first attempt would have denied.
       - name: Smoke test native vault placement, permissions and unlock
         shell: bash
-        run: cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe
+        run: |
+          for attempt in 1 2; do
+            if cargo xtask run-cargo-ci cargo xtask windows-container-gui-smoke --binary target/release/sshboss-gui.exe; then
+              exit 0
+            fi
+            echo "::notice::retried after Smoke test native vault placement, permissions and unlock refused on attempt $attempt"
+          done
+          exit 1
 
       - name: Run both automation clients against the running window
         shell: bash

@@ -64,7 +64,7 @@ the Windows *Send To* menu; it only stages files — you confirm in the window.
 
 Install Rust 1.100.1 and Node.js 26 with npm, plus:
 
-- **Debian:** `pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
+- **Debian:** `pkg-config cmake libwebkit2gtk-4.1-dev libgtk-3-dev
   libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev`
   (optional runtime: `fprintd` for fingerprint unlock)
 - **Windows:** MSVC build tools and the WebView2 runtime
