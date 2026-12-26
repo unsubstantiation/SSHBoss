@@ -22,6 +22,8 @@ pub enum X2GoDesktop {
     Xfce,
     Mate,
     Lxde,
+    Kde,
+    Gnome,
 }
 
 impl X2GoDesktop {
@@ -30,6 +32,23 @@ impl X2GoDesktop {
             Self::Xfce => "XFCE",
             Self::Mate => "MATE",
             Self::Lxde => "LXDE",
+            Self::Kde => "KDE",
+            Self::Gnome => "GNOME",
+        }
+    }
+
+    /// Parses a saved site/per-open desktop session type (`XFCE`, `MATE`,
+    /// `LXDE`, `KDE`, `GNOME`; case-insensitive). Anything else — including
+    /// free-form session names — is rejected so the value can never become
+    /// a shell fragment in the generated commands.
+    pub fn from_saved_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_uppercase().as_str() {
+            "XFCE" => Some(Self::Xfce),
+            "MATE" => Some(Self::Mate),
+            "LXDE" => Some(Self::Lxde),
+            "KDE" => Some(Self::Kde),
+            "GNOME" => Some(Self::Gnome),
+            _ => None,
         }
     }
 }
@@ -54,6 +73,93 @@ impl X2GoLink {
             Self::Lan => "lan",
         }
     }
+
+    /// The `x2gostartagent` token for this profile.
+    pub fn name(self) -> &'static str {
+        self.argument()
+    }
+
+    /// Parses a saved site/per-open link type (`modem`, `isdn`, `adsl`,
+    /// `wan`, `lan`; case-insensitive).
+    pub fn from_saved_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "modem" => Some(Self::Modem),
+            "isdn" => Some(Self::Isdn),
+            "adsl" => Some(Self::Adsl),
+            "wan" => Some(Self::Wan),
+            "lan" => Some(Self::Lan),
+            _ => None,
+        }
+    }
+}
+
+/// Documented X2Go/NX image pack methods. Only fixed-format startup commands
+/// are built from these; arbitrary server parameters are not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum X2GoPack {
+    /// `16m-jpeg-9` — full-depth JPEG, the historical default here.
+    #[default]
+    Jpeg16m9,
+    Jpeg16m7,
+    Png16m,
+    Rgb16m,
+    Jpeg8k9,
+    Png8k,
+    Jpeg4k9,
+    Png4k,
+}
+
+impl X2GoPack {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Jpeg16m9 => "16m-jpeg-9",
+            Self::Jpeg16m7 => "16m-jpeg-7",
+            Self::Png16m => "16m-png",
+            Self::Rgb16m => "16m-rgb",
+            Self::Jpeg8k9 => "8k-jpeg-9",
+            Self::Png8k => "8k-png",
+            Self::Jpeg4k9 => "4k-jpeg-9",
+            Self::Png4k => "4k-png",
+        }
+    }
+
+    /// The `x2gostartagent` token for this pack method.
+    pub fn name(self) -> &'static str {
+        self.argument()
+    }
+
+    /// Parses a saved site/per-open pack method token (case-insensitive).
+    pub fn from_saved_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "16m-jpeg-9" => Some(Self::Jpeg16m9),
+            "16m-jpeg-7" => Some(Self::Jpeg16m7),
+            "16m-png" => Some(Self::Png16m),
+            "16m-rgb" => Some(Self::Rgb16m),
+            "8k-jpeg-9" => Some(Self::Jpeg8k9),
+            "8k-png" => Some(Self::Png8k),
+            "4k-jpeg-9" => Some(Self::Jpeg4k9),
+            "4k-png" => Some(Self::Png4k),
+            _ => None,
+        }
+    }
+}
+
+/// Validates a custom X2Go desktop command (the `x2go_command` site option /
+/// per-open `command` field). Only a single shell-safe token — a program name
+/// or absolute/relative path such as `xfce4-session` or `/usr/bin/startplasma`
+/// — is accepted, so the value can be interpolated into the fixed-format
+/// `x2goruncommand` invocation without becoming a shell fragment. Commands
+/// with arguments, metacharacters, or a leading `-` are rejected.
+pub fn validate_custom_command(command: &str) -> Result<&str, &'static str> {
+    let command = command.trim();
+    if command.is_empty()
+        || command.len() > 128
+        || command.starts_with('-')
+        || !command.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/'))
+    {
+        return Err("Invalid X2Go custom desktop command.");
+    }
+    Ok(command)
 }
 
 /// Graphics backend of an X2Go session. `KDrive` is rendered by SSHBoss's
@@ -124,19 +230,19 @@ pub fn probe_command_for_backend(backend: X2GoBackend) -> &'static str {
 /// session ID; the actual desktop is started separately after the graphics
 /// connection is ready.
 /// `allow_clipboard` needs an explicit per-viewer opt-in.
-pub fn start_command_for(backend: X2GoBackend, width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+pub fn start_command_for(backend: X2GoBackend, width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, pack: X2GoPack, allow_clipboard: bool) -> Result<String, &'static str> {
     if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
     Ok(format!(
-        "x2gostartagent {width}x{height} {} 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 {} {} {}",
-        link.argument(), backend.session_type_argument(), desktop.argument(), if allow_clipboard { "both" } else { "none" }
+        "x2gostartagent {width}x{height} {} {} unix-kde-depth_24 us pc105/us 0 {} {} {}",
+        link.argument(), pack.argument(), backend.session_type_argument(), desktop.argument(), if allow_clipboard { "both" } else { "none" }
     ))
 }
 
-/// KDrive startup command; see [`start_command_for`].
+/// KDrive startup command with the default pack method; see [`start_command_for`].
 pub fn start_command(width: u16, height: u16, desktop: X2GoDesktop, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
-    start_command_for(X2GoBackend::KDrive, width, height, desktop, link, allow_clipboard)
+    start_command_for(X2GoBackend::KDrive, width, height, desktop, link, X2GoPack::default(), allow_clipboard)
 }
 
 /// A successfully validated startup response. The cookie is secret and must not
@@ -170,8 +276,16 @@ impl X2GoStartedSession {
     /// caller-supplied shell fragments. A successful shell exit only confirms
     /// the command was launched, not that the desktop is usable.
     pub fn desktop_command(&self, desktop: X2GoDesktop) -> String {
+        self.desktop_command_with(desktop, None)
+    }
+
+    /// Desktop startup command with an optional validated custom command
+    /// ([`validate_custom_command`]) replacing the known desktop session name.
+    /// The agent itself was still started with the known desktop token.
+    pub fn desktop_command_with(&self, desktop: X2GoDesktop, custom_command: Option<&str>) -> String {
+        let command = custom_command.unwrap_or_else(|| desktop.argument());
         format!("(setsid x2goruncommand {} {} {} {} {} nosnd D </dev/null >/dev/null 2>&1 &)",
-            self.display, self.agent_pid, self.session_id, self.sound_port, desktop.argument())
+            self.display, self.agent_pid, self.session_id, self.sound_port, command)
     }
 
     /// A safe command for explicit cleanup, based on the validated session ID.
@@ -208,12 +322,12 @@ pub fn validate_session_id(session_id: &str) -> Result<&str, &'static str> {
 }
 
 /// Builds a validated `x2goresume-session` command without arbitrary shell input.
-pub fn resume_command(session_id: &str, width: u16, height: u16, link: X2GoLink, allow_clipboard: bool) -> Result<String, &'static str> {
+pub fn resume_command(session_id: &str, width: u16, height: u16, link: X2GoLink, pack: X2GoPack, allow_clipboard: bool) -> Result<String, &'static str> {
     let id = validate_session_id(session_id)?;
     if !valid_size(u32::from(width), u32::from(height)) {
         return Err("Invalid X2Go desktop dimensions.");
     }
-    Ok(format!("x2goresume-session {id} {width}x{height} {} 16m-jpeg-9 us pc105/us 0 {}", link.argument(), if allow_clipboard { "both" } else { "none" }))
+    Ok(format!("x2goresume-session {id} {width}x{height} {} {} us pc105/us 0 {}", link.argument(), pack.argument(), if allow_clipboard { "both" } else { "none" }))
 }
 
 impl Drop for X2GoStartedSession {
@@ -315,16 +429,16 @@ pub async fn start_guarded_agent(
     ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
     link: X2GoLink, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    start_guarded_agent_for(X2GoBackend::KDrive, ssh, width, height, desktop, link, timeout, allow_clipboard).await
+    start_guarded_agent_for(X2GoBackend::KDrive, ssh, width, height, desktop, link, X2GoPack::default(), timeout, allow_clipboard).await
 }
 
 /// Backend-selecting variant of [`start_guarded_agent`].
 pub async fn start_guarded_agent_for(
     backend: X2GoBackend,
     ssh: Arc<SshConnection>, width: u16, height: u16, desktop: X2GoDesktop,
-    link: X2GoLink, timeout: Duration, allow_clipboard: bool,
+    link: X2GoLink, pack: X2GoPack, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    let command = start_command_for(backend, width, height, desktop, link, allow_clipboard)
+    let command = start_command_for(backend, width, height, desktop, link, pack, allow_clipboard)
         .map_err(|_| ProtoError::Transport("Invalid X2Go startup parameters.".into()))?;
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
         return Err(ProtoError::Transport("Invalid X2Go startup timeout.".into()));
@@ -556,9 +670,9 @@ fn apply_resume_port_overrides(session: &mut X2GoStartedSession, stdout: &[u8]) 
 /// Resumes a suspended X2Go session and wraps it in a cleanup guard.
 pub async fn resume_guarded_agent(
     ssh: Arc<SshConnection>, session_id: &str, width: u16, height: u16,
-    link: X2GoLink, timeout: Duration, allow_clipboard: bool,
+    link: X2GoLink, pack: X2GoPack, timeout: Duration, allow_clipboard: bool,
 ) -> Result<X2GoAgentGuard, ProtoError> {
-    let command = resume_command(session_id, width, height, link, allow_clipboard)
+    let command = resume_command(session_id, width, height, link, pack, allow_clipboard)
         .map_err(|msg| ProtoError::Transport(msg.into()))?;
     let target_id = session_id.to_string();
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
@@ -761,8 +875,11 @@ mod tests {
         assert_eq!(start_command(1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl, false).unwrap(),
             "x2gostartagent 1280x720 adsl 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 K MATE none");
         assert!(start_command(800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, true).unwrap().ends_with(" XFCE both"));
-        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, true).unwrap().ends_with(" 0 both"));
-        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, false).unwrap().ends_with(" 0 none"));
+        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, X2GoPack::default(), true).unwrap().ends_with(" 0 both"));
+        assert!(resume_command("alice-50-test", 800, 600, X2GoLink::Lan, X2GoPack::default(), false).unwrap().ends_with(" 0 none"));
+        assert_eq!(
+            resume_command("alice-50-test", 800, 600, X2GoLink::Wan, X2GoPack::Png16m, false).unwrap(),
+            "x2goresume-session alice-50-test 800x600 wan 16m-png us pc105/us 0 none");
         assert!(start_command(0, 10, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
         assert!(start_command(8193, 1, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
         assert!(start_command(8192, 8192, X2GoDesktop::Xfce, X2GoLink::Lan, false).is_err());
@@ -777,14 +894,53 @@ mod tests {
 
     #[test]
     fn nx_startup_command_uses_desktop_session_type() {
-        assert_eq!(start_command_for(X2GoBackend::Nx, 1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl, false).unwrap(),
+        assert_eq!(start_command_for(X2GoBackend::Nx, 1280, 720, X2GoDesktop::Mate, X2GoLink::Adsl, X2GoPack::default(), false).unwrap(),
             "x2gostartagent 1280x720 adsl 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 D MATE none");
-        assert_eq!(start_command_for(X2GoBackend::Nx, 800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, true).unwrap(),
+        assert_eq!(start_command_for(X2GoBackend::Nx, 800, 600, X2GoDesktop::Xfce, X2GoLink::Lan, X2GoPack::default(), true).unwrap(),
             "x2gostartagent 800x600 lan 16m-jpeg-9 unix-kde-depth_24 us pc105/us 0 D XFCE both");
+        assert_eq!(start_command_for(X2GoBackend::KDrive, 800, 600, X2GoDesktop::Gnome, X2GoLink::Modem, X2GoPack::Rgb16m, false).unwrap(),
+            "x2gostartagent 800x600 modem 16m-rgb unix-kde-depth_24 us pc105/us 0 K GNOME none");
         assert_eq!(X2GoBackend::from_name("nx"), Some(X2GoBackend::Nx));
         assert_eq!(X2GoBackend::from_name("kdrive"), Some(X2GoBackend::KDrive));
         assert_eq!(X2GoBackend::from_name("rdp"), None);
         assert_eq!(X2GoBackend::Nx.as_str(), "nx");
+    }
+
+    #[test]
+    fn saved_link_pack_and_desktop_names_parse_strictly() {
+        assert_eq!(X2GoLink::from_saved_name("lan"), Some(X2GoLink::Lan));
+        assert_eq!(X2GoLink::from_saved_name(" WAN "), Some(X2GoLink::Wan));
+        assert_eq!(X2GoLink::from_saved_name("modem"), Some(X2GoLink::Modem));
+        assert_eq!(X2GoLink::from_saved_name("dialup"), None);
+        assert_eq!(X2GoLink::from_saved_name("lan;rm"), None);
+        assert_eq!(X2GoPack::from_saved_name("16m-jpeg-9"), Some(X2GoPack::Jpeg16m9));
+        assert_eq!(X2GoPack::from_saved_name("16M-PNG"), Some(X2GoPack::Png16m));
+        assert_eq!(X2GoPack::from_saved_name("8k-png"), Some(X2GoPack::Png8k));
+        assert_eq!(X2GoPack::from_saved_name("jpeg"), None);
+        assert_eq!(X2GoPack::default(), X2GoPack::Jpeg16m9);
+        assert_eq!(X2GoPack::Png4k.name(), "4k-png");
+        assert_eq!(X2GoDesktop::from_saved_name("xfce"), Some(X2GoDesktop::Xfce));
+        assert_eq!(X2GoDesktop::from_saved_name("KDE"), Some(X2GoDesktop::Kde));
+        assert_eq!(X2GoDesktop::from_saved_name("gnome"), Some(X2GoDesktop::Gnome));
+        assert_eq!(X2GoDesktop::from_saved_name("custom"), None);
+        assert_eq!(X2GoDesktop::from_saved_name("XFCE;id"), None);
+    }
+
+    #[test]
+    fn custom_desktop_command_is_a_single_safe_token() {
+        assert_eq!(validate_custom_command("xfce4-session"), Ok("xfce4-session"));
+        assert_eq!(validate_custom_command(" /usr/bin/startplasma "), Ok("/usr/bin/startplasma"));
+        assert!(validate_custom_command("").is_err());
+        assert!(validate_custom_command("-rf").is_err());
+        assert!(validate_custom_command("xfce4-session --left").is_err());
+        assert!(validate_custom_command("xfce4-session;id").is_err());
+        assert!(validate_custom_command("$(id)").is_err());
+        assert!(validate_custom_command("a|b").is_err());
+        let session = parse_start_reply(reply("alice-50-test").as_bytes(), Some(0)).unwrap();
+        let custom = session.desktop_command_with(X2GoDesktop::Xfce, Some("startplasma"));
+        assert!(custom.contains("x2goruncommand 50 12345 alice-50-test 31002 startplasma nosnd D"));
+        assert!(!custom.contains(COOKIE));
+        assert_eq!(session.desktop_command_with(X2GoDesktop::Mate, None), session.desktop_command(X2GoDesktop::Mate));
     }
 
     #[test]
@@ -846,9 +1002,9 @@ mod tests {
         assert_eq!(listed[0].graphics_port, 31001);
         assert!(!format!("{listed:?}").contains(COOKIE));
         assert_eq!(
-            resume_command(&listed[0].session_id, 1280, 720, X2GoLink::Lan, false).unwrap(),
+            resume_command(&listed[0].session_id, 1280, 720, X2GoLink::Lan, X2GoPack::default(), false).unwrap(),
             "x2goresume-session alice-50-1700000_stDKXFCE_dp24 1280x720 lan 16m-jpeg-9 us pc105/us 0 none"
         );
-        assert!(resume_command("-bad", 1280, 720, X2GoLink::Lan, false).is_err());
+        assert!(resume_command("-bad", 1280, 720, X2GoLink::Lan, X2GoPack::default(), false).is_err());
     }
 }

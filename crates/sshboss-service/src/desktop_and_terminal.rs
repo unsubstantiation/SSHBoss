@@ -220,7 +220,7 @@ impl CommanderService {
     pub(crate) async fn x2go_open_inner(&self, body: Value) -> ApiReply {
         use sshboss_proto::x2go_control::{
             backend_of_session_id, resume_command, resume_guarded_agent, start_command_for,
-            start_guarded_agent_for, X2GoBackend, X2GoDesktop, X2GoLink,
+            start_guarded_agent_for, validate_custom_command, X2GoBackend, X2GoDesktop, X2GoLink, X2GoPack,
         };
         use sshboss_proto::x2go_transport::GuardedKDriveSession;
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
@@ -238,23 +238,12 @@ impl CommanderService {
                 }
             }
         }
-        let desktop = match body.get("desktop").and_then(Value::as_str) {
-            Some("XFCE") => Some(X2GoDesktop::Xfce),
-            Some("MATE") => Some(X2GoDesktop::Mate),
-            Some("LXDE") => Some(X2GoDesktop::Lxde),
-            _ if resume_session_id.is_some() => None,
-            _ => return api_error(400, "Select an available X2Go desktop."),
-        };
+        // Desktop, link, pack and custom command resolve below, once the
+        // tab's saved raw fields are known: per-open fields win over the
+        // saved site options.
         let width = body.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
         let height = body.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
-        if let Some(resume_id) = resume_session_id {
-            if resume_command(resume_id, width, height, X2GoLink::Lan, allow_clipboard).is_err() {
-                return api_error(400, "Invalid X2Go resume session or dimensions.");
-            }
-        } else if start_command_for(backend, width, height, desktop.unwrap_or(X2GoDesktop::Xfce), X2GoLink::Lan, allow_clipboard).is_err() {
-            return api_error(400, "Invalid X2Go desktop dimensions.");
-        }
-        let (session, ssh) = {
+        let (session, ssh, raw_fields) = {
             let mut state = self.state.lock().expect("state mutex");
             // An abandoned viewer may have expired and completed cleanup with
             // nobody left to call close. Reap it only after the actor finishes;
@@ -266,10 +255,69 @@ impl CommanderService {
             let Some(tab) = state.tabs.get(&id).filter(|tab| tab.connected && !tab.is_local) else { return api_error(400, "Not connected"); };
             let Some(session) = tab.remote.as_ref().cloned() else { return api_error(400, "Not connected"); };
             let Some(ssh) = session.ssh_connection().cloned() else { return api_error(400, "This session has no SSH connection."); };
+            let raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
             state.x2go_pending.insert(id);
-            (session, ssh)
+            (session, ssh, raw_fields)
         };
         let _reservation = X2GoOpenReservation { state: self.state.clone(), tab: id };
+        let site_opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&raw_fields);
+        let link = match body.get("link").and_then(Value::as_str) {
+            Some(value) => match X2GoLink::from_saved_name(value) {
+                Some(link) => link,
+                None => return api_error(400, "Invalid X2Go link type (expected lan, wan, adsl, isdn, or modem)."),
+            },
+            None => match site_opts.x2go_link.as_deref() {
+                Some(value) => match X2GoLink::from_saved_name(value) {
+                    Some(link) => link,
+                    None => return api_error(400, format!("Saved X2Go link type '{value}' is not recognized (expected lan, wan, adsl, isdn, or modem).")),
+                },
+                None => X2GoLink::Lan,
+            },
+        };
+        let pack = match body.get("pack").and_then(Value::as_str) {
+            Some(value) => match X2GoPack::from_saved_name(value) {
+                Some(pack) => pack,
+                None => return api_error(400, "Invalid X2Go pack method (expected a documented token such as 16m-jpeg-9 or 16m-png)."),
+            },
+            None => match site_opts.x2go_pack.as_deref() {
+                Some(value) => match X2GoPack::from_saved_name(value) {
+                    Some(pack) => pack,
+                    None => return api_error(400, format!("Saved X2Go pack method '{value}' is not recognized (expected a documented token such as 16m-jpeg-9 or 16m-png).")),
+                },
+                None => X2GoPack::default(),
+            },
+        };
+        let desktop = match body.get("desktop").and_then(Value::as_str) {
+            Some(value) => match X2GoDesktop::from_saved_name(value) {
+                Some(desktop) => Some(desktop),
+                None => return api_error(400, "Select an available X2Go desktop."),
+            },
+            None => match site_opts.x2go_session_type.as_deref().and_then(X2GoDesktop::from_saved_name) {
+                Some(desktop) => Some(desktop),
+                None if resume_session_id.is_some() => None,
+                None => return api_error(400, "Select an available X2Go desktop."),
+            },
+        };
+        let custom_command: Option<String> = match body.get("command").and_then(Value::as_str) {
+            Some(value) if !value.trim().is_empty() => Some(match validate_custom_command(value) {
+                Ok(valid) => valid.to_string(),
+                Err(error) => return api_error(400, error),
+            }),
+            _ => match site_opts.x2go_command.as_deref() {
+                Some(value) if !value.trim().is_empty() => Some(match validate_custom_command(value) {
+                    Ok(valid) => valid.to_string(),
+                    Err(error) => return api_error(400, format!("Saved X2Go custom command is invalid: {error}")),
+                }),
+                _ => None,
+            },
+        };
+        if let Some(resume_id) = resume_session_id {
+            if resume_command(resume_id, width, height, link, pack, allow_clipboard).is_err() {
+                return api_error(400, "Invalid X2Go resume session or dimensions.");
+            }
+        } else if start_command_for(backend, width, height, desktop.unwrap_or(X2GoDesktop::Xfce), link, pack, allow_clipboard).is_err() {
+            return api_error(400, "Invalid X2Go desktop dimensions.");
+        }
         let components_ok = match backend {
             X2GoBackend::KDrive => tokio::time::timeout(std::time::Duration::from_secs(15),
                 sshboss_proto::remote_desktop::check_via_ssh(session.as_ref(), sshboss_proto::remote_desktop::RemoteDesktopKind::X2Go)).await
@@ -307,18 +355,18 @@ impl CommanderService {
             None
         };
         let (agent, is_resumed) = if let Some(resume_id) = resume_session_id {
-            match resume_guarded_agent(ssh.clone(), resume_id, width, height, X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
+            match resume_guarded_agent(ssh.clone(), resume_id, width, height, link, pack, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, true),
                 Err(error) => return api_error(400, error.to_string()),
             }
         } else {
-            match start_guarded_agent_for(backend, ssh.clone(), width, height, desktop.expect("desktop validated"), X2GoLink::Lan, std::time::Duration::from_secs(75), allow_clipboard).await {
+            match start_guarded_agent_for(backend, ssh.clone(), width, height, desktop.expect("desktop validated"), link, pack, std::time::Duration::from_secs(75), allow_clipboard).await {
                 Ok(agent) => (agent, false),
                 Err(error) => return api_error(400, error.to_string()),
             }
         };
         if backend == X2GoBackend::Nx {
-            return self.x2go_open_nx(id, ssh.clone(), agent, is_resumed, desktop, nx_program.expect("nx program checked"), width, height, allow_clipboard).await;
+            return self.x2go_open_nx(id, ssh.clone(), agent, is_resumed, desktop, custom_command, nx_program.expect("nx program checked"), width, height, allow_clipboard).await;
         }
         let session_id_out = agent.session().session_id().to_string();
         let mut channel = match GuardedKDriveSession::attach(agent, width, height, std::time::Duration::from_secs(15)).await {
@@ -326,7 +374,7 @@ impl CommanderService {
             Err(error) => return api_error(400, error.to_string()),
         };
         if !is_resumed {
-            if channel.start_desktop(desktop.expect("desktop validated")).await.is_err() {
+            if channel.start_desktop_with_command(desktop.expect("desktop validated"), custom_command.as_deref()).await.is_err() {
                 return match channel.close().await {
                     Ok(()) => api_error(400, "Could not start the X2Go desktop."),
                     Err(_) => api_error(400, "Could not start the X2Go desktop; agent cleanup could not be confirmed."),
@@ -357,7 +405,10 @@ impl CommanderService {
                 "clipboard": allow_clipboard,
                 "width": width,
                 "height": height,
-                "backend": backend.as_str()
+                "backend": backend.as_str(),
+                "link": link.name(),
+                "pack": pack.name(),
+                "custom_command": custom_command
             }),
         }
     }
@@ -384,6 +435,7 @@ impl CommanderService {
         agent: sshboss_proto::x2go_control::X2GoAgentGuard,
         is_resumed: bool,
         desktop: Option<sshboss_proto::x2go_control::X2GoDesktop>,
+        custom_command: Option<String>,
         nx_program: std::path::PathBuf,
         width: u16,
         height: u16,
@@ -462,7 +514,7 @@ impl CommanderService {
             return Self::x2go_nx_fail(agent, "The NX session did not connect (nxproxy output is in the log).".to_string()).await;
         }
         if !is_resumed {
-            let command = agent.session().desktop_command(desktop.expect("desktop validated for NX start"));
+            let command = agent.session().desktop_command_with(desktop.expect("desktop validated for NX start"), custom_command.as_deref());
             let started = ssh.exec_command_bounded(&command, std::time::Duration::from_secs(15), 8192).await;
             if !matches!(started, Ok(out) if out.exit_code == Some(0)) {
                 self.add_log("[NX] Could not start the X2Go desktop (x2goruncommand).", "error");
@@ -491,6 +543,7 @@ impl CommanderService {
                 "width": width,
                 "height": height,
                 "backend": "nx",
+                "custom_command": custom_command,
                 "display": display,
                 "proxy": nx_program.to_string_lossy(),
             }),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use sshboss_proto::kdrive_wire::Message;
 use sshboss_proto::ssh::{SshConnectConfig, SshConnection};
-use sshboss_proto::x2go_control::{list_sessions, resume_guarded_agent, start_guarded_agent, X2GoDesktop, X2GoLink};
+use sshboss_proto::x2go_control::{list_sessions, resume_guarded_agent, start_guarded_agent, X2GoDesktop, X2GoLink, X2GoPack};
 use sshboss_proto::x2go_transport::GuardedKDriveSession;
 use zeroize::Zeroizing;
 
@@ -64,7 +64,7 @@ async fn x2go_kdrive_start_frames_suspend_resume_and_terminate() {
     agent.suspend().await.expect("suspend desktop");
     let sessions = list_sessions(&ssh, Duration::from_secs(15)).await.expect("list sessions");
     assert!(sessions.iter().any(|item| item.session_id == id && item.status == "S"), "suspended session not listed");
-    let agent = resume_guarded_agent(ssh.clone(), &id, 800, 600, X2GoLink::Lan, Duration::from_secs(60), false).await.expect("resume desktop");
+    let agent = resume_guarded_agent(ssh.clone(), &id, 800, 600, X2GoLink::Lan, X2GoPack::default(), Duration::from_secs(60), false).await.expect("resume desktop");
     let mut channel = GuardedKDriveSession::attach(agent, 800, 600, Duration::from_secs(30)).await.expect("reattach graphics");
     let saw_resumed_main = tokio::time::timeout(Duration::from_secs(30), async {
         loop {

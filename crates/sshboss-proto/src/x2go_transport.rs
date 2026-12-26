@@ -136,10 +136,17 @@ impl GuardedKDriveSession {
     /// not proof that the background desktop actually started. If this future
     /// is cancelled or returns an error the owner must close the entire session.
     pub async fn start_desktop(&mut self, desktop: X2GoDesktop) -> Result<(), ProtoError> {
+        self.start_desktop_with_command(desktop, None).await
+    }
+
+    /// Like [`start_desktop`](Self::start_desktop) with an optional validated
+    /// custom desktop command ([`crate::x2go_control::validate_custom_command`])
+    /// instead of the known desktop session name.
+    pub async fn start_desktop_with_command(&mut self, desktop: X2GoDesktop, custom_command: Option<&str>) -> Result<(), ProtoError> {
         if self.desktop_started { return Err(ProtoError::Transport("X2Go desktop start was already requested.".into())); }
         self.desktop_started = true;
         let ssh = self.agent.connection().ok_or_else(|| ProtoError::Transport("Missing X2Go SSH connection.".into()))?;
-        let command = self.agent.session().desktop_command(desktop);
+        let command = self.agent.session().desktop_command_with(desktop, custom_command);
         let result = ssh.exec_command_bounded(&command, Duration::from_secs(15), 8192).await
             .map_err(|_| ProtoError::Transport("Could not start the X2Go desktop.".into()))?;
         if result.exit_code != Some(0) { return Err(ProtoError::Transport("Could not start the X2Go desktop.".into())); }

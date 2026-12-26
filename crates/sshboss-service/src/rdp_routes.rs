@@ -3,7 +3,7 @@
 use super::*;
 use std::time::Duration;
 use sshboss_proto::rdp_connector::{
-    desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping,
+    apply_desktop_options, desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping,
     MAX_RDP_PIXELS,
 };
 use sshboss_proto::remote_desktop::DesktopOptions;
@@ -62,15 +62,49 @@ impl CommanderService {
                 Some(port) => port, None => return api_error(400, "Invalid RDP port."),
             },
         };
-        let width = body.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
-        let height = body.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
-        if width == 0 || height == 0 || width > 8192 || height > 8192 || u32::from(width) * u32::from(height) > MAX_RDP_PIXELS {
-            return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+        // Absent dimensions fall back to the saved site size once the tab's
+        // raw fields are known; malformed present values are refused here.
+        let dimension = |field: &str| -> Result<Option<u32>, ApiReply> {
+            match body.get(field) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0) {
+                    Some(value) => Ok(Some(value)),
+                    None => Err(api_error(400, "Invalid or excessive RDP desktop dimensions.")),
+                },
+                Some(_) => Err(api_error(400, "Invalid or excessive RDP desktop dimensions.")),
+            }
+        };
+        let body_width = match dimension("width") { Ok(v) => v, Err(reply) => return reply };
+        let body_height = match dimension("height") { Ok(v) => v, Err(reply) => return reply };
+        // When both dimensions are present they are bounded before any tab
+        // lookup or connection attempt, as before; a lone absent dimension
+        // falls back to the saved site size and is bounded once resolved.
+        if let (Some(width), Some(height)) = (body_width, body_height) {
+            if width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > u64::from(MAX_RDP_PIXELS) {
+                return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+            }
         }
         let tls_only = match body.get("tls_only") {
-            None | Some(Value::Bool(false)) => false,
-            Some(Value::Bool(true)) => true,
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(value)) => Some(*value),
             _ => return api_error(400, "Invalid RDP security mode."),
+        };
+        let body_security = match body.get("security") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => {
+                let security = value.trim().to_ascii_lowercase();
+                if matches!(security.as_str(), "auto" | "negotiate" | "nla" | "tls" | "rdp" | "ext") {
+                    Some(security)
+                } else {
+                    return api_error(400, "Invalid RDP security mode.");
+                }
+            }
+            Some(_) => return api_error(400, "Invalid RDP security mode."),
+        };
+        let body_color_depth = match body.get("color_depth") {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(n)) if n.as_u64().is_some_and(|v| matches!(v, 8 | 15 | 16 | 24 | 32)) => Some(n.as_u64().unwrap() as u8),
+            Some(_) => return api_error(400, "Invalid RDP color depth."),
         };
         let via_ssh = match body.get("via_ssh") {
             None => false,
@@ -106,6 +140,8 @@ impl CommanderService {
         let body_clipboard = match body_bool("clipboard", "Invalid RDP clipboard setting.") { Ok(v) => v, Err(reply) => return reply };
         let body_drives = match body_bool("drive_redirection", "Invalid RDP drive redirection setting.") { Ok(v) => v, Err(reply) => return reply };
         let body_capture = match body_bool("audio_capture", "Invalid RDP audio capture setting.") { Ok(v) => v, Err(reply) => return reply };
+        let body_compression = match body_bool("compression", "Invalid RDP compression setting.") { Ok(v) => v, Err(reply) => return reply };
+        let body_fullscreen = match body_bool("fullscreen", "Invalid RDP fullscreen setting.") { Ok(v) => v, Err(reply) => return reply };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
         let (ssh, raw_fields) = {
             let mut state = self.state.lock().expect("state mutex");
@@ -153,6 +189,26 @@ impl CommanderService {
             channels.drives.len(),
             channels.egfx,
         );
+        // Saved site options are the defaults; explicit per-open fields win.
+        // Dimensions fall back body -> site -> refusal, never to a silent
+        // backend-invented size.
+        let (Some(width), Some(height)) = (body_width.or(site_opts.width), body_height.or(site_opts.height)) else {
+            return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+        };
+        if width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > u64::from(MAX_RDP_PIXELS) {
+            return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+        }
+        let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+            return api_error(400, "Invalid or excessive RDP desktop dimensions.");
+        };
+        let domain = domain.or_else(|| site_opts.domain.clone());
+        let tls_only = match resolve_rdp_tls_only(body_security.as_deref().or(site_opts.security.as_deref()), tls_only) {
+            Ok(value) => value,
+            Err(error) => return api_error(400, error),
+        };
+        let color_depth = body_color_depth.or(site_opts.color_depth);
+        let compression = body_compression.unwrap_or(site_opts.compression);
+        let fullscreen = body_fullscreen.unwrap_or(site_opts.fullscreen);
         let display_host = host.clone();
         let connect = async move {
             const MAX_REDIRECTS: u32 = 2;
@@ -182,6 +238,7 @@ impl CommanderService {
                     config.autologon = true;
                 }
                 channels.apply(&mut config);
+                apply_desktop_options(&mut config, color_depth, compression);
                 match negotiate_with_channels(stream, config, &channels, redirect.as_ref(), ca.as_deref(), NEGOTIATE_TIMEOUT).await {
                     Ok(connection) => return Ok((connection, redirects_followed, current_host)),
                     Err(NegotiateFailure::Redirected(next)) => {
@@ -232,6 +289,18 @@ impl CommanderService {
             ),
             "info",
         );
+        self.add_log(
+            &format!(
+                "RDP options for {display_host}:{port}: security={}, color_depth={}, compression={}, fullscreen={}, size={}x{}",
+                if tls_only { "tls" } else { "nla" },
+                color_depth.map(|depth| depth.to_string()).unwrap_or_else(|| "default".into()),
+                compression,
+                fullscreen,
+                width,
+                height
+            ),
+            "info",
+        );
         let unicode_input = connection.supports_unicode_input();
         let actual = connection.result.desktop_size;
         if u32::from(actual.width) * u32::from(actual.height) > MAX_RDP_PIXELS {
@@ -266,6 +335,8 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
             "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES,
             "redirects_followed": redirects_followed,
+            "security": if tls_only { "tls" } else { "nla" },
+            "color_depth": color_depth, "compression": compression, "fullscreen": fullscreen,
             "channels": { "clipboard": channel_summary.0, "audio_playback": format!("{:?}", channel_summary.1).to_lowercase(),
                 "audio_capture": channel_summary.2, "drives": channel_summary.3, "egfx": channel_summary.4 } }) }
     }
@@ -392,6 +463,37 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
+/// Resolve the effective RDP security mode to TLS-only (`true`) or NLA
+/// (`false`). `security` is the lowercased saved/per-open value; the legacy
+/// per-open `tls_only` flag applies only under auto/negotiate/no value, and
+/// an explicit flag contradicting a named mode is a refusal, not a guess.
+/// Standard RDP security and RDSTLS initiation are explicit refusals: the
+/// connector's standard-security variant is unencrypted and this viewer's
+/// transport is TLS-bound, so selecting either must never silently degrade
+/// to NLA or TLS-only.
+fn resolve_rdp_tls_only(security: Option<&str>, tls_only: Option<bool>) -> Result<bool, String> {
+    match security {
+        None | Some("auto") | Some("negotiate") => Ok(tls_only.unwrap_or(false)),
+        Some("nla") => {
+            if tls_only == Some(true) {
+                Err("RDP security 'nla' conflicts with the TLS-only compatibility flag.".into())
+            } else {
+                Ok(false)
+            }
+        }
+        Some("tls") => {
+            if tls_only == Some(false) {
+                Err("RDP security 'tls' conflicts with the TLS-only compatibility flag being off.".into())
+            } else {
+                Ok(true)
+            }
+        }
+        Some("rdp") => Err("Standard RDP security is not supported by the built-in viewer; choose NLA or TLS.".into()),
+        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA or TLS.".into()),
+        Some(other) => Err(format!("Invalid RDP security mode '{other}'.")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +511,22 @@ mod tests {
     }
     fn req(method: &str, path: &str, body: Value) -> ApiEnvelope {
         ApiEnvelope { method: method.into(), path: path.into(), body }
+    }
+
+    #[test]
+    fn rdp_security_resolution_is_explicit() {
+        assert_eq!(resolve_rdp_tls_only(None, None), Ok(false));
+        assert_eq!(resolve_rdp_tls_only(Some("auto"), Some(true)), Ok(true));
+        assert_eq!(resolve_rdp_tls_only(Some("negotiate"), None), Ok(false));
+        assert_eq!(resolve_rdp_tls_only(Some("nla"), Some(false)), Ok(false));
+        assert_eq!(resolve_rdp_tls_only(Some("nla"), None), Ok(false));
+        assert_eq!(resolve_rdp_tls_only(Some("tls"), None), Ok(true));
+        assert_eq!(resolve_rdp_tls_only(Some("tls"), Some(true)), Ok(true));
+        assert!(resolve_rdp_tls_only(Some("nla"), Some(true)).is_err());
+        assert!(resolve_rdp_tls_only(Some("tls"), Some(false)).is_err());
+        assert!(resolve_rdp_tls_only(Some("rdp"), None).unwrap_err().contains("Standard RDP"));
+        assert!(resolve_rdp_tls_only(Some("ext"), None).unwrap_err().contains("RDSTLS"));
+        assert!(resolve_rdp_tls_only(Some("bogus"), None).is_err());
     }
 
     /// Drive the same routes used by the WebView against the disposable xrdp fixture.

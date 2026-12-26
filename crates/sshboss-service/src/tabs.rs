@@ -860,6 +860,49 @@ pub fn parse_gui_session_spec(
             return Err("RDP color depth must be 8, 15, 16, 24, or 32.".to_string());
         }
     }
+    if let Some(security) = spec.raw_fields.get("rdp_security").cloned() {
+        let normalized = security.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            spec.raw_fields.remove("rdp_security");
+        } else if matches!(normalized.as_str(), "auto" | "negotiate" | "nla" | "tls" | "rdp" | "ext") {
+            spec.raw_fields.insert("rdp_security".to_string(), normalized);
+        } else {
+            return Err("RDP security must be auto, nla, tls, rdp, or ext.".to_string());
+        }
+    }
+    if let Some(audio_mode) = spec.raw_fields.get("rdp_audio_mode").cloned() {
+        let trimmed = audio_mode.trim();
+        if trimmed.is_empty() {
+            spec.raw_fields.remove("rdp_audio_mode");
+        } else if let Ok(mode) = trimmed.parse::<u8>() {
+            if mode > 3 {
+                return Err("RDP audio mode must be between 0 and 3.".to_string());
+            }
+            spec.raw_fields.insert("rdp_audio_mode".to_string(), mode.to_string());
+        } else {
+            return Err("RDP audio mode must be an integer between 0 and 3.".to_string());
+        }
+    }
+    if let Some(link) = spec.raw_fields.get("x2go_link").cloned() {
+        let trimmed = link.trim();
+        if trimmed.is_empty() {
+            spec.raw_fields.remove("x2go_link");
+        } else if let Some(link) = sshboss_proto::x2go_control::X2GoLink::from_saved_name(trimmed) {
+            spec.raw_fields.insert("x2go_link".to_string(), link.name().to_string());
+        } else {
+            return Err("X2Go link type must be lan, wan, adsl, isdn, or modem.".to_string());
+        }
+    }
+    if let Some(pack) = spec.raw_fields.get("x2go_pack").cloned() {
+        let trimmed = pack.trim();
+        if trimmed.is_empty() {
+            spec.raw_fields.remove("x2go_pack");
+        } else if let Some(pack) = sshboss_proto::x2go_control::X2GoPack::from_saved_name(trimmed) {
+            spec.raw_fields.insert("x2go_pack".to_string(), pack.name().to_string());
+        } else {
+            return Err("X2Go pack method must be a documented token such as 16m-jpeg-9 or 16m-png.".to_string());
+        }
+    }
     for dim_key in ["rdp_width", "rdp_height"] {
         if let Some(raw_dim) = spec.raw_fields.get(dim_key).cloned() {
             let trimmed = raw_dim.trim();
@@ -935,7 +978,21 @@ pub fn parse_gui_session_spec(
             obj.insert("tunnel".into(), json!(spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty())));
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
-            for key in ["rdp_domain", "rdp_security", "rdp_width", "rdp_height"] {
+            for key in [
+                "rdp_domain", "rdp_security", "rdp_color_depth", "rdp_width", "rdp_height",
+                "rdp_fullscreen", "rdp_drive_redirection", "rdp_audio_mode", "rdp_clipboard",
+                "rdp_audio_capture", "rdp_drives", "rdp_compression",
+            ] {
+                if let Some(value) = spec.raw_fields.get(key) {
+                    obj.insert(key.to_string(), json!(value));
+                } else {
+                    obj.remove(key);
+                }
+            }
+        } else if protocol == ProtocolScheme::X2Go {
+            // Same reasoning as the RDP branch: surface the non-secret X2Go
+            // defaults the viewer applies when a session is opened.
+            for key in ["x2go_session_type", "x2go_command", "x2go_link", "x2go_pack"] {
                 if let Some(value) = spec.raw_fields.get(key) {
                     obj.insert(key.to_string(), json!(value));
                 } else {

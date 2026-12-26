@@ -130,8 +130,14 @@ export interface SiteRecord {
   rdp_fullscreen?: unknown;
   rdp_drive_redirection?: unknown;
   rdp_compression?: unknown;
+  rdp_audio_mode?: string | number;
+  rdp_clipboard?: unknown;
+  rdp_audio_capture?: unknown;
+  rdp_drives?: string;
   x2go_session_type?: string;
   x2go_command?: string;
+  x2go_link?: string;
+  x2go_pack?: string;
   preset?: string;
   last_used?: number;
   [key: string]: unknown;
@@ -789,8 +795,14 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if ($('siteRdpFullscreen')) $('siteRdpFullscreen')!.checked = tri(site.rdp_fullscreen) === true;
     if ($('siteRdpDrives')) $('siteRdpDrives')!.checked = tri(site.rdp_drive_redirection) === true;
     if ($('siteRdpCompression')) $('siteRdpCompression')!.checked = tri(site.rdp_compression) === true;
+    if ($('siteRdpClipboard')) $('siteRdpClipboard')!.checked = tri(site.rdp_clipboard) !== false;
+    if ($('siteRdpAudioCapture')) $('siteRdpAudioCapture')!.checked = tri(site.rdp_audio_capture) === true;
+    if ($('siteRdpAudioMode')) $('siteRdpAudioMode')!.value = site.rdp_audio_mode === undefined || site.rdp_audio_mode === null ? '' : String(site.rdp_audio_mode);
+    if ($('siteRdpDriveMappings')) $('siteRdpDriveMappings')!.value = site.rdp_drives || '';
     if ($('siteX2goSessionType')) $('siteX2goSessionType')!.value = site.x2go_session_type || '';
     if ($('siteX2goCommand')) $('siteX2goCommand')!.value = site.x2go_command || '';
+    if ($('siteX2goLink')) $('siteX2goLink')!.value = (site.x2go_link || '').toLowerCase();
+    if ($('siteX2goPack')) $('siteX2goPack')!.value = (site.x2go_pack || '').toLowerCase();
     if ($('sitePreset')) $('sitePreset')!.value = site.preset || '';
     if (site.proxy_method && $('siteProxySettings')) $('siteProxySettings')!.open = true;
     if ((site.ftps || site.min_tls_version || site.tls_certificate_file || site.tls_certificate_key_file || site.ca_certificate_dir || site.ftp_account) && $('siteAdvancedSettings')) {
@@ -947,8 +959,14 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       rdp_fullscreen: checkedOf('siteRdpFullscreen'),
       rdp_drive_redirection: checkedOf('siteRdpDrives'),
       rdp_compression: checkedOf('siteRdpCompression'),
+      rdp_audio_mode: valOf('siteRdpAudioMode'),
+      rdp_clipboard: checkedOf('siteRdpClipboard'),
+      rdp_audio_capture: checkedOf('siteRdpAudioCapture'),
+      rdp_drives: valOf('siteRdpDriveMappings').trim(),
       x2go_session_type: valOf('siteX2goSessionType'),
       x2go_command: valOf('siteX2goCommand').trim(),
+      x2go_link: valOf('siteX2goLink'),
+      x2go_pack: valOf('siteX2goPack'),
       preset: valOf('sitePreset').trim(),
       ...(sessionToken ? { s3_session_token: sessionToken } : {}),
       // Always sent (null clears): the input is loaded from the stored

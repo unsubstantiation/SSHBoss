@@ -1569,7 +1569,6 @@
                   <option value="24">24-bit</option>
                   <option value="16">16-bit</option>
                   <option value="15">15-bit</option>
-                  <option value="8">8-bit</option>
                 </select>
               </div>
               <div class="field-stack desktop-opt-rdp"><label for="siteRdpWidth">Desktop width:</label><input type="number" id="siteRdpWidth" class="input-field" placeholder="1920"></div>
@@ -1579,6 +1578,18 @@
               <label class="checkbox-row"><input type="checkbox" id="siteRdpFullscreen"><span>Fullscreen:</span></label>
               <label class="checkbox-row"><input type="checkbox" id="siteRdpDrives"><span>Redirect local drives:</span></label>
               <label class="checkbox-row"><input type="checkbox" id="siteRdpCompression"><span>Enable compression:</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="siteRdpClipboard"><span>Share clipboard:</span></label>
+              <label class="checkbox-row"><input type="checkbox" id="siteRdpAudioCapture"><span>Redirect microphone:</span></label>
+            </div>
+            <div class="form-grid-2 stack-top desktop-opt-rdp">
+              <div class="field-stack"><label for="siteRdpAudioMode">RDP audio:</label>
+                <select id="siteRdpAudioMode" class="select-field">
+                  <option value="">Default (play on this computer)</option>
+                  <option value="1">Play on server</option>
+                  <option value="2">Disable audio</option>
+                </select>
+              </div>
+              <div class="field-stack"><label for="siteRdpDriveMappings">Drive mappings:</label><input type="text" id="siteRdpDriveMappings" class="input-field" placeholder="Work=/home/you/work" autocomplete="off"></div>
             </div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goSessionType">X2Go desktop session:</label>
               <select id="siteX2goSessionType" class="select-field">
@@ -1591,7 +1602,32 @@
               </select>
             </div>
             <div class="form-row desktop-opt-x2go"><label for="siteX2goCommand">Custom X2Go command:</label><input type="text" id="siteX2goCommand" class="input-field" placeholder="xfce4-session" autocomplete="off"></div>
-            <div class="hint stack-top">The RDP viewer uses the saved domain and initial desktop size. Other saved RDP options are not yet applied.</div>
+            <div class="form-grid-2 stack-top desktop-opt-x2go">
+              <div class="field-stack"><label for="siteX2goLink">X2Go link type:</label>
+                <select id="siteX2goLink" class="select-field">
+                  <option value="">Automatic (LAN)</option>
+                  <option value="lan">LAN</option>
+                  <option value="wan">WAN</option>
+                  <option value="adsl">ADSL</option>
+                  <option value="isdn">ISDN</option>
+                  <option value="modem">Modem</option>
+                </select>
+              </div>
+              <div class="field-stack"><label for="siteX2goPack">X2Go pack method:</label>
+                <select id="siteX2goPack" class="select-field">
+                  <option value="">Default (16m-jpeg-9)</option>
+                  <option value="16m-jpeg-9">16m-jpeg-9</option>
+                  <option value="16m-jpeg-7">16m-jpeg-7</option>
+                  <option value="16m-png">16m-png</option>
+                  <option value="16m-rgb">16m-rgb</option>
+                  <option value="8k-jpeg-9">8k-jpeg-9</option>
+                  <option value="8k-png">8k-png</option>
+                  <option value="4k-jpeg-9">4k-jpeg-9</option>
+                  <option value="4k-png">4k-png</option>
+                </select>
+              </div>
+            </div>
+            <div class="hint stack-top">Saved RDP and X2Go options are applied when the desktop is opened. Per-open dialog choices (size, domain, TLS-only) take precedence.</div>
           </details>
           </div>
         </div>

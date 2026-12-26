@@ -61,6 +61,13 @@ export interface RemoteDesktopTabLike {
     rdp_security?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
+    rdp_color_depth?: number | string;
+    rdp_fullscreen?: unknown;
+    rdp_compression?: unknown;
+    x2go_session_type?: string;
+    x2go_command?: string;
+    x2go_link?: string;
+    x2go_pack?: string;
     tunnel?: boolean;
   };
 }
@@ -73,7 +80,7 @@ export interface RemoteDesktopCoreGlobals {
     onError?: (error: Error) => void,
     onFrame?: () => void,
   ) => {
-    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string }): Promise<void>;
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
     close(): void;
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
@@ -245,7 +252,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   let x2goViewerRun: X2GoViewerRun | null = null;
   let rdpTouchScrollMode = false;
   let rdpTouchRightClickMode = false;
-  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; colorDepth?: number; compression?: boolean; fullscreen?: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
 
   function openRemoteDesktop(requestedTab: number | string | null = null): void {
     const d = getDoc();
@@ -859,7 +866,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         const security = saved.rdp_security.toLowerCase();
         tlsOnly.checked = security === 'tls';
         if (security === 'rdp' || security === 'ext') {
-          toast(t('This site\'s saved RDP security mode is not supported by the built-in viewer; NLA will be tried instead.'), true);
+          toast(t('This site\'s saved RDP security mode is not supported by the built-in viewer; choose NLA or TLS-only to connect.'), true);
         }
       }
       const savedWidth = String(saved.rdp_width || '1024');
@@ -870,6 +877,11 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (width) width.value = savedWidth;
         if (height) height.value = savedHeight;
       }
+      const savedColorDepth = Number(saved.rdp_color_depth);
+      if ([15, 16, 24, 32].includes(savedColorDepth)) rdpViewerRun.colorDepth = savedColorDepth;
+      const savedTruthy = (value: unknown): boolean => value === true || value === 1 || value === '1' || value === 'true';
+      if (savedTruthy(saved.rdp_compression)) rdpViewerRun.compression = true;
+      if (savedTruthy(saved.rdp_fullscreen)) rdpViewerRun.fullscreen = true;
     }
     const target = $('rdpViewerTarget');
     if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
@@ -894,6 +906,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const password = $('rdpPassword'); if (password) password.value = '';
     const ca = $('rdpCaPem'); if (ca) ca.value = '';
     run?.viewer?.close();
+    if (getDoc().fullscreenElement) {
+      const doc = getDoc() as unknown as { exitFullscreen?: () => Promise<void> };
+      doc.exitFullscreen?.().catch(() => { /* leaving fullscreen is best-effort */ });
+    }
     closeModal('rdpViewerModal');
   }
 
@@ -952,6 +968,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       }, () => {
         if (rdpViewerRun !== run) return;
         const status = $('rdpViewerStatus'); if (status) status.textContent = t('RDP desktop');
+        if (run.fullscreen && !getDoc().fullscreenElement) {
+          const modal = getDoc().getElementById('rdpViewerModal') as unknown as { requestFullscreen?: () => Promise<void> } | null;
+          modal?.requestFullscreen?.().catch(() => { /* fullscreen is best-effort */ });
+        }
         const keyboard = $('rdpKeyboardBtn');
         if (keyboard) keyboard.hidden = hostCaps()?.platform !== 'android' || !run.viewer?.supportsKeyboard;
         const scroll = getDoc().getElementById('rdpScrollBtn');
@@ -965,7 +985,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
       const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
       await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
-        width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined });
+        width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined,
+        color_depth: run.colorDepth, compression: run.compression, fullscreen: run.fullscreen });
       if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
     } catch (error) {
       if (rdpViewerRun !== run) return;
@@ -1208,6 +1229,12 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         backend,
       };
       if (resumeSessionId) openPayload.resume_session_id = resumeSessionId;
+      const savedX2Go = state.tabs?.find(tb => Number(tb.id) === selectedTab)?.session;
+      if (savedX2Go) {
+        if (typeof savedX2Go.x2go_link === 'string' && savedX2Go.x2go_link.trim()) openPayload.link = savedX2Go.x2go_link.trim().toLowerCase();
+        if (typeof savedX2Go.x2go_pack === 'string' && savedX2Go.x2go_pack.trim()) openPayload.pack = savedX2Go.x2go_pack.trim().toLowerCase();
+        if (typeof savedX2Go.x2go_command === 'string' && savedX2Go.x2go_command.trim()) openPayload.command = savedX2Go.x2go_command.trim();
+      }
       const opened = await apiPost<{
         success?: boolean;
         error?: string;

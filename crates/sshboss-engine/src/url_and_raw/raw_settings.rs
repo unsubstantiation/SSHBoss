@@ -576,11 +576,25 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             }
             "x2golink" | "x2go_link" => {
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
-                store_field(spec, "x2go_link", val.to_ascii_lowercase());
+                match sshboss_proto::x2go_control::X2GoLink::from_saved_name(val) {
+                    Some(link) => store_field(spec, "x2go_link", link.name().to_string()),
+                    None => {
+                        return Err(format!(
+                            "Invalid X2GoLink '{val}' (expected lan, wan, adsl, isdn, or modem)."
+                        ))
+                    }
+                }
             }
             "x2gopack" | "x2go_pack" => {
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for X2Go sessions")?;
-                store_field(spec, "x2go_pack", val.to_ascii_lowercase());
+                match sshboss_proto::x2go_control::X2GoPack::from_saved_name(val) {
+                    Some(pack) => store_field(spec, "x2go_pack", pack.name().to_string()),
+                    None => {
+                        return Err(format!(
+                            "Invalid X2GoPack '{val}' (expected a documented token such as 16m-jpeg-9 or 16m-png)."
+                        ))
+                    }
+                }
             }
             _ => {
                 return Err(format!(

@@ -20,6 +20,9 @@ export interface RdpOpenOptions {
   via_ssh?: boolean;
   tls_only?: boolean;
   ca_pem?: string;
+  color_depth?: number;
+  compression?: boolean;
+  fullscreen?: boolean;
 }
 // The RDP service path caps frames at 2 MP, below the desktop limit in frame-limits.ts.
 const RDP_SERVICE_MAX_PIXELS = 2_097_152;
