@@ -57,6 +57,7 @@ import type {
   TransportClient,
 } from '#core';
 import { pageDocument } from './support/page.ts';
+import { builtPageHtml } from './support/builtPage.ts';
 
 /** jsdom has no TouchEvent; swipes add the fields the shell reads. */
 type TouchLikeEvent = {
@@ -605,7 +606,7 @@ test('the extra-key arrows follow application-cursor mode', () => {
 });
 
 test('Built ui/dist/index.html mounts the local root switcher in the native app', async () => {
-  const distHtml = fs.readFileSync(path.join(repoRoot, 'ui', 'dist', 'index.html'), 'utf8');
+  const distHtml = builtPageHtml(path.join(repoRoot, 'ui', 'dist'));
   const requested: string[] = [];
 
   const dom = new JSDOM(distHtml, {
@@ -1552,7 +1553,7 @@ test('the page gates each Android-only bridge on the capability it needs', async
 });
 
 test('Built ui/dist/index.html boots inside Tauri IPC mode with zero HTTP calls', async () => {
-  const distHtml = fs.readFileSync(path.join(repoRoot, 'ui', 'dist', 'index.html'), 'utf8');
+  const distHtml = builtPageHtml(path.join(repoRoot, 'ui', 'dist'));
   const ipcCalls: { cmd: string; path: string }[] = [];
 
   const dom = new JSDOM(distHtml, {

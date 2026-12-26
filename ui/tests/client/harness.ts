@@ -7,6 +7,7 @@ import { TextEncoder } from 'node:util';
 import { JSDOM } from 'jsdom';
 import type { HostCapabilitiesResponse, HostPlatform } from '#core';
 import { fakeContext } from '../support/page.ts';
+import { builtPageHtml } from '../support/builtPage.ts';
 import type { PageWindow } from '../support/page.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -51,7 +52,7 @@ export type ClientHarness = ReturnType<typeof createClientHarness>;
 
 export function createClientHarness(pageArg?: string) {
 const PAGE = pageArg || path.join(__dirname, '..', '..', 'dist', 'index.html');
-  const html = fs.readFileSync(PAGE, 'utf8');
+  const html = builtPageHtml(path.dirname(PAGE));
   const themeCss = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'theme.css'), 'utf8');
   const iconSvg = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'icon.svg'), 'utf8');
 

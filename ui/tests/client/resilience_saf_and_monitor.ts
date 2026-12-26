@@ -539,8 +539,9 @@ export default async function runSuite(ctx: ClientHarness) {
   await window.loadLocal(SAF_DIR);
   check('the local pane navigated into the granted folder',
     text('localFileList').includes('note.txt'), text('localFileList'));
-  // dist/index.html inlines the real bundle; the source page has none, so a
-  // stub standing in for its contract proves the wiring in both runs.
+  // The harness splices the built scripts into the page for jsdom; the
+  // source page has no bundle, so a stub standing in for its contract
+  // proves the wiring in both runs.
   let safStubInstalled = false;
   if (!window.SSHBossCore || typeof window.SSHBossCore.safLimitationReason !== 'function') {
     window.SSHBossCore = window.SSHBossCore || {};
