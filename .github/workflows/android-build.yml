@@ -72,6 +72,22 @@ jobs:
       - name: Configure Maven Central mirror to avoid HTTP 429 rate limits
         run: ./target/debug/sshboss-xtask configure-gradle-mirror
 
+      # The host suites below build sshboss-proto and sshboss-service, which
+      # reach alsa-sys (CPAL, via sshboss-platform's rdp-backends); its build
+      # script probes pkg-config for the ALSA headers a bare runner lacks.
+      - name: Install ALSA development package for the host test build
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
+            pkg-config libasound2-dev
+
       - name: Exercise the Rust workspace test suites
         run: |
           set -euo pipefail

@@ -40,6 +40,23 @@ jobs:
         with:
           shared-key: workspace-tests
           save-if: false
+      # The service tests link sshboss-proto, whose rdp-backends feature pulls
+      # CPAL and alsa-sys; that build script probes pkg-config for the ALSA
+      # headers, which a bare Ubuntu runner does not carry. Windows needs no
+      # such package, so the step is Linux-only.
+      - name: Install ALSA development package for the test build
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo systemctl stop --no-block apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f ! -name "ubuntu.sources" -delete 2>/dev/null || true
+          sudo sed -i "s|azure.archive.ubuntu.com|archive.ubuntu.com|g" /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          APT_FLAGS=(-o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          timeout 120 sudo apt-get "${APT_FLAGS[@]}" update -qq
+          timeout 360 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get "${APT_FLAGS[@]}" install -y -qq --no-install-recommends \
+            pkg-config libasound2-dev
       - name: Build the portability tests
         run: |
           set -euo pipefail
