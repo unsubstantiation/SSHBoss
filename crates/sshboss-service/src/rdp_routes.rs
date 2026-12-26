@@ -376,7 +376,8 @@ impl CommanderService {
         let start = transfer.offset;
         let end = start.saturating_add(FRAME_CHUNK_BYTES).min(transfer.frame.pixels.len());
         let payload = json!({ "sequence": transfer.frame.sequence, "width": transfer.frame.width, "height": transfer.frame.height,
-            "offset": start, "total": transfer.frame.pixels.len(), "data": BASE64_STD.encode(&transfer.frame.pixels[start..end]), "complete": end == transfer.frame.pixels.len() });
+            "offset": start, "total": transfer.frame.pixels.len(), "data": BASE64_STD.encode(&transfer.frame.pixels[start..end]), "complete": end == transfer.frame.pixels.len(),
+            "cursor_hidden": transfer.frame.cursor_hidden });
         transfer.offset = end;
         if end == transfer.frame.pixels.len() { entry.frame = None; }
         ApiReply { status: 200, payload: json!({"success": true, "frame": payload}) }
@@ -625,7 +626,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
         let bytes = vec![0x5a; 512 * 257 * 4];
-        let frame = sshboss_proto::rdp_session::RdpFrame { sequence: 5, width: 512, height: 257, pixels: bytes.clone() };
+        let frame = sshboss_proto::rdp_session::RdpFrame { sequence: 5, width: 512, height: 257, pixels: bytes.clone(), cursor_hidden: false };
         service.state.lock().unwrap().rdp.insert(7, RdpRegistered { generation: "9".into(), bridge: rdp_bridge::test_bridge(frame), frame: None });
         assert_eq!(service.dispatch(req("GET", "/api/rdp/poll?tab=7&generation=old", json!({}))).status, 400);
         let first = tokio::time::timeout(Duration::from_secs(2), async {

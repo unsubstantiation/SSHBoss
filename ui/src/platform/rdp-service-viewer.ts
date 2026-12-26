@@ -170,6 +170,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
     const total = integer(chunk.total, 4, RDP_SERVICE_MAX_PIXELS * 4);
     const offset = integer(chunk.offset, 0, total - 1);
     if (total !== width * height * 4 || typeof chunk.complete !== 'boolean') throw new Error('Invalid RDP frame size.');
+    if (chunk.cursor_hidden !== undefined && typeof chunk.cursor_hidden !== 'boolean') throw new Error('Invalid RDP cursor state.');
     if (!this.pending) {
       if (offset !== 0) throw new Error('Missing RDP frame chunk.');
       this.pending = { sequence, width, height, pixels: new Uint8Array(total), offset: 0 };
@@ -182,7 +183,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
     frame.offset += bytes.length;
     if (chunk.complete) {
       this.pending = null;
-      const complete: RdpDesktopFrame = { sequence, width, height, pixels: frame.pixels };
+      const complete: RdpDesktopFrame = { sequence, width, height, pixels: frame.pixels, cursorHidden: chunk.cursor_hidden === true };
       this.viewer.receiveFrame(complete);
       try { this.onFrame?.(); } catch { /* UI callbacks cannot stop frame processing */ }
     }

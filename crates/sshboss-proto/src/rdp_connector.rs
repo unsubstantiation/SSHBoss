@@ -235,7 +235,11 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
         platform: if cfg!(target_os = "windows") { MajorPlatformType::WINDOWS }
                   else if cfg!(target_os = "android") { MajorPlatformType::ANDROID }
                   else { MajorPlatformType::UNIX },
-        enable_server_pointer: false,
+        // Server pointer updates are processed and software-rendered into
+        // the framebuffer (see `pointer_software_rendering` below), so the
+        // viewer shows the server's cursor shapes instead of only the
+        // browser's local cursor.
+        enable_server_pointer: true,
         request_data: None,
         autologon: false,
         enable_audio_playback: false,

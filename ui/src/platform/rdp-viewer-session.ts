@@ -11,6 +11,11 @@ export interface RdpDesktopFrame {
   width: number;
   height: number;
   pixels: Uint8Array | Uint8ClampedArray;
+  /**
+   * Whether the server's software-rendered pointer is drawn into `pixels`.
+   * While it is, the local CSS cursor is hidden so the two do not double up.
+   */
+  cursorHidden?: boolean;
 }
 
 /** The backend owns the RDP connection and releases all input on close. */
@@ -57,6 +62,7 @@ export class RdpViewerSession {
     if (this.closed) throw new Error('The RDP viewer is closed.');
     try {
       if (!frame || !isDesktopFrameSize(frame.width, frame.height)) throw new Error('Invalid RDP desktop dimensions.');
+      if (frame.cursorHidden !== undefined && typeof frame.cursorHidden !== 'boolean') throw new Error('Invalid RDP cursor state.');
       const result = this.renderer.render({
         sequence: frame.sequence, width: frame.width, height: frame.height, keyframe: true,
         rectangles: [{ x: 0, y: 0, width: frame.width, height: frame.height, pixels: frame.pixels }],
@@ -65,6 +71,9 @@ export class RdpViewerSession {
         this.ready = true;
         this.input.setEnabled(true);
         this.touchInput.setEnabled(true);
+        // The server pointer is composited into the pixels; hide the local
+        // cursor while it is drawn (and restore it for system pointers).
+        this.element.style.cursor = frame.cursorHidden === true ? 'none' : '';
       }
     } catch (error) {
       this.fail(error);

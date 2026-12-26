@@ -40,6 +40,20 @@ test('RDP surface paints decoded full frames and captures input only after a fra
   s.dom.window.close();
 });
 
+test('the local cursor is hidden only while the server pointer is drawn into the frame', () => {
+  const s = setup();
+  s.viewer.receiveFrame({sequence: 1, width: 1, height: 1, pixels: Uint8Array.of(1, 2, 3, 255), cursorHidden: true});
+  assert.equal(s.viewer.element.style.cursor, 'none');
+  s.viewer.receiveFrame({sequence: 2, width: 1, height: 1, pixels: Uint8Array.of(4, 5, 6, 255), cursorHidden: false});
+  assert.equal(s.viewer.element.style.cursor, '');
+  s.viewer.receiveFrame({sequence: 3, width: 1, height: 1, pixels: Uint8Array.of(7, 8, 9, 255)});
+  assert.equal(s.viewer.element.style.cursor, '');
+  assert.throws(
+    () => s.viewer.receiveFrame({sequence: 4, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 255), cursorHidden: 'yes' as unknown as boolean}),
+    /cursor state/);
+  s.dom.window.close();
+});
+
 test('older RDP full frames do not replace a newer screen', () => {
   const s = setup();
   s.viewer.receiveFrame({sequence: 3, width: 1, height: 1, pixels: Uint8Array.of(1, 2, 3, 255)});

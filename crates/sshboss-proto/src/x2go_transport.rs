@@ -246,7 +246,11 @@ pub fn viewer_message(
         Message::Reinitialize => json!({"type": "reinitialize"}),
         Message::Keepalive => json!({"type": "keepalive"}),
         Message::Disconnect => json!({"type": "disconnect"}),
-        Message::WindowUpdate(_) | Message::UdpOpen | Message::UdpFailed | Message::ServerVersion(_) => {
+        // UDP is an optional acceleration sideband; frames keep arriving
+        // over this TCP channel whether or not the server opens it, so an
+        // open/failed notification must not end the session.
+        Message::UdpOpen | Message::UdpFailed => return Ok(None),
+        Message::WindowUpdate(_) | Message::ServerVersion(_) => {
             return Err(ProtoError::Transport("Unsupported KDrive viewer message.".into()));
         }
     };
@@ -538,6 +542,11 @@ mod handshake_tests {
         assert!(viewer_message(Message::Selection(selection), false).unwrap().is_none());
         assert!(viewer_message(Message::DemandSelection(0), false).unwrap().is_none());
         assert!(viewer_message(Message::WindowUpdate(vec![]), false).is_err());
+        // UDP sideband notifications are optional acceleration hints: the
+        // TCP channel carries every frame either way, so they are ignored
+        // rather than ending the session.
+        assert!(viewer_message(Message::UdpOpen, false).unwrap().is_none());
+        assert!(viewer_message(Message::UdpFailed, false).unwrap().is_none());
     }
 
     #[tokio::test]
