@@ -108,7 +108,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
               }
               await inspectVaultStages();
             } catch (error) {
-              status.textContent = thrownMessage(error);
+              status.textContent = t(thrownMessage(error));
               button.disabled = false;
             }
           });
@@ -117,7 +117,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
         list.appendChild(row);
       }
     } catch (error) {
-      status.textContent = thrownMessage(error);
+      status.textContent = t(thrownMessage(error));
     }
   }
 
@@ -172,7 +172,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
         status.textContent = t('Vault password changed.');
       }
     } catch (error) {
-      const msg = thrownMessage(error);
+      const msg = t(thrownMessage(error));
       if (status) status.textContent = msg;
     } finally {
       clearVaultPasswordChange();
@@ -224,7 +224,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       if (exportButton) exportButton.disabled = false;
       if (status) status.textContent = '';
     } catch (error) {
-      if (generation === selectionGeneration && status) status.textContent = thrownMessage(error);
+      if (generation === selectionGeneration && status) status.textContent = t(thrownMessage(error));
     }
   }
 
@@ -291,7 +291,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       await fullReview.get().review(base64, password);
       if (status) status.textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (error) {
-      if (status) status.textContent = thrownMessage(error);
+      if (status) status.textContent = t(thrownMessage(error));
     }
   }
 
@@ -320,7 +320,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       await refreshQueue();
       if (status) status.textContent = t('Backup restored.');
     } catch (error) {
-      if (status) status.textContent = thrownMessage(error);
+      if (status) status.textContent = t(thrownMessage(error));
     } finally {
       if (exportBtn) exportBtn.disabled = false;
       if (importBtn) importBtn.disabled = false;
@@ -370,7 +370,7 @@ export function createVaultAndBackupController(deps: VaultBackupDeps) {
       }
       if (status) status.textContent = t('Encrypted backup download started.');
     } catch (e) {
-      if (status) status.textContent = thrownMessage(e);
+      if (status) status.textContent = t(thrownMessage(e));
     } finally {
       const pw = $('fullBackupPassword');
       const cf = $('fullBackupConfirm');

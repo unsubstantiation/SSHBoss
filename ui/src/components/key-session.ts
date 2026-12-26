@@ -256,7 +256,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       await importReview.get().review(base64, password);
       $('keyImportStatus').textContent = t('Choose an action for each included category and resolve each conflict.');
     } catch (e) {
-      $('keyImportStatus').textContent = thrownMessage(e);
+      $('keyImportStatus').textContent = t(thrownMessage(e));
     }
   }
 
@@ -285,7 +285,7 @@ export function createKeySessionController(deps: KeySessionDeps): KeySessionCont
       refreshImportedSite(affectedSessions);
       if ($('sshKeyVaultModal').classList.contains('open')) await refreshSshKeyVaultPicker();
     } catch (e) {
-      $('keyImportStatus').textContent = thrownMessage(e);
+      $('keyImportStatus').textContent = t(thrownMessage(e));
     }
   }
 

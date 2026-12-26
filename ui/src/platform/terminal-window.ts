@@ -60,6 +60,9 @@ export interface TerminalWindowOptions {
   onSelection?: (open: boolean) => void;
   /** Report denied clipboard access to the user. */
   onClipboardError?: () => void;
+  /** Accessible names for the canvas and its soft keyboard; the host supplies translations. */
+  ariaLabel?: string;
+  inputAriaLabel?: string;
 }
 
 interface OpenReply {
@@ -159,6 +162,8 @@ export class TerminalWindow {
       return false;
     }
     const session = new TerminalSession({
+      ariaLabel: this.options.ariaLabel,
+      inputAriaLabel: this.options.inputAriaLabel,
       transport,
       terminal,
       container: this.options.container,

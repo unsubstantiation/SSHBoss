@@ -79,6 +79,7 @@ export interface RemoteDesktopCoreGlobals {
     tab: number,
     onError?: (error: Error) => void,
     onFrame?: () => void,
+    options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
   ) => {
     open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
     close(): void;
@@ -101,6 +102,7 @@ export interface RemoteDesktopCoreGlobals {
       onSelection?: (text: string) => void;
       onSelectionDemand?: (selection: number) => void;
       onError?: () => void;
+      ariaLabel?: string;
     },
   ) => {
     close(): void;
@@ -758,13 +760,13 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         }
         if (promptEl) promptEl.style.display = 'block';
       } else {
-        if (statusEl) statusEl.textContent = data && data.reason ? data.reason : t('Not available on the server.');
+        if (statusEl) statusEl.textContent = data && data.reason ? t(data.reason) : t('Not available on the server.');
         if (titleEl) titleEl.textContent = t('Not available');
         const reason = (data && (data.reason || data.error)) || t('Not available on the server.');
         const canInstall = !!(data && data.success && data.checked && data.via_ssh && data.can_install && data.install_script);
         if (installBtn) installBtn.disabled = !canInstall;
         if (bodyEl) {
-          bodyEl.textContent = reason + (canInstall && kind === 'x2go'
+          bodyEl.textContent = t(reason) + (canInstall && kind === 'x2go'
             ? "\n\n" + t('Install X2Go server using the configured repositories? A terminal will open for sudo authorization. Review the script before installing.')
               + (desktopMissing ? "\n\n" + t('No common X2Go desktop (XFCE, MATE or LXDE) was detected. Another desktop may already be configured; installing XFCE is optional.')
                 : desktopUnknown ? "\n\n" + t('The desktop environment could not be checked. No desktop will be installed automatically.') : '')
@@ -884,7 +886,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       if (savedTruthy(saved.rdp_fullscreen)) rdpViewerRun.fullscreen = true;
     }
     const target = $('rdpViewerTarget');
-    if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · Direct');
+    if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · ' + t('Direct'));
     const form = $('rdpLoginFields'); if (form) form.hidden = false;
     const surface = $('rdpSurface'); if (surface) surface.innerHTML = '';
     const status = $('rdpViewerStatus'); if (status) status.textContent = t('Enter RDP credentials.');
@@ -978,7 +980,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (scroll) scroll.hidden = hostCaps()?.platform !== 'android';
         const rightClick = getDoc().getElementById('rdpRightClickBtn');
         if (rightClick) rightClick.hidden = hostCaps()?.platform !== 'android';
-      });
+      }, { canvasAriaLabel: t('Remote desktop'), inputAriaLabel: t('RDP input') });
       run.viewer = viewer;
       if (passwordField) passwordField.value = '';
       const form = $('rdpLoginFields'); if (form) form.hidden = true;
@@ -1193,9 +1195,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     };
     const postInput = (payload: Record<string, unknown>) => {
       const next = run.writes.then(async () => {
-        if (run.cancelled) throw new Error('X2Go viewer closed.');
+        if (run.cancelled) throw new Error(t('X2Go viewer closed.'));
         const result = await apiPost<{ success?: boolean }>('/api/x2go/input', Object.assign({ tab: run.tab, generation: run.generation }, payload));
-        if (!result || !result.success) throw new Error('X2Go input failed.');
+        if (!result || !result.success) throw new Error(t('X2Go input failed.'));
       });
       run.writes = next.catch(() => { /* swallow chain break */ });
       return next;
@@ -1203,7 +1205,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     try {
       if (backend !== 'nx') {
         const ViewerSession = w.SSHBossCore?.KDriveViewerSession;
-        if (!ViewerSession) throw new Error('This window cannot decode X2Go desktop images.');
+        if (!ViewerSession) throw new Error(t('This window cannot decode X2Go desktop images.'));
         run.viewer = new ViewerSession(surfaceEl, {
         sendInput: event => postInput({ event }),
         resize: (rw, rh) => postInput({ geometry: { width: rw, height: rh } }),
@@ -1212,6 +1214,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       }, {
         onSelection: allowClipboard ? text => { void receiveX2GoClipboard(text); } : undefined,
         onSelectionDemand: allowClipboard ? selection => { void sendX2GoClipboard(selection); } : undefined,
+        ariaLabel: t('Remote desktop'),
         onError: () => {
           if (!run.cancelled) {
             toast(t('The X2Go viewer session ended.'), true);
@@ -1251,7 +1254,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         else if (x2goViewerRun === run) x2goViewerRun = null;
         return;
       }
-      if (!run.opened) throw new Error((opened && opened.error) || 'Could not open X2Go.');
+      if (!run.opened) throw new Error((opened && opened.error) || t('Could not open X2Go.'));
       if (backend === 'nx') {
         // The desktop is drawn by the local nxproxy process, not into this
         // page; poll slowly only to notice when that session ends.
@@ -1264,7 +1267,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
             const reply = await apiGet<{ success?: boolean; error?: string; message?: { type?: string; running?: boolean } }>(
               '/api/x2go/poll?tab=' + encodeURIComponent(run.tab) + '&generation=' + encodeURIComponent(run.generation || ''));
             if (run.cancelled) return;
-            if (!reply || !reply.success) throw new Error((reply && reply.error) || 'NX session ended.');
+            if (!reply || !reply.success) throw new Error((reply && reply.error) || t('NX session ended.'));
             if (reply.message && reply.message.type === 'nx-session' && reply.message.running === false) {
               toast(t('The NX session ended.'), true);
               closeX2GoViewer(true);
@@ -1297,7 +1300,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
             };
           }>('/api/x2go/poll?tab=' + encodeURIComponent(run.tab) + '&generation=' + encodeURIComponent(run.generation || ''));
           if (run.cancelled) return;
-          if (!reply || !reply.success) throw new Error((reply && reply.error) || 'X2Go connection ended.');
+          if (!reply || !reply.success) throw new Error((reply && reply.error) || t('X2Go connection ended.'));
           if (reply.message && run.viewer) {
             const message = reply.message;
             await run.viewer.receiveIpc(message);

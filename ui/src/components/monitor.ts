@@ -239,7 +239,7 @@ export class ServerMonitor {
       if (!this.configDraft) this.renderContent(); else this.renderStatus();
     } catch (error) {
       if (this.pollingAllowed() && generation === this.generation) {
-        this.options.onError?.(thrownMessage(error));
+        this.options.onError?.(this.t(thrownMessage(error)));
         this.backendError = this.t('Monitoring could not reach the backend.');
         this.resetResourceAlerts();
         for (const id of ids) {
@@ -404,7 +404,7 @@ export class ServerMonitor {
       if (this.opened && !this.picking) this.renderContent();
       if (this.opened) this.renderStatus();
     } catch (error) {
-      this.options.onError?.(thrownMessage(error));
+      this.options.onError?.(this.t(thrownMessage(error)));
     }
   }
 
@@ -421,7 +421,7 @@ export class ServerMonitor {
       this.connectTimeout = this.document.settings.connect_timeout_secs;
       return true;
     } catch (error) {
-      this.options.onError?.(thrownMessage(error));
+      this.options.onError?.(this.t(thrownMessage(error)));
       return false;
     }
   }
@@ -493,7 +493,7 @@ export class ServerMonitor {
       if (this.picking) this.renderPicker(); else this.renderContent();
       this.renderStatus();
     } catch (error) {
-      if (this.opened && generation === this.generation) this.options.onError?.(thrownMessage(error));
+      if (this.opened && generation === this.generation) this.options.onError?.(this.t(thrownMessage(error)));
     }
   }
 
@@ -569,7 +569,7 @@ export class ServerMonitor {
         } catch (error) {
           this.connecting = false;
           if (this.opened && generation === this.generation) {
-            this.options.onError?.(thrownMessage(error));
+            this.options.onError?.(this.t(thrownMessage(error)));
             this.renderStatus(); updateCount();
           }
           return;
@@ -586,7 +586,7 @@ export class ServerMonitor {
         try {
           const id = await this.options.connectSite(site, this.connectTimeout);
           if (id !== null && this.opened && generation === this.generation) pendingTabs.add(id);
-        } catch (error) { this.options.onError?.(thrownMessage(error)); }
+        } catch (error) { this.options.onError?.(this.t(thrownMessage(error))); }
       }
       this.connecting = false;
       if (!this.opened || generation !== this.generation) return;
@@ -984,7 +984,7 @@ export class ServerMonitor {
     const header = this.element('div', 'monitor-gpu-heading');
     header.append(this.element('strong', '', `${gpu.vendor} ${gpu.index} · ${gpu.name || this.t('GPU')}`));
     if (gpu.pcie_generation !== null && gpu.pcie_width !== null) {
-      const link = this.element('span', 'monitor-pcie', `PCIe Gen${gpu.pcie_generation} ×${gpu.pcie_width}`);
+      const link = this.element('span', 'monitor-pcie', this.t('PCIe Gen{gen} ×{width}', {gen: gpu.pcie_generation, width: gpu.pcie_width}));
       link.style.color = `hsl(${gpu.pcie_quality_percent ?? 0} 65% 55%)`;
       link.title = this.t('Current link quality heuristic; the device maximum is not reported.');
       header.append(link);
@@ -1132,7 +1132,7 @@ export class ServerMonitor {
         .then(reply => {
           if (!reply.success || !reply.reading) throw new Error(this.t('The custom metric test failed.'));
           result.textContent = reply.reading.error || reply.reading.display_text || reply.reading.text || this.t('N/A');
-        }).catch(error => { result.textContent = thrownMessage(error); })
+        }).catch(error => { result.textContent = this.t(thrownMessage(error)); })
         .finally(() => { test.disabled = false; });
     });
     row.append(name, command, parse, display, unit, regex, remove, onceApproval.wrapper, test, result);
@@ -1226,7 +1226,7 @@ export class ServerMonitor {
     const id = this.current;
     this.pause();
     try { await this.options.openTerminal(id); }
-    catch (error) { this.options.onError?.(thrownMessage(error)); this.resume(); }
+    catch (error) { this.options.onError?.(this.t(thrownMessage(error))); this.resume(); }
   }
 }
 

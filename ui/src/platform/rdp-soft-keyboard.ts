@@ -6,10 +6,10 @@ export class RdpSoftKeyboard {
   private composing = false;
   private destroyed = false;
   constructor(container: HTMLElement, private readonly send: (event: DesktopInputEvent) => void,
-              private readonly fail: (error: Error) => void) {
+              private readonly fail: (error: Error) => void, ariaLabel = 'RDP input') {
     const field = container.ownerDocument.createElement('textarea');
     this.field = field;
-    field.setAttribute('aria-label', 'RDP input');
+    field.setAttribute('aria-label', ariaLabel);
     field.setAttribute('autocapitalize', 'off');
     field.setAttribute('autocomplete', 'off');
     field.setAttribute('autocorrect', 'off');

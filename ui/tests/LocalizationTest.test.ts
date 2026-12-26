@@ -1,4 +1,4 @@
-/* Real-page English/Spanish/French localization workflows, with a fake backend. */
+/* Real-page English/Spanish/French/Japanese localization workflows, with a fake backend. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -177,6 +177,33 @@ async function run() {
       check(String(p.errors), p.errors.length === 0);
     } finally { await pause(); p.dom.window.close(); }
   }
+  for (const options of [{saved: 'ja'}, {browsers: ['ja-JP', 'en']}, {server: 'ja'}]) {
+    const p = await page(options), w = p.window, doc = pageDocument(p.dom);
+    try {
+      check('Japanese selected', doc.documentElement.lang === 'ja');
+      check('Japanese title', doc.querySelector('title').textContent.includes('安全なファイル転送'));
+      check('Japanese ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'ローカルパネル');
+      check('Japanese toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === '新しいセッション');
+      check('Japanese vault gate labels',
+        doc.querySelector('#vaultGateTitle').textContent === 'SSHBoss ボルトのロックを解除' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === 'ボルトパスワード');
+      check('Japanese filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
+      check('Japanese transfer type and status', doc.querySelector('#queueList').textContent.includes('アップロード') &&
+        doc.querySelector('#queueList').textContent.includes('キューに入りました'));
+      check('Japanese display decimals', w.formatBytes(1536) === '1.5 KB');
+      check('Japanese zero form', w.tn('{count} match', '{count} matches', 0) === '0 件の一致');
+      check('Japanese singular form', w.tn('{count} match', '{count} matches', 1) === '1 件の一致');
+      check('Japanese plural form', w.tn('{count} match', '{count} matches', 2) === '2 件の一致');
+      check('Japanese interpolation stays literal', w.t('Line {line}: {snippet}', {line: 1, snippet: '{line} $&'}) ===
+        '1 行目: {line} $&');
+      await w.openEditor('/Remote/Save', 'remote', false);
+      check('Japanese editor title', doc.querySelector('#editorTitle').textContent === '編集中 /Remote/Save');
+      w.openSynchronize();
+      await w.previewSynchronization();
+      check('Japanese sync summary', doc.querySelector('#syncSummary').textContent.includes('アップロード 1 件'));
+      check(String(p.errors), p.errors.length === 0);
+    } finally { await pause(); p.dom.window.close(); }
+  }
   for (const options of [{saved: 'en', server: 'es'}, {browsers: ['xx']}, {server: 'en', browsers: ['es']}]) {
     const p = await page(options);
     try { check('English preference/fallback', p.window.document.documentElement.lang === 'en'); }
@@ -192,7 +219,7 @@ async function run() {
   console.log(`${checks} localization checks passed`);
   console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=0');
 }
-test('GUI localization workflows (es, fr, en)', async () => {
+test('GUI localization workflows (es, fr, ja, en)', async () => {
   try {
     await run();
   } catch (error) {

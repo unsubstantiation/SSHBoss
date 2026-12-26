@@ -56,13 +56,13 @@ export class DesktopFrameRenderer {
   private needsKeyframe = true;
   private destroyed = false;
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, ariaLabel = 'Remote desktop') {
     const canvas = container.ownerDocument.createElement('canvas');
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('A 2D canvas is required for remote desktop rendering.');
     canvas.className = 'desktop-frame-canvas';
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Remote desktop');
+    canvas.setAttribute('aria-label', ariaLabel);
     canvas.style.display = 'block';
     canvas.style.maxWidth = '100%';
     canvas.style.maxHeight = '100%';

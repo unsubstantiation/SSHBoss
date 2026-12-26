@@ -265,6 +265,9 @@ export interface TerminalSessionOptions {
   onSelection?: (open: boolean) => void;
   /** Clipboard access can be denied by the host. */
   onClipboardError?: () => void;
+  /** Accessible names for the canvas and its soft keyboard; the host supplies translations. */
+  ariaLabel?: string;
+  inputAriaLabel?: string;
 }
 
 interface FrameReply {
@@ -403,6 +406,7 @@ export class TerminalSession {
     this.onSelection = options.onSelection;
     this.onClipboardError = options.onClipboardError;
     this.renderer = new TerminalRenderer({
+      ariaLabel: options.ariaLabel,
       container: options.container,
       fontSize: options.fontSize,
       selectionHandles: Boolean(options.keyboard),
@@ -436,6 +440,7 @@ export class TerminalSession {
     doc?.addEventListener('mouseup', this.handleMouseUp);
     if (options.keyboard) {
       this.keyboard = new TerminalInput({
+        ariaLabel: options.inputAriaLabel,
         container: options.container,
         // Typed text goes to the shell exactly as typed: the input method has
         // already applied the person's language, so nothing is transformed

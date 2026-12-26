@@ -134,6 +134,8 @@ export interface RendererOptions {
   selectionHandles?: boolean;
   /** Called when the measured cell size changes, for the pixel-size report. */
   onCellSize?: (size: { width: number; height: number }) => void;
+  /** Accessible name for the canvas; the host supplies its translation. */
+  ariaLabel?: string;
 }
 
 /**
@@ -178,7 +180,7 @@ export class TerminalRenderer {
     this.canvas.className = 'terminal-canvas';
     this.canvas.tabIndex = -1;
     this.canvas.setAttribute('role', 'img');
-    this.canvas.setAttribute('aria-label', 'Terminal');
+    this.canvas.setAttribute('aria-label', options.ariaLabel ?? 'Terminal');
     this.canvas.style.display = 'block';
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';

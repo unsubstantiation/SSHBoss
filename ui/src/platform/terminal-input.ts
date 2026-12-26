@@ -54,6 +54,8 @@ export interface TerminalInputOptions {
   createElement?: () => HTMLTextAreaElement;
   /** Asked before sending, so a paste can honour bracketed-paste mode. */
   onPaste?: (text: string) => void;
+  /** Accessible name for the hidden textarea; the host supplies its translation. */
+  ariaLabel?: string;
 }
 
 /**
@@ -87,7 +89,7 @@ export class TerminalInput {
 
     const element = this.element;
     element.className = 'terminal-input';
-    element.setAttribute('aria-label', 'Terminal input');
+    element.setAttribute('aria-label', options.ariaLabel ?? 'Terminal input');
     // Not `display: none` or `visibility: hidden`: an input method ignores, and
     // often cannot focus, an element that is not laid out. It is made
     // effectively invisible instead - a one-pixel, transparent box with no
