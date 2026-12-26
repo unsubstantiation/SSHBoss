@@ -11,6 +11,28 @@ use sshboss_proto::ProtoError;
 use zeroize::Zeroizing;
 use serde_json::json;
 
+/// The fixture's own account of a timeout: which condition was unmet is in
+/// the panic message, and these log tails say why (window manager, xterm,
+/// the focus retries). The workflow also reports them as annotations.
+fn fixture_diagnostics() -> String {
+    let mut out = String::new();
+    for name in ["window-manager.log", "xterm.log", "focus.log"] {
+        let path = std::path::Path::new("/tmp/sshboss-live-rdp").join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(20);
+                out.push_str(&format!("{name} (last {} of {} lines):\n{}\n", lines.len() - start, lines.len(), lines[start..].join("\n")));
+            }
+            Err(error) => out.push_str(&format!("{name}: unreadable ({error})\n")),
+        }
+    }
+    if let Ok(result) = std::fs::read("/tmp/sshboss-live-rdp/result") {
+        out.push_str(&format!("result file: {:?}\n", String::from_utf8_lossy(&result)));
+    }
+    out
+}
+
 async fn connect(host: &str, ca: Option<&[u8]>, tls_only: bool) -> Result<RdpConnection, ProtoError> {
     let stream = rdp_transport::connect(host, 3389, RdpRoute::Direct, Duration::from_secs(10)).await?;
     let mut config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
@@ -29,7 +51,7 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     let connection = connect("127.0.0.1", Some(&ca), true).await.expect("verified TLS-only xrdp connection");
     let mut session = RdpSession::new(connection);
     let mut saw_frame = false;
-    tokio::time::timeout(Duration::from_secs(90), async {
+    if tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             tokio::select! {
                 packet = session.read_packet() => match session.process_packet(packet.expect("read xrdp graphics")).await.expect("process xrdp graphics") {
@@ -45,13 +67,16 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
             }
             if saw_frame && std::path::Path::new("/tmp/sshboss-live-rdp/ready").exists() { break; }
         }
-    }).await.expect("timed out waiting for xrdp desktop and focused fixture");
+    }).await.is_err() {
+        let ready = std::path::Path::new("/tmp/sshboss-live-rdp/ready").exists();
+        panic!("timed out waiting for xrdp desktop and focused fixture (frame={saw_frame}, ready={ready})\n{}", fixture_diagnostics());
+    }
     let mut translator = RdpInputTranslator::default();
     for (code, key, down) in [("KeyA", "a", true), ("KeyA", "a", false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
         session.send_desktop_input(&mut translator, &json!({"type":"key", "code":code, "key":key,
             "down":down, "location":0, "repeat":false})).await.expect("send RDP keyboard input");
     }
-    let received = tokio::time::timeout(Duration::from_secs(20), async {
+    let received = match tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if let Ok(result) = std::fs::read("/tmp/sshboss-live-rdp/result") { break result; }
             tokio::select! {
@@ -63,7 +88,10 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {}
             }
         }
-    }).await.expect("timed out waiting for input fixture");
+    }).await {
+        Ok(result) => result,
+        Err(_) => panic!("timed out waiting for input fixture\n{}", fixture_diagnostics()),
+    };
     assert_eq!(received, b"a", "wrong keyboard input");
     drop(session);
 
@@ -84,7 +112,7 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     tls_config.enable_tls = true; tls_config.enable_credssp = false; tls_config.autologon = true;
     let connection = negotiate(ssh_stream, tls_config, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS over SSH to xrdp");
     let mut session = RdpSession::new(connection);
-    let frame = tokio::time::timeout(Duration::from_secs(60), async {
+    let frame = match tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match session.next().await.expect("read xrdp graphics over SSH") {
                 RdpUpdate::Frame(frame) => break frame,
@@ -92,7 +120,10 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
                 RdpUpdate::NoFrame => {}
             }
         }
-    }).await.expect("timed out waiting for xrdp frame over SSH");
+    }).await {
+        Ok(frame) => frame,
+        Err(_) => panic!("timed out waiting for xrdp frame over SSH\n{}", fixture_diagnostics()),
+    };
     assert_eq!((frame.width, frame.height), (800, 600));
     drop(session);
     jump.disconnect().await.expect("disconnect SSH jump");

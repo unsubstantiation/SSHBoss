@@ -19,8 +19,8 @@ Open a server over SSH, open **Monitor**, then select the servers to watch.
   memory, disk and GPU temperature. A blank threshold is off.
 - **Pause** stops polling without disconnecting. **SSH shell** opens a terminal
   and pauses the monitor until you close it.
-- Closing the monitor stops polling. **Continue monitoring when closed** keeps it
-  going until the page reloads.
+- Closing the monitor stops polling. **Continue monitoring when closed** keeps
+  it going until the page reloads.
 - Polling and alerts run in the application, not as a background service.
 
 Shortcuts: `t` detail, `n` next server, `m` compact GPU cards, `c` choose
@@ -50,7 +50,7 @@ other metrics still work.
 Even **Test command once** can change the server, so review the command first.
 Saving and testing each need your approval.
 
-Each server can have eight. The output, up to 64 KiB, is read as the first
+Each server can have eight. The output (up to 64 KiB) is read as the first
 number, a regular-expression match or plain text. A command cannot alter the
 built-in readings. To stop custom commands, pause the monitor.
 

@@ -52,10 +52,25 @@ extendedKeyUsage=serverAuth
 
 /// xrdp starts the session through this file, so it stays a shell script.
 /// `live_rdp` and the service viewer case read `ready` and `result`.
+///
+/// The focus step retries instead of firing once: the one-shot
+/// `timeout 20s xdotool search --sync ... windowfocus --sync` left `ready`
+/// untouched whenever the window or its focus lagged the single attempt
+/// (openbox not yet managing the window, focus not yet sticking), and the
+/// live test then timed out wholesale with no way to tell a missing frame
+/// from a missing focus (run 51985718373). Each attempt carries its own
+/// short clock and logs to `focus.log`; the loop is bounded well inside
+/// the test's own 90-second wait.
 const RDP_XSESSION: &str = r#"#!/bin/sh
 openbox >/tmp/sshboss-live-rdp/window-manager.log 2>&1 &
 xterm -title SSHBossRdpInput -e sh -c 'while IFS= read -r line; do printf %s "$line" >> /tmp/sshboss-live-rdp/result; done' >/tmp/sshboss-live-rdp/xterm.log 2>&1 &
-timeout 20s xdotool search --sync --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync && touch /tmp/sshboss-live-rdp/ready
+for attempt in $(seq 1 45); do
+  if timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync 2>>/tmp/sshboss-live-rdp/focus.log && timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowactivate --sync 2>>/tmp/sshboss-live-rdp/focus.log; then
+    touch /tmp/sshboss-live-rdp/ready
+    break
+  fi
+  sleep 1
+done
 wait
 "#;
 

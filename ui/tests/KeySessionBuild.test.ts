@@ -9,7 +9,7 @@ import type { KeySessionDeps } from '#core';
 const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceDir = path.join(uiRoot, 'web');
 
-test('the packaged page embeds the exact shared dialog script', () => {
+test('the packaged page loads the exact shared dialog script as a file', () => {
   assert.ok(
     !fs.existsSync(path.join(sourceDir, 'key-session.js')),
     'standalone key-session.js must stay retired in favor of ui/src/components/key-session.ts',
@@ -19,7 +19,11 @@ test('the packaged page embeds the exact shared dialog script', () => {
 
   const coreIife = fs.readFileSync(path.join(uiRoot, 'dist/sshboss-core.iife.js'), 'utf8');
   const page = fs.readFileSync(path.join(uiRoot, 'dist/index.html'), 'utf8');
-  assert.ok(page.includes(coreIife));
+  assert.ok(
+    page.includes('<script src="/sshboss-core.iife.js"></script>'),
+    'the packaged page must load the shared dialog bundle as a file',
+  );
+  assert.ok(!page.includes(coreIife), 'the packaged page must not inline the bundle');
   assert.ok(!page.includes('<script src="key-session.js"></script>'));
   assert.ok(coreIife.includes('createKeySessionController'));
 });

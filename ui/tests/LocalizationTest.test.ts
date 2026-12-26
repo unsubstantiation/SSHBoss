@@ -1,14 +1,14 @@
 /* Real-page English/Spanish/French/Japanese/Simplified-Chinese/Ukrainian/Korean/Thai/Hindi localization workflows, with a fake backend. */
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { pageDocument } from './support/page.ts';
+import { builtPageHtml } from './support/builtPage.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8');
+const html = builtPageHtml(path.join(__dirname, '../dist'));
 const pause = () => new Promise(resolve => setTimeout(resolve, 30));
 let checks = 0;
 function check(message: string, value: unknown) { assert.ok(value, message); checks++; }

@@ -79,10 +79,20 @@ fn test_the_native_application_is_the_only_thing_built_and_installed() {
         &sshboss_xtask::read_text_lf(root.join("crates/sshboss-tauri/tauri.conf.json")).unwrap(),
     )
     .unwrap();
-    assert!(tauri_conf["app"]["security"]["csp"]
-        .as_str()
-        .unwrap()
-        .contains("script-src-attr 'unsafe-inline'"));
+    // The packaged CSP allows no inline script and no inline event-handler
+    // attributes (style-src keeps 'unsafe-inline' for runtime style
+    // elements); Tauri hashes its init script instead of a blanket pass.
+    let csp = tauri_conf["app"]["security"]["csp"].as_str().unwrap();
+    assert!(
+        !csp.contains("script-src 'self' 'unsafe-inline'")
+            && !csp.contains("script-src-attr 'unsafe-inline'"),
+        "packaged CSP must not allow inline script or handler attributes: {csp}"
+    );
+    assert_eq!(
+        tauri_conf["app"]["security"]["dangerousDisableAssetCspModification"]
+            .as_bool(),
+        Some(false)
+    );
     for icon in tauri_conf["bundle"]["icon"].as_array().unwrap() {
         assert!(root
             .join("crates/sshboss-tauri")

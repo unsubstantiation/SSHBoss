@@ -365,6 +365,36 @@ mod tests {
     }
 
     #[test]
+    fn password_change_replaces_the_envelope_and_leaves_copies_on_the_old_password() {
+        // Changing the password builds a new vault: the opened data is
+        // re-sealed under the new password with a fresh salt (so the derived
+        // key changes, not just the nonce), the live file is replaced, and
+        // the session stays unlocked under the new password. A copy made
+        // before the change is a separate file and still opens with the old
+        // password; copies are never rewritten by a password change.
+        let dir = std::env::temp_dir().join(format!("sshboss-rekey-copy-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sshboss.dat");
+        let file = ContainerFile::try_acquire(&path).unwrap();
+        file.create("old password", b"secret").unwrap();
+        let (mut session, _) = file.unlock("old password").ok().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let copy_path = dir.join("sshboss-copy.dat");
+        std::fs::write(&copy_path, &before).unwrap();
+        session.change_password("old password", "new password").unwrap();
+        let after = std::fs::read(&path).unwrap();
+        // Magic (8 bytes) then the 16-byte salt: a fresh salt means the
+        // key derived from the old password cannot open the new envelope.
+        assert_ne!(&before[8..24], &after[8..24], "password change must derive a new key from a fresh salt");
+        assert_eq!(session.open().unwrap().as_slice(), b"secret");
+        drop(session);
+        assert!(contents(&path, "old password").is_err());
+        assert_eq!(contents(&path, "new password").unwrap().as_slice(), b"secret");
+        assert_eq!(contents(&copy_path, "old password").unwrap().as_slice(), b"secret");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn unlocked_session_saves_without_retaining_password_and_rejects_swapped_file() {
         let dir = std::env::temp_dir().join(format!("sshboss-container-session-{}-{}", std::process::id(), rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
