@@ -69,6 +69,54 @@ impl GssapiTokenProvider for LazyDlopenKrb5Provider {
     }
 }
 
+/// Synchronous twin of [`LazyDlopenKrb5Provider`] for RFC 4462 key
+/// exchange: one instance serves exactly one exchange, so the platform
+/// step's reset-on-`None` behavior only ever fires on the first step.
+struct LazyDlopenKrb5KexProvider {
+    service_host: String,
+    delegate_creds: bool,
+    ctx: Option<Box<dyn SystemGssapiContext>>,
+}
+
+impl LazyDlopenKrb5KexProvider {
+    fn context(&mut self) -> Result<&mut Box<dyn SystemGssapiContext>, ProtoError> {
+        if self.ctx.is_none() {
+            self.ctx = try_create_system_gssapi_context(&self.service_host, self.delegate_creds);
+            if self.ctx.is_none() {
+                return Err(ProtoError::Transport(
+                    "GSSAPI Kerberos V5 security context could not be initialized.".to_string(),
+                ));
+            }
+        }
+        Ok(self.ctx.as_mut().unwrap())
+    }
+}
+
+impl GssapiKexProvider for LazyDlopenKrb5KexProvider {
+    fn step(
+        &mut self,
+        _selected_mechanism: Option<Vec<u8>>,
+        input_token: Option<&[u8]>,
+        mic_data: &[u8],
+    ) -> Result<GssapiExchangeStep, ProtoError> {
+        match self
+            .context()?
+            .step(input_token, mic_data)
+            .map_err(ProtoError::Transport)?
+        {
+            PlatformGssStep::Continue(tok) => Ok(GssapiExchangeStep::Continue(tok)),
+            PlatformGssStep::Complete { token, mic } => Ok(GssapiExchangeStep::Complete {
+                token,
+                mic: Some(mic),
+            }),
+        }
+    }
+
+    fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, ProtoError> {
+        self.context()?.mic(data).map_err(ProtoError::Transport)
+    }
+}
+
 /// Additional hops use an SSH agent and/or optional GSSAPI, with explicit
 /// SHA-256 host-key pins. The JSON contains no passwords or private material.
 #[derive(Debug, serde::Deserialize)]
@@ -369,12 +417,6 @@ pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if auth_kex {
-        return Err(
-            "GSSAPI key exchange is not supported, so AuthGSSAPIKEX cannot be honored."
-                .to_string(),
-        );
-    }
     Ok(())
 }
 
@@ -410,6 +452,27 @@ fn build_ssh_configs(
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| spec.session.host.clone());
+
+    // RFC 4462 key exchange needs a fresh context per exchange, supplied
+    // through this factory; it is independent of `try_gssapi` (which gates
+    // the post-KEX `gssapi-with-mic` authentication attempt).
+    let gssapi_kex_provider: Option<
+        Arc<dyn Fn() -> Option<Box<dyn GssapiKexProvider>> + Send + Sync>,
+    > = if request_gssapi_kex && is_system_gssapi_available() {
+        let kex_service_host = service_host.clone();
+        let kex_delegate = gss_delegate;
+        Some(Arc::new(move || {
+            Some(
+                Box::new(LazyDlopenKrb5KexProvider {
+                    service_host: kex_service_host.clone(),
+                    delegate_creds: kex_delegate,
+                    ctx: None,
+                }) as Box<dyn GssapiKexProvider>,
+            )
+        }))
+    } else {
+        None
+    };
 
     let gssapi_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> =
         if try_gssapi && is_system_gssapi_available() {

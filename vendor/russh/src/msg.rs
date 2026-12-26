@@ -41,6 +41,17 @@ pub const KEX_DH_GEX_GROUP: u8 = 31;
 pub const KEX_DH_GEX_INIT: u8 = 32;
 pub const KEX_DH_GEX_REPLY: u8 = 33;
 
+// RFC 4462 GSSAPI-authenticated key exchange. The 30-33 range overlaps the
+// ECDH/GEX numbers above on purpose: the negotiated algorithm decides
+// which interpretation applies (RFC 4462 Section 6).
+pub const KEXGSS_INIT: u8 = 30;
+pub const KEXGSS_CONTINUE: u8 = 31;
+pub const KEXGSS_COMPLETE: u8 = 32;
+pub const KEXGSS_HOSTKEY: u8 = 33;
+pub const KEXGSS_ERROR: u8 = 34;
+pub const KEXGSS_GROUPREQ: u8 = 40;
+pub const KEXGSS_GROUP: u8 = 41;
+
 // PQ/T Hybrid Key Exchange with ML-KEM / sntrup761
 // https://datatracker.ietf.org/doc/draft-ietf-sshm-mlkem-hybrid-kex/
 #[cfg(any(
@@ -133,6 +144,14 @@ fn validate_msg_strict_kex_alt_order(msg_type: u8, seqno: usize, orders: &[&[u8]
 }
 
 pub(crate) fn validate_client_msg_strict_kex(msg_type: u8, seqno: usize) -> Result<(), Error> {
+    // RFC 4462 GSSAPI exchanges have an optional HOSTKEY message and a
+    // variable number of CONTINUE round trips, so no fixed positional
+    // pattern describes them. Exempt GSS kex messages from positional
+    // validation rather than rejecting well-formed GSS negotiations.
+    if matches!(msg_type, KEXGSS_INIT | KEXGSS_CONTINUE | KEXGSS_COMPLETE | KEXGSS_HOSTKEY | KEXGSS_ERROR | KEXGSS_GROUPREQ | KEXGSS_GROUP)
+    {
+        return Ok(());
+    }
     if Some(false)
         == validate_msg_strict_kex_alt_order(
             msg_type,
@@ -149,6 +168,10 @@ pub(crate) fn validate_client_msg_strict_kex(msg_type: u8, seqno: usize) -> Resu
 }
 
 pub(crate) fn validate_server_msg_strict_kex(msg_type: u8, seqno: usize) -> Result<(), Error> {
+    if matches!(msg_type, KEXGSS_INIT | KEXGSS_CONTINUE | KEXGSS_COMPLETE | KEXGSS_HOSTKEY | KEXGSS_ERROR | KEXGSS_GROUPREQ | KEXGSS_GROUP)
+    {
+        return Ok(());
+    }
     if Some(false)
         == validate_msg_strict_kex_alt_order(
             msg_type,

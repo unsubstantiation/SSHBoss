@@ -154,6 +154,11 @@ pub struct SshConnectConfig {
     pub request_gssapi: bool,
     pub request_gssapi_kex: bool,
     pub gssapi_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>>,
+    /// Factory for fresh synchronous RFC 4462 key-exchange contexts, one
+    /// per GSSAPI KEX. Consulted only when `request_gssapi_kex` is set;
+    /// returning `None` means no usable Kerberos context is available.
+    pub gssapi_kex_provider:
+        Option<Arc<dyn Fn() -> Option<Box<dyn GssapiKexProvider>> + Send + Sync>>,
     pub event_logger: Option<SshEventLogger>,
     pub proxy: Option<ProxyConfig>,
     /// Ordered authenticated jumps preceding this SSH endpoint.
@@ -197,6 +202,7 @@ impl Default for SshConnectConfig {
             request_gssapi: false,
             request_gssapi_kex: false,
             gssapi_provider: None,
+            gssapi_kex_provider: None,
             event_logger: None,
             proxy: None,
             prior_hops: Vec::new(),
@@ -492,7 +498,42 @@ impl SshConnection {
             }
         }
 
-        let russh_cfg = Arc::new(build_russh_client_config());
+        #[allow(unused_mut)]
+        let mut russh_cfg = build_russh_client_config();
+        // RFC 4462 GSSAPI key exchange: advertise the gss-* methods for the
+        // provider's mechanisms ahead of the ordinary list, so a server
+        // offering them negotiates GSSAPI KEX and everyone else falls back
+        // to the usual algorithms. The factory is called once per exchange
+        // (and once here, to learn the offered mechanisms).
+        #[cfg(feature = "gssapi")]
+        if cfg.request_gssapi_kex {
+            let factory = cfg.gssapi_kex_provider.clone().ok_or_else(|| {
+                ProtoError::Transport(
+                    "GSSAPI key exchange was requested, but no GSSAPI KEX provider was configured."
+                        .to_string(),
+                )
+            })?;
+            let oids = factory()
+                .map(|p| p.mechanism_oids())
+                .filter(|oids| !oids.is_empty())
+                .ok_or_else(|| {
+                    ProtoError::Transport(
+                        "GSSAPI key exchange was requested, but no usable Kerberos context provider is available."
+                            .to_string(),
+                    )
+                })?;
+            if let Some(log) = &cfg.event_logger {
+                log("Negotiating GSSAPI key exchange (RFC 4462); ordinary KEX is used if the server does not offer it.");
+            }
+            let mut kex = crate::gssapi::gssapi_kex_names(&oids);
+            kex.extend(russh_cfg.preferred.kex.iter().cloned());
+            russh_cfg.preferred.kex = std::borrow::Cow::Owned(kex);
+            russh_cfg.gssapi_kex_provider = Some(Arc::new(move || {
+                Box::new(crate::gssapi::russh_bridge::KexProviderAdapter(factory()))
+                    as Box<dyn russh::GssapiKexProvider>
+            }));
+        }
+        let russh_cfg = Arc::new(russh_cfg);
         let handshake_timeout = if cfg.host_key_decision.is_some() {
             cfg.connect_timeout.max(Duration::from_secs(120))
         } else {

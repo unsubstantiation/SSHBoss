@@ -60,6 +60,24 @@ enum ClientKexState {
         agent_session_binding: Option<AgentSessionBinding>,
         newkeys: NewKeys,
     },
+    // RFC 4462 GSSAPI exchange in flight. `kex` is the inner DH/ECDH
+    // algorithm whose ephemeral/hash machinery the exchange reuses;
+    // `context_complete` tracks the client-side GSS_Init_sec_context
+    // state (RFC 4462 Section 2.1 steps 2/5).
+    WaitingForGssapiReply {
+        names: Names,
+        kex: KexAlgorithm,
+        provider: Box<dyn GssapiKexProvider>,
+        host_key_blob: Option<Bytes>,
+        server_host_key: Option<PublicKey>,
+        server_host_certificate: Option<Certificate>,
+        context_complete: bool,
+    },
+    // GSSAPI exchange with the "null" host key algorithm: there is no
+    // host key to hand to the handler, mirroring the skip-exchange path.
+    WaitingForNewKeysNoHostKey {
+        newkeys: NewKeys,
+    },
 }
 
 pub(crate) struct ClientKex {
@@ -85,6 +103,12 @@ impl Debug for ClientKex {
             }
             ClientKexState::WaitingForNewKeys { .. } => {
                 s.field("state", &"waiting for NEWKEYS");
+            }
+            ClientKexState::WaitingForGssapiReply { .. } => {
+                s.field("state", &"waiting for GSSAPI reply");
+            }
+            ClientKexState::WaitingForNewKeysNoHostKey { .. } => {
+                s.field("state", &"waiting for NEWKEYS (no host key)");
             }
         }
         s.finish()
@@ -118,8 +142,12 @@ impl ClientKex {
         match self.state {
             ClientKexState::Created => false,
             ClientKexState::WaitingForGexReply { ref names, .. }
-            | ClientKexState::WaitingForDhReply { ref names, .. } => names.strict_kex(),
-            ClientKexState::WaitingForNewKeys { ref newkeys, .. } => newkeys.names.strict_kex(),
+            | ClientKexState::WaitingForDhReply { ref names, .. }
+            | ClientKexState::WaitingForGssapiReply { ref names, .. } => names.strict_kex(),
+            ClientKexState::WaitingForNewKeys { ref newkeys, .. }
+            | ClientKexState::WaitingForNewKeysNoHostKey { ref newkeys } => {
+                newkeys.names.strict_kex()
+            }
         }
     }
 

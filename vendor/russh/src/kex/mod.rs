@@ -17,6 +17,7 @@
 //! This module exports kex algorithm names for use with [Preferred].
 mod curve25519;
 pub mod dh;
+pub(crate) mod gssapi;
 #[cfg(feature = "kex-ecdh")]
 mod ecdh_nistp;
 #[cfg(feature = "kex-mlkem")]

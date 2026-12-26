@@ -20,6 +20,10 @@ pub trait SystemGssapiContext: Send + Sync {
         input_token: Option<&[u8]>,
         mic_data: &[u8],
     ) -> Result<PlatformGssStep, String>;
+    /// Computes a MIC over `data` with the established context (RFC 4462
+    /// exchange-hash verification during GSSAPI key exchange). Unlike
+    /// `step(None, …)`, this never resets the context.
+    fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, String>;
 }
 
 /// Returns `true` if a system Kerberos V5 GSSAPI / SSPI runtime library can be loaded.

@@ -2811,6 +2811,12 @@ pub struct Config {
     pub gex: GexParams,
     /// If active, invoke `set_nodelay(true)` on the ssh socket; disabled by default (i.e. Nagle's algorithm is active).
     pub nodelay: bool,
+    /// Factory for RFC 4462 GSSAPI key-exchange providers. When a
+    /// `gss-*` algorithm is negotiated, the factory is called once to
+    /// create the provider for that exchange; negotiation of a GSSAPI
+    /// method without a configured factory fails the key exchange.
+    pub gssapi_kex_provider:
+        Option<Arc<dyn Fn() -> Box<dyn crate::auth::GssapiKexProvider> + Send + Sync>>,
 }
 
 impl Default for Config {
