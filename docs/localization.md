@@ -1,6 +1,7 @@
 # Localization
 
-SSHBoss ships in English, Spanish, German, French and Japanese. The catalogs
+SSHBoss ships in English, Spanish, German, French, Japanese and Simplified
+Chinese. The catalogs
 in `locales/*.json` are built into the application, and every interface message
 is translated in each shipped language. A handful of words that are spelled
 the same in a language — protocol names such as Telnet, or cognates such as
@@ -67,3 +68,17 @@ its confirmation letters. Only singular and plural forms are supported.
 - Full sentences put the object first (`{path} を {editor} で開きました。`),
   and operation fragments in composed failure messages are nominalized
   (`アップロード`, `属性の読取り`) so the assembled sentence reads correctly.
+
+**Chinese (Simplified)**
+
+- Like Japanese, Chinese does not distinguish singular and plural in these
+  messages: both `tn` forms carry the same translation (`{count} 个匹配`).
+- Keep protocol, option and command tokens in Latin script (`ETag`, `MLSD`,
+  `nxproxy`, switch names, enum values such as `on`/`off`); localize example
+  values (`示例`, `用户`).
+- Full sentences put the object before the verb
+  (`已在 {editor} 中打开 {path}。`), and operation fragments in composed
+  failure messages are verb phrases (`上传到`, `读取属性`) so the assembled
+  sentence reads correctly.
+- Sentence punctuation is fullwidth (`。`, `：`, `，`); quoted literals stay
+  as they are.

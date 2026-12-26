@@ -1,4 +1,4 @@
-/* Real-page English/Spanish/French/Japanese localization workflows, with a fake backend. */
+/* Real-page English/Spanish/French/Japanese/Simplified-Chinese localization workflows, with a fake backend. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -204,6 +204,33 @@ async function run() {
       check(String(p.errors), p.errors.length === 0);
     } finally { await pause(); p.dom.window.close(); }
   }
+  for (const options of [{saved: 'zh'}, {browsers: ['zh-CN', 'en']}, {server: 'zh'}]) {
+    const p = await page(options), w = p.window, doc = pageDocument(p.dom);
+    try {
+      check('Simplified Chinese selected', doc.documentElement.lang === 'zh');
+      check('Simplified Chinese title', doc.querySelector('title').textContent.includes('安全文件传输'));
+      check('Simplified Chinese ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === '本地面板');
+      check('Simplified Chinese toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === '新建会话');
+      check('Simplified Chinese vault gate labels',
+        doc.querySelector('#vaultGateTitle').textContent === '解锁 SSHBoss 保管库' &&
+        doc.querySelector('label[for="vaultPassword"]').textContent === '保管库密码');
+      check('Simplified Chinese filenames remain literal', doc.querySelector('#localFileList').textContent.includes('Delete'));
+      check('Simplified Chinese transfer type and status', doc.querySelector('#queueList').textContent.includes('上传') &&
+        doc.querySelector('#queueList').textContent.includes('排队中'));
+      check('Simplified Chinese display decimals', w.formatBytes(1536) === '1.5 KB');
+      check('Simplified Chinese zero form', w.tn('{count} match', '{count} matches', 0) === '0 个匹配');
+      check('Simplified Chinese singular form', w.tn('{count} match', '{count} matches', 1) === '1 个匹配');
+      check('Simplified Chinese plural form', w.tn('{count} match', '{count} matches', 2) === '2 个匹配');
+      check('Simplified Chinese interpolation stays literal', w.t('Line {line}: {snippet}', {line: 1, snippet: '{line} $&'}) ===
+        '第 1 行：{line} $&');
+      await w.openEditor('/Remote/Save', 'remote', false);
+      check('Simplified Chinese editor title', doc.querySelector('#editorTitle').textContent === '正在编辑 /Remote/Save');
+      w.openSynchronize();
+      await w.previewSynchronization();
+      check('Simplified Chinese sync summary', doc.querySelector('#syncSummary').textContent.includes('待上传 1 项'));
+      check(String(p.errors), p.errors.length === 0);
+    } finally { await pause(); p.dom.window.close(); }
+  }
   for (const options of [{saved: 'en', server: 'es'}, {browsers: ['xx']}, {server: 'en', browsers: ['es']}]) {
     const p = await page(options);
     try { check('English preference/fallback', p.window.document.documentElement.lang === 'en'); }
@@ -219,7 +246,7 @@ async function run() {
   console.log(`${checks} localization checks passed`);
   console.log('evidence: suite=gui-localization platform=linux ran=1 skipped=0 failed=0');
 }
-test('GUI localization workflows (es, fr, ja, en)', async () => {
+test('GUI localization workflows (es, fr, ja, zh, en)', async () => {
   try {
     await run();
   } catch (error) {
