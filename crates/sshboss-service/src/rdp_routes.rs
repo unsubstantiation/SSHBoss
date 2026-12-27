@@ -93,7 +93,7 @@ impl CommanderService {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) => {
                 let security = value.trim().to_ascii_lowercase();
-                if matches!(security.as_str(), "auto" | "negotiate" | "nla" | "tls" | "rdp" | "ext") {
+                if matches!(security.as_str(), "auto" | "nla" | "tls" | "rdp" | "ext") {
                     Some(security)
                 } else {
                     return api_error(400, "Invalid RDP security mode.");
@@ -466,7 +466,7 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
 
 /// Resolve the effective RDP security mode to TLS-only (`true`) or NLA
 /// (`false`). `security` is the lowercased saved/per-open value; the legacy
-/// per-open `tls_only` flag applies only under auto/negotiate/no value, and
+/// per-open `tls_only` flag applies only under auto or no value, and
 /// an explicit flag contradicting a named mode is a refusal, not a guess.
 /// Standard RDP security and RDSTLS initiation are explicit refusals: the
 /// connector's standard-security variant is unencrypted and this viewer's
@@ -474,7 +474,7 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
 /// to NLA or TLS-only.
 fn resolve_rdp_tls_only(security: Option<&str>, tls_only: Option<bool>) -> Result<bool, String> {
     match security {
-        None | Some("auto") | Some("negotiate") => Ok(tls_only.unwrap_or(false)),
+        None | Some("auto") => Ok(tls_only.unwrap_or(false)),
         Some("nla") => {
             if tls_only == Some(true) {
                 Err("RDP security 'nla' conflicts with the TLS-only compatibility flag.".into())
@@ -518,7 +518,7 @@ mod tests {
     fn rdp_security_resolution_is_explicit() {
         assert_eq!(resolve_rdp_tls_only(None, None), Ok(false));
         assert_eq!(resolve_rdp_tls_only(Some("auto"), Some(true)), Ok(true));
-        assert_eq!(resolve_rdp_tls_only(Some("negotiate"), None), Ok(false));
+        assert!(resolve_rdp_tls_only(Some("negotiate"), None).is_err());
         assert_eq!(resolve_rdp_tls_only(Some("nla"), Some(false)), Ok(false));
         assert_eq!(resolve_rdp_tls_only(Some("nla"), None), Ok(false));
         assert_eq!(resolve_rdp_tls_only(Some("tls"), None), Ok(true));

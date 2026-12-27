@@ -493,7 +493,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             "rdpsecurity" | "rdp_security" | "security" => {
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
                 let sec = val.to_ascii_lowercase();
-                if !matches!(sec.as_str(), "nla" | "tls" | "rdp" | "ext" | "auto" | "negotiate") {
+                if !matches!(sec.as_str(), "nla" | "tls" | "rdp" | "ext" | "auto") {
                     return Err(format!(
                         "Invalid RdpSecurity '{val}' (expected nla, tls, rdp, ext or auto)."
                     ));
