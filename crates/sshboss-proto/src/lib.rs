@@ -156,6 +156,28 @@ pub(crate) async fn stream_download_body(
     Ok(transferred)
 }
 
+/// Logged when a host key is accepted through an `MD5:` pin. MD5 is a weak
+/// fingerprint, so the connection is still allowed, but the user is told to
+/// pin the SHA256 fingerprint instead.
+pub const MD5_PIN_WARNING: &str = "Host key accepted by an MD5 fingerprint pin. MD5 is weak; pin the SHA256 fingerprint (SHA256:...) instead.";
+
+/// Returns the fingerprint token of one pin entry, or `None` when the entry is
+/// empty or names a different key algorithm than the one observed.
+fn pin_fingerprint_token<'a>(candidate: &'a str, observed_key_type: &str) -> Option<&'a str> {
+    let tokens: Vec<&str> = candidate.split_whitespace().collect();
+    match tokens.as_slice() {
+        [single] => Some(*single),
+        [alg, fp] | [alg, _, fp, ..] => {
+            if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
+                None
+            } else {
+                Some(*fp)
+            }
+        }
+        [] => None,
+    }
+}
+
 fn matches_ssh_pin(
     pin_spec: &str,
     observed_key_type: &str,
@@ -163,22 +185,8 @@ fn matches_ssh_pin(
     observed_md5: &str,
 ) -> bool {
     for candidate in pin_spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let tokens: Vec<&str> = candidate.split_whitespace().collect();
-        let fp_tok = match tokens.as_slice() {
-            [single] => *single,
-            [alg, fp] => {
-                if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
-                    continue;
-                }
-                *fp
-            }
-            [alg, _bits, fp, ..] => {
-                if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
-                    continue;
-                }
-                *fp
-            }
-            [] => continue,
+        let Some(fp_tok) = pin_fingerprint_token(candidate, observed_key_type) else {
+            continue;
         };
 
         if fp_tok == observed_sha256 {
@@ -209,6 +217,32 @@ fn matches_ssh_pin(
         }
     }
     false
+}
+
+/// True when an explicit `MD5:` entry in `pin_list` matches the observed key.
+/// Only entries written with the `MD5:` prefix count, and separators and case
+/// are ignored, so `MD5:AA:BB` matches the observed `MD5:aa:bb`.
+pub fn pin_list_matches_md5(pin_list: &str, observed_key_type: &str, observed_md5: &str) -> bool {
+    let normalize = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != ':' && *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let Some(observed) = observed_md5.strip_prefix("MD5:") else {
+        return false;
+    };
+    let observed = normalize(observed);
+    if observed.is_empty() {
+        return false;
+    }
+    pin_list
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|candidate| pin_fingerprint_token(candidate, observed_key_type))
+        .filter_map(|fp| fp.strip_prefix("MD5:").or_else(|| fp.strip_prefix("md5:")))
+        .any(|fp| normalize(fp) == observed)
 }
 
 /// Extended SSH host-key evaluator supporting SHA-256, legacy MD5, and
@@ -711,6 +745,30 @@ mod tests {
         .expect("challenge payload");
         assert_eq!(mismatched.role, "destination");
         assert_eq!(mismatched.state, "changed");
+
+        // MD5 pins still work, and the warning helper reports them.
+        let md5_pin = "ssh-ed25519 255 MD5:AA:BB:CC:DD";
+        assert!(evaluate_host_key_extended(
+            1,
+            "destination",
+            "legacy.internal",
+            22,
+            Some(md5_pin),
+            None,
+            "ssh-ed25519",
+            "SHA256:modern",
+            "MD5:aa:bb:cc:dd",
+        )
+        .is_ok());
+        assert!(pin_list_matches_md5(md5_pin, "ssh-ed25519", "MD5:aa:bb:cc:dd"));
+        assert!(!pin_list_matches_md5(md5_pin, "ssh-ed25519", "MD5:11:22:33:44"));
+        assert!(!pin_list_matches_md5(
+            "SHA256:modern",
+            "ssh-ed25519",
+            "MD5:aa:bb:cc:dd"
+        ));
+        assert!(!pin_list_matches_md5(md5_pin, "ssh-rsa", "MD5:aa:bb:cc:dd"));
+        assert!(!pin_list_matches_md5(md5_pin, "ssh-ed25519", ""));
 
         assert!(evaluate_host_key_extended(
             1,

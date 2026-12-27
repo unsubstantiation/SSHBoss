@@ -299,6 +299,7 @@ fn build_ssh_configs(
             locale.to_string(),
             vault.clone(),
             Arc::clone(challenge),
+            event_logger.clone(),
         )),
         try_agent: spec.session.keyfile.is_none() && spec.session.password.is_none(),
         agent_connector: None,
@@ -351,6 +352,7 @@ fn build_ssh_configs(
                     locale.to_string(),
                     vault.clone(),
                     Arc::clone(challenge),
+                    event_logger.clone(),
                 )),
                 try_agent: t.keyfile.is_none() && t.password.is_none(),
                 agent_connector: None,
@@ -694,6 +696,7 @@ impl std::fmt::Display for GuiConnectError {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn make_ssh_host_key_callback(
     is_tunnel: bool,
     pinned_hostkey: String,
@@ -702,6 +705,7 @@ pub(super) fn make_ssh_host_key_callback(
     locale: String,
     vault: Arc<dyn SecretVault>,
     capture: HostKeyCapture,
+    event_logger: Option<SshEventLogger>,
 ) -> HostKeyDecisionCallback {
     Arc::new(move |obs: &ObservedServerHostKey| -> Result<(), ProtoError> {
         let role = if is_tunnel { "tunnel" } else { "destination" };
@@ -718,6 +722,11 @@ pub(super) fn make_ssh_host_key_callback(
         let display_fp = format!("{} {}", obs.key_type, obs.sha256_fingerprint);
         if !pin.is_empty() {
             if matches_extended_ssh_pin(pin, obs) {
+                if let Some(log) = &event_logger {
+                    if sshboss_proto::pin_list_matches_md5(pin, &obs.key_type, &obs.md5_fingerprint) {
+                        log(sshboss_proto::MD5_PIN_WARNING);
+                    }
+                }
                 if cache_pinned {
                     let _ = cache.upsert(
                         &obs.host,
