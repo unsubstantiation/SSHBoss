@@ -8,7 +8,6 @@ publish.workspace = true
 
 [features]
 default = []
-gssapi = []
 
 [dependencies]
 async-trait.workspace = true

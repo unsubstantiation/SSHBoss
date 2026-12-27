@@ -78,7 +78,6 @@ export default async function runSuite(ctx: ClientHarness) {
     // 3. Editor encoding/EOL/BOM + External desktop editor + Search encoding.
     const prevStatus = responses['/api/status'];
     responses['/api/status'] = Object.assign({}, prevStatus, {
-      gssapi_available: true,
       supported_encodings: ['UTF-8', 'UTF-16LE', 'Windows-1252', 'Shift_JIS'],
       external_editor_supported: true
     });

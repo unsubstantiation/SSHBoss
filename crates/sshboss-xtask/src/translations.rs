@@ -1105,7 +1105,6 @@ mod tests {
             "{mode} {path}",
             "SSHBoss Commander",
             "https://fairuniversal.com",
-            "Kerberos (GSSAPI)",
             "SFTP (SSH)",
             "WebDAV (HTTPS)",
             // X2Go/NX pack-method tokens are protocol identifiers, never localized.

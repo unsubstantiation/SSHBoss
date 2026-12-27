@@ -124,8 +124,8 @@ impl ProtocolScheme {
 }
 
 /// Strict `0`/`1`-style boolean tokens (`0`, `off`, `no`, `false` / `1`, `on`,
-/// `yes`, `true`), trimmed and lowercased. Shared by stored extra fields,
-/// `-rawsettings` validation and the Kerberos toggles.
+/// `yes`, `true`), trimmed and lowercased. Shared by stored extra fields and
+/// `-rawsettings` validation.
 pub fn parse_strict_bool_token(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "0" | "off" | "no" | "false" => Some(false),

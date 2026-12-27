@@ -118,7 +118,6 @@ impl TauriBridge {
         host_capabilities_for(
             platform,
             bridges,
-            sshboss_platform::gssapi_sys::is_system_gssapi_available(),
             sshboss_platform::nx_backends::find_nxproxy().is_some(),
         )
     }
@@ -179,7 +178,6 @@ fn current_host_platform() -> HostPlatform {
 fn host_capabilities_for(
     platform: HostPlatform,
     bridges: HostCapabilityBridges,
-    gssapi_available: bool,
     nxproxy_available: bool,
 ) -> HostCapabilitiesResponse {
     let android = platform == HostPlatform::Android;
@@ -199,8 +197,6 @@ fn host_capabilities_for(
             terminal: false,
             background_transfers: false,
             ssh_agent: false,
-            gssapi: false,
-            gssapi_kex: false,
             nx3: false,
             biometrics: false,
         };
@@ -220,10 +216,6 @@ fn host_capabilities_for(
         terminal: true,
         background_transfers: if android { foreground_transfers } else { desktop },
         ssh_agent: desktop,
-        gssapi: desktop && gssapi_available,
-        gssapi_kex: desktop
-            && gssapi_available
-            && sshboss_proto::gssapi::is_gssapi_kex_supported(),
         nx3: desktop && nxproxy_available,
         // Every supported host registers a biometric bridge when it has one:
         // Android Keystore, Windows Hello, or fprintd. Whether a biometric is
@@ -1247,12 +1239,10 @@ mod tests {
                 HostPlatform::Linux,
                 HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
                 true,
-                true,
             ),
             "windows": host_capabilities_for(
                 HostPlatform::Windows,
                 HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
-                true,
                 true,
             ),
             "android": host_capabilities_for(
@@ -1263,7 +1253,6 @@ mod tests {
                     foreground_transfers: true,
                     biometrics: true,
                 },
-                false,
                 false,
             ),
         });
@@ -1276,7 +1265,6 @@ mod tests {
             let profile = host_capabilities_for(
                 platform,
                 HostCapabilityBridges::default(),
-                false,
                 false,
             );
             assert!(!profile.biometrics, "{platform:?} granted biometrics without a bridge");
@@ -1294,7 +1282,6 @@ mod tests {
                 biometrics: true,
             },
             true,
-            true,
         ))
         .unwrap();
         assert_eq!(profile["platform"], "unknown");
@@ -1310,8 +1297,6 @@ mod tests {
             "terminal",
             "backgroundTransfers",
             "sshAgent",
-            "gssapi",
-            "gssapiKex",
             "nx3",
             "biometrics",
         ] {
@@ -1340,7 +1325,6 @@ mod tests {
             serde_json::to_value(host_capabilities_for(
                 current_host_platform(),
                 registered,
-                sshboss_platform::gssapi_sys::is_system_gssapi_available(),
                 sshboss_platform::nx_backends::find_nxproxy().is_some(),
             ))
             .unwrap()

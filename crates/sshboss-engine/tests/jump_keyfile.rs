@@ -23,7 +23,6 @@ async fn each_jump_uses_its_own_key_and_verified_host_key() {
     let mut spec = parse_site_url(&format!("ssh://tester@127.0.0.1:{dest_port}")).unwrap();
     spec.session.hostkey = dest_fp;
     spec.session.keyfile = Some(dest_path.to_string_lossy().into_owned());
-    spec.raw_fields.insert("auth_gssapi".into(), "0".into());
     spec.session.tunnel = Some(TunnelConfig {
         enabled: true, host: "127.0.0.1".into(), port: second_port,
         username: "tester".into(), hostkey: second_fp,

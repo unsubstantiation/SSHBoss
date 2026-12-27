@@ -713,18 +713,6 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
   assert.equal(hostDifferenceReason('sshAgent', linux), null);
   assert.match(hostDifferenceReason('sshAgent', android) ?? '', /private key file/);
 
-  // `gssapi` is the runtime probe; it may be false on a supported OS when the
-  // optional system provider is absent. RFC 4462 GSSAPI key exchange is
-  // wired on the desktop profiles (fixture assumes a Kerberos runtime) and
-  // stays off, with a reason, where it is not.
-  assert.equal(linux.gssapi, true);
-  assert.equal(windows.gssapi, true);
-  assert.equal(android.gssapi, false);
-  assert.equal(linux.gssapiKex, true, 'key exchange is wired on linux');
-  assert.equal(windows.gssapiKex, true, 'key exchange is wired on windows');
-  assert.equal(android.gssapiKex, false, 'key exchange stays unwired on android');
-  assert.equal(hostDifferenceReason('gssapiKex', linux), null);
-  assert.match(hostDifferenceReason('gssapiKex', android) ?? '', /not supported/);
   assert.equal(linux.nx3, true, 'nxproxy sessions are wired on linux');
   assert.equal(windows.nx3, true, 'nxproxy sessions are wired on windows');
   assert.equal(android.nx3, false, 'nxproxy sessions stay unwired on android');

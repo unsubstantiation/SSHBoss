@@ -28,8 +28,6 @@ const HOST_CAPABILITY_FLAGS = [
   'terminal',
   'backgroundTransfers',
   'sshAgent',
-  'gssapi',
-  'gssapiKex',
   'nx3',
   'biometrics',
 ] as const satisfies readonly (keyof HostCapabilitiesResponse)[];
@@ -67,8 +65,6 @@ export function hostCapabilities(response: unknown = null): HostCapabilities {
     terminal: candidate.terminal as boolean,
     backgroundTransfers: candidate.backgroundTransfers as boolean,
     sshAgent: candidate.sshAgent as boolean,
-    gssapi: candidate.gssapi as boolean,
-    gssapiKex: candidate.gssapiKex as boolean,
     nx3: candidate.nx3 as boolean,
     biometrics: candidate.biometrics as boolean,
   };
@@ -104,8 +100,6 @@ function unavailableHostCapabilities(): HostCapabilities {
     terminal: false,
     backgroundTransfers: false,
     sshAgent: false,
-    gssapi: false,
-    gssapiKex: false,
     nx3: false,
     biometrics: false,
   };
@@ -142,12 +136,6 @@ export function hostDifferenceReason(
   }
   if (capability === 'sshAgent' && !caps.sshAgent) {
     return 'SSH agent authentication is not available on this build; use a private key file instead.';
-  }
-  if (capability === 'gssapi' && !caps.gssapi) {
-    return 'Kerberos (GSSAPI) authentication needs a Linux Kerberos runtime or Windows SSPI; this build cannot use these settings.';
-  }
-  if (capability === 'gssapiKex' && !caps.gssapiKex) {
-    return 'GSSAPI key exchange is not supported; leave it off or the connection is refused.';
   }
   if (capability === 'nx3' && !caps.nx3) {
     return 'NX sessions need a local nxproxy binary (X2Go Client or the nxproxy package); this build cannot open them.';

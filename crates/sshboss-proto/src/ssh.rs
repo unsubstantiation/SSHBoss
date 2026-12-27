@@ -2,7 +2,7 @@
 //! - Fail-closed SHA-256 and MD5 host-key verification (`destination` & `tunnel`)
 //! - Password, public-key (OpenSSH PEM, PKCS#8, and PuTTY `.ppk` v2/v3 via
 //!   `sshboss-crypto`), SSH Agent (`AgentClient` over platform/duplex streams),
-//!   keyboard-interactive, and optional `gssapi-with-mic` authentication
+//!   keyboard-interactive authentication
 //! - Exec channels, SFTP subsystem channels, and `direct-tcpip` jump channels
 
 use std::sync::{Arc, Mutex};
@@ -19,12 +19,11 @@ use russh::keys::agent::AgentIdentity;
 use russh::keys::ssh_encoding::Encode;
 use russh::keys::{decode_secret_key, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 pub use russh::ChannelMsg;
-use russh::{Channel, ChannelStream, Disconnect, MethodKind};
+use russh::{Channel, ChannelStream, Disconnect};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
-use crate::gssapi::{GssapiKexProvider, ensure_gssapi_available, GssapiTokenProvider};
 use crate::proxy::{connect_stream_maybe_proxied, connect_tcp_maybe_proxied, ProxyConfig, ProxyKind};
 use crate::{evaluate_host_key_extended, ProtoError};
 
@@ -149,16 +148,6 @@ pub struct SshConnectConfig {
     pub host_key_decision: Option<HostKeyDecisionCallback>,
     pub try_agent: bool,
     pub agent_connector: Option<Arc<dyn SshAgentConnector>>,
-    /// Attempt `gssapi-with-mic` opportunistically when the server advertises it (`AuthGSSAPI=1`).
-    pub try_gssapi: bool,
-    pub request_gssapi: bool,
-    pub request_gssapi_kex: bool,
-    pub gssapi_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>>,
-    /// Factory for fresh synchronous RFC 4462 key-exchange contexts, one
-    /// per GSSAPI KEX. Consulted only when `request_gssapi_kex` is set;
-    /// returning `None` means no usable Kerberos context is available.
-    pub gssapi_kex_provider:
-        Option<Arc<dyn Fn() -> Option<Box<dyn GssapiKexProvider>> + Send + Sync>>,
     pub event_logger: Option<SshEventLogger>,
     pub proxy: Option<ProxyConfig>,
     /// Ordered authenticated jumps preceding this SSH endpoint.
@@ -198,11 +187,6 @@ impl Default for SshConnectConfig {
             host_key_decision: None,
             try_agent: false,
             agent_connector: None,
-            try_gssapi: false,
-            request_gssapi: false,
-            request_gssapi_kex: false,
-            gssapi_provider: None,
-            gssapi_kex_provider: None,
             event_logger: None,
             proxy: None,
             prior_hops: Vec::new(),
@@ -436,9 +420,6 @@ impl SshConnection {
         if !cfg.prior_hops.is_empty() {
             return Err(ProtoError::Transport("SSH jump chain must be opened through the tunnel connector.".to_string()));
         }
-        if cfg.request_gssapi || cfg.request_gssapi_kex {
-            ensure_gssapi_available(cfg.request_gssapi_kex)?;
-        }
         if let Some(log) = &cfg.event_logger { log("Opening SSH transport (including any configured proxy)."); }
         if cfg.proxy.as_ref().is_none_or(|p| p.kind == ProxyKind::None) {
             let tcp = connect_tcp_maybe_proxied(&cfg.host, cfg.port, None, cfg.connect_timeout).await?;
@@ -480,9 +461,6 @@ impl SshConnection {
         if !cfg.prior_hops.is_empty() {
             return Err(ProtoError::Transport("SSH jump chain must be opened through the tunnel connector.".to_string()));
         }
-        if cfg.request_gssapi || cfg.request_gssapi_kex {
-            ensure_gssapi_available(cfg.request_gssapi_kex)?;
-        }
         if cfg.username.trim().is_empty() {
             return Err(ProtoError::Transport(
                 "SSH username must not be empty.".to_string(),
@@ -498,43 +476,7 @@ impl SshConnection {
             }
         }
 
-        #[allow(unused_mut)]
-        let mut russh_cfg = build_russh_client_config();
-        // RFC 4462 GSSAPI key exchange: advertise the gss-* methods for the
-        // provider's mechanisms ahead of the ordinary list, so a server
-        // offering them negotiates GSSAPI KEX and everyone else falls back
-        // to the usual algorithms. The factory is called once per exchange
-        // (and once here, to learn the offered mechanisms).
-        #[cfg(feature = "gssapi")]
-        if cfg.request_gssapi_kex {
-            let factory = cfg.gssapi_kex_provider.clone().ok_or_else(|| {
-                ProtoError::Transport(
-                    "GSSAPI key exchange was requested, but no GSSAPI KEX provider was configured."
-                        .to_string(),
-                )
-            })?;
-            let oids = factory()
-                .map(|p| p.mechanism_oids())
-                .filter(|oids| !oids.is_empty())
-                .ok_or_else(|| {
-                    ProtoError::Transport(
-                        "GSSAPI key exchange was requested, but no usable Kerberos context provider is available."
-                            .to_string(),
-                    )
-                })?;
-            if let Some(log) = &cfg.event_logger {
-                log("Negotiating GSSAPI key exchange (RFC 4462); ordinary KEX is used if the server does not offer it.");
-            }
-            let mut kex = crate::gssapi::gssapi_kex_names(&oids);
-            kex.extend(russh_cfg.preferred.kex.iter().cloned());
-            russh_cfg.preferred.kex = std::borrow::Cow::Owned(kex);
-            russh_cfg.gssapi_kex_provider =
-                Some(russh::client::GssapiKexFactory(Arc::new(move || {
-                    Box::new(crate::gssapi::russh_bridge::KexProviderAdapter(factory()))
-                        as Box<dyn russh::GssapiKexProvider>
-                })));
-        }
-        let russh_cfg = Arc::new(russh_cfg);
+        let russh_cfg = Arc::new(build_russh_client_config());
         let handshake_timeout = if cfg.host_key_decision.is_some() {
             cfg.connect_timeout.max(Duration::from_secs(120))
         } else {
@@ -621,69 +563,18 @@ impl SshConnection {
     ) -> Result<(), ProtoError> {
         let mut last_error: Option<String> = None;
 
-        // 0. Probe `none` userauth to discover advertised server methods (and allow `none` auth).
+        // 0. Probe `none` userauth (and allow `none` auth).
         if let Some(log) = &cfg.event_logger { log("Checking server authentication methods."); }
-        let server_offers_gssapi = match handle.authenticate_none(&cfg.username).await {
+        match handle.authenticate_none(&cfg.username).await {
             Ok(AuthResult::Success) => {
                 if let Some(log) = &cfg.event_logger { log("Server accepted authentication without credentials."); }
                 return Ok(());
             },
-            Ok(AuthResult::Failure {
-                remaining_methods, ..
-            }) => remaining_methods.contains(&MethodKind::GssapiWithMic),
-            Err(_) => false,
-        };
-
-        // 1. Optional GSSAPI (`gssapi-with-mic`) when explicitly requested or advertised with `try_gssapi`
-        let attempt_gssapi = cfg.request_gssapi || (cfg.try_gssapi && server_offers_gssapi);
-        if attempt_gssapi {
-            #[cfg(feature = "gssapi")]
-            {
-                if let Some(provider_arc) = cfg.gssapi_provider.as_ref() {
-                    if let Some(ref logger) = cfg.event_logger {
-                        logger("Attempting GSSAPI authentication");
-                    }
-                    let mut guard = provider_arc.lock().await;
-                    let oids = guard.mechanism_oids();
-                    let mut adapter = crate::gssapi::russh_bridge::ProviderAdapter {
-                        provider: guard.as_mut(),
-                    };
-                    match handle
-                        .authenticate_gssapi_with_mic(&cfg.username, oids, &mut adapter)
-                        .await
-                    {
-                        Ok(res) if res.success() => {
-                            if let Some(ref logger) = cfg.event_logger {
-                                logger("Authenticated with GSSAPI");
-                            }
-                            return Ok(());
-                        }
-                        Ok(_) => {
-                            last_error =
-                                Some("GSSAPI authentication rejected by server.".to_string());
-                        }
-                        Err(e) => {
-                            last_error = Some(format!("GSSAPI authentication failed: {e}"));
-                        }
-                    }
-                } else if cfg.request_gssapi {
-                    return Err(ProtoError::Transport(
-                        "GSSAPI authentication requested, but no GssapiTokenProvider was configured."
-                            .to_string(),
-                    ));
-                } else if let Some(ref logger) = cfg.event_logger {
-                    logger("The server offers GSSAPI, but Kerberos needs a Linux build with a Kerberos runtime");
-                }
-            }
-            #[cfg(not(feature = "gssapi"))]
-            {
-                if let Some(ref logger) = cfg.event_logger {
-                    logger("The server offers GSSAPI, but Kerberos needs a Linux build with a Kerberos runtime");
-                }
-            }
+            Ok(AuthResult::Failure { .. }) => {}
+            Err(_) => {}
         }
 
-        // 2. Explicit private key (PEM / OpenSSH / PPK)
+        // 1. Explicit private key (PEM / OpenSSH / PPK)
         let key_material = if let Some(pem) = cfg.private_key_pem.as_deref() {
             Some(pem.as_str().to_string())
         } else if let Some(path) = cfg.private_key_path.as_deref().filter(|p| !p.is_empty()) {
@@ -721,7 +612,7 @@ impl SshConnection {
             last_error = Some("Server rejected private key authentication.".to_string());
         }
 
-        // 3. SSH Agent (`AgentClient` over platform or custom stream)
+        // 2. SSH Agent (`AgentClient` over platform or custom stream)
         if cfg.try_agent || cfg.agent_connector.is_some() {
             if let Some(log) = &cfg.event_logger { log("Checking SSH agent identities."); }
             let connector: Arc<dyn SshAgentConnector> = cfg
@@ -786,7 +677,7 @@ impl SshConnection {
             }
         }
 
-        // 4. Password authentication
+        // 3. Password authentication
         if let Some(password) = cfg.password.as_deref() {
             if let Some(log) = &cfg.event_logger { log("Trying password authentication."); }
             let auth_res = handle
@@ -801,7 +692,7 @@ impl SshConnection {
             last_error = Some("Server rejected password authentication.".to_string());
         }
 
-        // 5. Keyboard-interactive authentication, answering with the password
+        // 4. Keyboard-interactive authentication, answering with the password
         if let Some(password) = &cfg.password {
             if let Some(log) = &cfg.event_logger { log("Trying keyboard-interactive authentication."); }
             if let Ok(mut step) = handle

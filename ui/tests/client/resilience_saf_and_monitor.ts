@@ -702,43 +702,6 @@ export default async function runSuite(ctx: ClientHarness) {
     String(agentReason));
   if (agentStubInstalled) window.SSHBossCore.hostDifferenceReason = undefined!;
 
-  // ---- Kerberos limits --------------------------------------------------
-  // The Kerberos section explains its runtime requirement, and a missing
-  // key-exchange capability is noted where a runtime is available.
-  let gssapiStubInstalled = false;
-  if (!window.SSHBossCore || typeof window.SSHBossCore.hostDifferenceReason !== 'function') {
-    window.SSHBossCore = window.SSHBossCore || {};
-    window.SSHBossCore.hostDifferenceReason = (capability) => 'stub no ' + capability;
-    gssapiStubInstalled = true;
-  }
-  const kerberosReason = window.gssapiGap({ gssapi: false });
-  check('the Kerberos gap names Linux and Windows runtime options',
-    (gssapiStubInstalled ? kerberosReason === 'stub no gssapi' : kerberosReason.includes('Linux') && kerberosReason.includes('Windows')) &&
-      window.gssapiGap({ gssapi: true }) === null,
-    String(kerberosReason));
-  const kexReason = window.gssapiKexGap({ gssapi: true });
-  check('the key-exchange gap applies where the capability is off',
-    (gssapiStubInstalled ? kexReason === 'stub no gssapiKex' : kexReason.includes('key exchange')) &&
-      window.gssapiKexGap({ gssapi: false }) === null,
-    String(kexReason));
-  window.updateGssapiHint();
-  const gssapiHintHidden = doc.getElementById('siteGssapiHint').hidden;
-  // Which note this host shows depends on its capabilities: where Kerberos
-  // is unavailable the note names supported runtimes; where only key
-  // exchange is missing it is the key-exchange note; where both are wired
-  // (the linux fixture) the hint stays hidden.
-  const linuxCaps = gssapiStubInstalled ? null :
-    window.SSHBossCore.hostCapabilities(window.__testHostCapabilities('linux'));
-  const expectedHint = linuxCaps
-    ? (window.gssapiGap(linuxCaps) || window.gssapiKexGap(linuxCaps) || '')
-    : '';
-  check('the Kerberos hint shows the gap reason',
-    gssapiStubInstalled ? gssapiHintHidden === true :
-      (gssapiHintHidden === !expectedHint && text('siteGssapiHint') === expectedHint),
-    JSON.stringify({ stub: gssapiStubInstalled, hidden: gssapiHintHidden,
-      hint: text('siteGssapiHint'), expected: expectedHint }));
-  if (gssapiStubInstalled) window.SSHBossCore.hostDifferenceReason = undefined!;
-
   // ---- Shared multi-server monitor --------------------------------------
   // Exercise both the Android in-page shell and the independent desktop
   // window. The renderer itself is covered by TerminalRenderer.test.ts.

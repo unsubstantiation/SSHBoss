@@ -13,7 +13,7 @@ encoding_rs.workspace = true
 sshboss-crypto = { path = "../sshboss-crypto" }
 sshboss-i18n = { path = "../sshboss-i18n" }
 sshboss-platform = { path = "../sshboss-platform" }
-sshboss-proto = { path = "../sshboss-proto", features = ["gssapi"] }
+sshboss-proto = { path = "../sshboss-proto" }
 sshboss-types = { path = "../sshboss-types" }
 roxmltree.workspace = true
 regex.workspace = true

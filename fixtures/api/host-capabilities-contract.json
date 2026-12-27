@@ -14,8 +14,6 @@
       "terminal": true,
       "backgroundTransfers": true,
       "sshAgent": true,
-      "gssapi": true,
-      "gssapiKex": true,
       "nx3": true,
       "biometrics": true
     },
@@ -33,8 +31,6 @@
       "terminal": true,
       "backgroundTransfers": true,
       "sshAgent": true,
-      "gssapi": true,
-      "gssapiKex": true,
       "nx3": true,
       "biometrics": true
     },
@@ -52,8 +48,6 @@
       "terminal": true,
       "backgroundTransfers": true,
       "sshAgent": false,
-      "gssapi": false,
-      "gssapiKex": false,
       "nx3": false,
       "biometrics": true
     }

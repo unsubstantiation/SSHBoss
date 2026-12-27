@@ -281,32 +281,6 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             "tunnelpriorhops" => {
                 store_field(spec, "tunnel_prior_hops", val.to_string());
             }
-            "tunnelauthgssapi" | "tunnelgssapifwdtgt" => {
-                let field = if key_lc == "tunnelauthgssapi" { "tunnel_auth_gssapi" } else { "tunnel_gssapi_fwd_tgt" };
-                store_zero_one(spec, field, val, key_trimmed, true)?;
-            }
-            "tunnellogicalhostname" => {
-                store_field(spec, "tunnel_logical_host", val.to_string());
-            }
-
-            // SSH / GSSAPI settings
-            "authgssapi" => {
-                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
-                store_zero_one(spec, "auth_gssapi", val, "AuthGSSAPI", true)?;
-            }
-            "authgssapikex" => {
-                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
-                store_zero_one(spec, "auth_gssapi_kex", val, "AuthGSSAPIKEX", true)?;
-            }
-            "gssapifwdtgt" => {
-                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
-                store_zero_one(spec, "gssapi_fwd_tgt", val, "GSSAPIFwdTGT", true)?;
-            }
-            "logicalhostname" => {
-                require_setting(is_ssh, key_trimmed, "is supported only for SSH/SFTP/SCP sessions")?;
-                store_field(spec, "logical_host", val.to_string());
-            }
-
             // FTP settings
             "ftppasvmode" => {
                 require_setting(is_ftp, key_trimmed, "is supported only for FTP/FTPS sessions")?;
@@ -598,7 +572,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             }
             _ => {
                 return Err(format!(
-                    "Unsupported raw session setting '{key_trimmed}'; supported settings include ProxyMethod, ProxyHost, ProxyPort, Tunnel, Ftps, S3UrlStyle, AuthGSSAPI, RdpDomain, RdpSecurity and X2GoSessionType."
+                    "Unsupported raw session setting '{key_trimmed}'; supported settings include ProxyMethod, ProxyHost, ProxyPort, Tunnel, Ftps, S3UrlStyle, RdpDomain, RdpSecurity and X2GoSessionType."
                 ));
             }
         }

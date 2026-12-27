@@ -20,7 +20,6 @@ pub mod desktop_smokes;
 pub mod desktop_uri_smoke;
 pub mod desktop_vault_smoke;
 pub mod live_fixtures;
-pub mod live_kerberos_ci;
 pub mod native_chooser;
 pub mod native_listeners;
 pub mod packaging_smokes;

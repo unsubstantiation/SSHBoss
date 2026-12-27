@@ -9,7 +9,7 @@ use sshboss_engine::byte_size::parse_byte_size;
 use sshboss_engine::session_store::{SessionStore, StoredSite};
 use sshboss_engine::url_and_raw::{
     apply_env_credential_fallbacks, connect_site_spec, site_spec_from_stored,
-    stored_site_from_spec, validate_session_settings, validate_ssh_gssapi_policy, GuiConnectError,
+    stored_site_from_spec, validate_session_settings, validate_ssh_connection_policy, GuiConnectError,
     GuiHostKeyChallenge, ParsedSiteSpec,
 };
 use sshboss_platform::gui_os::default_os_username;
@@ -544,15 +544,7 @@ pub fn parse_gui_session_spec(
     if session.get("tunnel_prior_hops").is_some_and(|value| !value.is_string()) {
         return Err("Additional SSH jumps must be a JSON array encoded as text.".to_string());
     }
-    for key in ["tunnel_auth_gssapi", "tunnel_gssapi_fwd_tgt"] {
-        if session.get(key).is_some_and(|value| !value.is_boolean() && !value.is_string() && !value.is_number()) {
-            return Err(format!("Invalid jump-host Kerberos setting '{key}'."));
-        }
-    }
-    if session.get("tunnel_logical_host").is_some_and(|value| !value.is_string()) {
-        return Err("Invalid jump-host Kerberos service name.".to_string());
-    }
-    // Extra protocol fields (`s3_*`, `ftp_*`, `tls_*`, `proxy_*`, Kerberos)
+    // Extra protocol fields (`s3_*`, `ftp_*`, `tls_*`, `proxy_*`)
     let extra_keys = [
         "other_local_dir",
         "color",
@@ -597,14 +589,7 @@ pub fn parse_gui_session_spec(
         "proxy_exclude",
         "proxy_dns",
         "proxy_localhost",
-        "auth_gssapi",
         "tunnel_prior_hops",
-        "tunnel_auth_gssapi",
-        "tunnel_gssapi_fwd_tgt",
-        "tunnel_logical_host",
-        "auth_gssapi_kex",
-        "gssapi_fwd_tgt",
-        "logical_host",
         "rdp_domain",
         "rdp_security",
         "rdp_color_depth",
@@ -961,10 +946,8 @@ pub fn parse_gui_session_spec(
     apply_env_credential_fallbacks(&mut spec);
     if protocol != ProtocolScheme::Local {
         validate_session_settings(&spec)?;
-        // The dialog's Kerberos section writes real settings now, so the same
-        // fail-closed GSSAPI policy the connect paths run has to run here:
-        // otherwise a Kerberos site parses on a build that can never open it.
-        validate_ssh_gssapi_policy(&spec)?;
+        // Keep tunnel and saved jump-chain validation aligned with dialing.
+        validate_ssh_connection_policy(&spec)?;
     }
 
     let mut clean_view = session.clone();
@@ -1249,8 +1232,7 @@ mod tests {
         let vault = sshboss_test_support::UnlockedVault;
         let (mut spec, _) = parse_gui_session_spec(&json!({
             "protocol": "sftp", "host": "primary.example", "port": 22, "username": "user",
-            "hostkey": "ssh-ed25519 SHA256:primary", "alt_hostname": "backup.example", "alt_port": 2222, "alt_fallback": true,
-            "auth_gssapi": false
+            "hostkey": "ssh-ed25519 SHA256:primary", "alt_hostname": "backup.example", "alt_port": 2222, "alt_fallback": true
         }), None, dir.path(), &vault).unwrap();
         let saved = build_stored_site_for_save("site", &spec);
         let view = stored_site_to_gui_json(&saved);
@@ -1278,7 +1260,7 @@ mod tests {
 
     fn test_config_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sshboss-tabs-gssapi-{tag}-{}",
+            "sshboss-tabs-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1407,43 +1389,6 @@ mod tests {
     }
 
     #[test]
-    fn gui_session_spec_keeps_gssapi_settings() {
-        // The page sends four Kerberos settings; the parser must carry them
-        // into raw_fields instead of dropping them, or the site manager's
-        // Kerberos section is decorative. Try-only settings validate on every
-        // build, so this asserts on all hosts.
-        let dir = test_config_dir("keep");
-        let vault = sshboss_test_support::UnlockedVault;
-        let session = json!({
-            "protocol": "sftp",
-            "host": "kerberos.example",
-            "auth_gssapi": true,
-            "auth_gssapi_kex": false,
-            "gssapi_fwd_tgt": false,
-            "logical_host": "",
-        });
-        let (spec, _) =
-            parse_gui_session_spec(&session, None, &dir, &vault).expect("try-only settings validate");
-        assert_eq!(
-            spec.raw_fields.get("auth_gssapi").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            spec.raw_fields.get("auth_gssapi_kex").map(String::as_str),
-            Some("0")
-        );
-        assert_eq!(
-            spec.raw_fields.get("gssapi_fwd_tgt").map(String::as_str),
-            Some("0")
-        );
-        assert_eq!(
-            spec.raw_fields.get("logical_host").map(String::as_str),
-            Some("")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn gui_jump_chain_persists_and_requires_explicit_hostkey_pins() {
         let dir = test_config_dir("jump-chain");
         let vault = sshboss_test_support::UnlockedVault;
@@ -1459,98 +1404,6 @@ mod tests {
         session["tunnel"] = json!(false);
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn jump_host_kerberos_is_independent_and_validated_for_all_protocols() {
-        let dir = test_config_dir("jump-gssapi");
-        let vault = sshboss_test_support::UnlockedVault;
-        for protocol in ["sftp", "s3"] {
-            let mut session = json!({
-                "protocol": protocol, "host": "target.example",
-                "tunnel": true, "tunnel_host": "jump.example",
-                "tunnel_auth_gssapi": false, "tunnel_gssapi_fwd_tgt": true,
-                "tunnel_logical_host": "",
-            });
-            assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("Enable jump-host"));
-            session["tunnel_auth_gssapi"] = json!({});
-            assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err(), "malformed auth settings must not be ignored");
-            session["tunnel_auth_gssapi"] = json!(true);
-            session["tunnel_logical_host"] = json!("kerberos-jump.example");
-            if sshboss_platform::gssapi_sys::is_system_gssapi_available() {
-                let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
-                assert_eq!(spec.raw_fields.get("tunnel_auth_gssapi").map(String::as_str), Some("1"));
-                assert_eq!(spec.raw_fields.get("tunnel_gssapi_fwd_tgt").map(String::as_str), Some("1"));
-                assert_eq!(spec.raw_fields.get("tunnel_logical_host").map(String::as_str), Some("kerberos-jump.example"));
-                let stored = stored_site_from_spec("kerberos test", &spec);
-                let view = stored_site_to_gui_json(&stored);
-                assert_eq!(view["tunnel_gssapi_fwd_tgt"], "1");
-            } else {
-                assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("GSSAPI"));
-            }
-            session["tunnel"] = json!(false);
-            assert!(parse_gui_session_spec(&session, None, &dir, &vault).unwrap_err().contains("enabled SSH tunnel"));
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn gui_session_kerberos_refusal_names_linux() {
-        // Explicit Kerberos settings fail closed where no Kerberos runtime
-        // exists, and the refusal names the requirement (Linux plus a
-        // Kerberos runtime) instead of blaming libssh. Each setting is
-        // exercised alone so a dropped key cannot hide behind another.
-        let gssapi_here = sshboss_platform::gssapi_sys::is_system_gssapi_available();
-        for (key, value) in [
-            ("gssapi_fwd_tgt", json!(true)),
-            ("logical_host", json!("kerberos.example")),
-        ] {
-            let dir = test_config_dir("refuse");
-            let vault = sshboss_test_support::UnlockedVault;
-            let mut session = json!({
-                "protocol": "sftp",
-                "host": "kerberos.example",
-                "auth_gssapi": true,
-                "auth_gssapi_kex": false,
-                "gssapi_fwd_tgt": false,
-                "logical_host": "",
-            });
-            session[key] = value;
-            let result = parse_gui_session_spec(&session, None, &dir, &vault);
-            if gssapi_here {
-                assert!(result.is_ok(), "{key} must validate where Kerberos exists");
-            } else {
-                let err = result.unwrap_err();
-                assert!(
-                    err.contains("Linux"),
-                    "{key} must fail closed naming Linux, got: {err}"
-                );
-            }
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        // GSSAPI key exchange validates where a Kerberos runtime exists
-        // and fails closed naming Linux where it does not.
-        let dir = test_config_dir("kex");
-        let vault = sshboss_test_support::UnlockedVault;
-        let session = json!({
-            "protocol": "sftp",
-            "host": "kerberos.example",
-            "auth_gssapi": true,
-            "auth_gssapi_kex": true,
-            "gssapi_fwd_tgt": false,
-            "logical_host": "",
-        });
-        let result = parse_gui_session_spec(&session, None, &dir, &vault);
-        if gssapi_here {
-            assert!(
-                result.is_ok(),
-                "kex must validate where Kerberos exists, got: {result:?}"
-            );
-        } else {
-            let err = result.unwrap_err();
-            assert!(err.contains("Linux"), "kex refusal names Linux, got: {err}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

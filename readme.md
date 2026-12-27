@@ -12,7 +12,7 @@ move, mirror or delete anything important.
 
 | Protocol | Support |
 | --- | --- |
-| SSH, SFTP, SCP | Keys, passwords, jump hosts, Kerberos on Linux and Windows |
+| SSH, SFTP, SCP | Keys, passwords and jump hosts |
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
 | RDP, X2Go (KDrive, NX) | Built-in viewers, experimental |
@@ -22,7 +22,7 @@ move, mirror or delete anything important.
 | Page | Covers |
 | --- | --- |
 | [Transfers](docs/transfers.md) | Overwrite, resume, move, synchronization, editing, presets |
-| [Connections](docs/connections.md) | Jump hosts, Kerberos, OpenSSH import, alternate address, reconnect |
+| [Connections](docs/connections.md) | Jump hosts, OpenSSH import, alternate address, reconnect |
 | [Vault and backup](docs/vault-and-backup.md) | Passwords, keys, moving, recovery, backups |
 | [Security](docs/security.md) | What is protected, and what is not |
 | [Remote desktop](docs/remote-desktop.md) | RDP and X2Go |

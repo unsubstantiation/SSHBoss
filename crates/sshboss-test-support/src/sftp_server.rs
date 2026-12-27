@@ -47,7 +47,6 @@ pub struct SftpServerConfig {
     pub host_seed: u8,
     pub copy_data: bool,
     pub check_file_name: bool,
-    pub advertise_gssapi: bool,
     pub read_delay: Duration,
     pub write_delay: Duration,
     pub drop_after_remove: usize,
@@ -63,7 +62,6 @@ impl Default for SftpServerConfig {
             host_seed: 0x33,
             copy_data: false,
             check_file_name: false,
-            advertise_gssapi: false,
             read_delay: Duration::ZERO,
             write_delay: Duration::ZERO,
             drop_after_remove: 0,
@@ -94,8 +92,6 @@ impl SftpServerConfig {
             host_seed: 0x33,
             copy_data: std::env::var("SSHBOSS_TEST_COPY_DATA").as_deref() == Ok("1"),
             check_file_name: std::env::var("SSHBOSS_TEST_CHECK_FILE_NAME").as_deref() == Ok("1"),
-            advertise_gssapi: std::env::var("SSHBOSS_TEST_GSSAPI_OFFER").as_deref() == Ok("1")
-                || std::env::var("SSHBOSS_TEST_ADVERTISE_GSSAPI").as_deref() == Ok("1"),
             read_delay: if rd > 0.0 {
                 Duration::from_secs_f64(rd)
             } else {
@@ -304,7 +300,7 @@ impl russh::server::Handler for FsSftpSession {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
-        Ok(test_auth_none(self.shared.cfg.advertise_gssapi))
+        Ok(test_auth_none())
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
