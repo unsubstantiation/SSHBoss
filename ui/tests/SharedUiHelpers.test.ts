@@ -3,6 +3,8 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import type { DOMWindow } from 'jsdom';
 
+import { installCoreGlobal } from './support/page.ts';
+
 import {
   activateTabPane,
   base64ShellCommand,
@@ -293,6 +295,7 @@ test('copyScriptToClipboard reports missing, copied and failed copies', async ()
   assert.deepEqual(notices.pop(), { message: 'No script to copy.', isError: true });
 
   const dom = new JSDOM('<!doctype html><body></body>');
+  installCoreGlobal(dom.window);
   const { navigator }: { navigator: { clipboard?: ClipboardWriterLike } } = dom.window;
   navigator.clipboard = { writeText: async () => {} };
   await copyScriptToClipboard('echo hi', { toast, t, doc: dom.window.document });

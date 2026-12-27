@@ -52,7 +52,7 @@ test('controller instances keep import scan state private and expose only dialog
   const dom = new JSDOM(`<!doctype html><script>${coreIife}</script>`, {
     runScripts: 'dangerously',
   });
-  assert.equal(typeof dom.window.SSHBossKeySession?.create, 'function');
+  assert.equal(typeof dom.window.SSHBossCore?.SSHBossKeySession?.create, 'function');
   assert.equal(typeof dom.window.SSHBossCore?.terminalWindowLabel, 'function');
   assert.equal(typeof dom.window.SSHBossCore?.localRootSwitcher, 'function');
   dom.window.close();

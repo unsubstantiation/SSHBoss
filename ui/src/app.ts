@@ -20,7 +20,6 @@ declare global {
     SSHBossCore: typeof CoreTypes;
     SSHBossEditor?: { mount: (host: HTMLElement, options: Record<string, any>) => any };
     SSHBossTransport?: CoreTypes.TransportClient | null;
-    SSHBossKeySession?: typeof CoreTypes.SSHBossKeySession;
     __SSHBOSS_TERMINAL_LABEL__?: string;
     __testHostCapabilities?: (platform?: string, overrides?: Record<string, unknown>) => any;
     [key: string]: any;
@@ -73,7 +72,6 @@ interface SSHBossAppWindow extends Window {
   SSHBossCore: typeof CoreTypes;
   SSHBossEditor?: { mount: (host: HTMLElement, options: Record<string, any>) => any };
   SSHBossTransport?: CoreTypes.TransportClient | null;
-  SSHBossKeySession?: typeof CoreTypes.SSHBossKeySession;
   __testHostCapabilities?: (platform?: string, overrides?: Record<string, unknown>) => any;
   [key: string]: any;
 }

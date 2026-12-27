@@ -15,7 +15,7 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
-import { copyTextToClipboard } from './clipboard.js';
+import { copyTextThroughCore } from './clipboard.js';
 import type { TerminalFrame, TerminalModes } from './terminal.js';
 import { TerminalRenderer } from './terminal.js';
 import { TerminalInput, type TerminalKeyEvent } from './terminal-input.js';
@@ -929,7 +929,7 @@ export class TerminalSession {
   private async writeClipboard(text: string): Promise<void> {
     const doc = this.renderer.element.ownerDocument;
     const win = doc?.defaultView;
-    const copied = await copyTextToClipboard(text, win);
+    const copied = await copyTextThroughCore(text, win);
     if (!copied) throw new Error('Cannot copy terminal text to the clipboard.');
   }
 

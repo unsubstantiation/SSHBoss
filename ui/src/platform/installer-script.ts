@@ -5,7 +5,7 @@
  * toolbar state, saving and script copying.
  */
 
-import { copyTextToClipboard } from './clipboard.js';
+import { copyTextThroughCore } from './clipboard.js';
 
 /** Normalizes installer script text to LF line endings. */
 export function normalizeScriptText(raw: unknown): string {
@@ -183,7 +183,7 @@ export async function copyScriptToClipboard(text: string, deps: ScriptCopyDeps):
     return;
   }
   const host = deps.doc?.defaultView ?? undefined;
-  const copied = await copyTextToClipboard(text, host);
+  const copied = await copyTextThroughCore(text, host);
   toast(
     copied ? t('Script copied to clipboard.') : t('Copy failed — select the script manually.'),
     !copied,

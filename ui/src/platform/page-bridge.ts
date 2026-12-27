@@ -37,6 +37,7 @@ export function terminalWindow(options: TerminalWindowOptions): TerminalWindow {
 }
 
 export interface PageBridgeMethods {
+  SSHBossKeySession: typeof SSHBossKeySession;
   localRootSwitcher: typeof localRootSwitcher;
   requestAndroidFolder: typeof requestAndroidFolder;
   mountAppShell: typeof mountAppShell;
@@ -53,7 +54,6 @@ export interface PageBridgeMethods {
 export interface SSHBossWindowGlobals {
   SSHBossCore?: unknown;
   SSHBossTransport?: TransportClient | null;
-  SSHBossKeySession?: typeof SSHBossKeySession;
 }
 
 export function installWindowGlobals<T extends Record<string, unknown>>(
@@ -61,6 +61,7 @@ export function installWindowGlobals<T extends Record<string, unknown>>(
   core?: T,
 ): (T & PageBridgeMethods) | PageBridgeMethods {
   const mutableCore = Object.assign({}, core ?? ({} as T), {
+    SSHBossKeySession,
     localRootSwitcher,
     requestAndroidFolder,
     mountAppShell,
@@ -77,7 +78,6 @@ export function installWindowGlobals<T extends Record<string, unknown>>(
     const win = host as SSHBossWindowGlobals;
     win.SSHBossCore = mutableCore;
     win.SSHBossTransport = createTransport({ host });
-    win.SSHBossKeySession = SSHBossKeySession;
   }
   return mutableCore;
 }
