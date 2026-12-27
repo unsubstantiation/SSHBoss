@@ -62,14 +62,14 @@ extendedKeyUsage=serverAuth
 /// first keys nowhere (run 51996997999, service viewer). Each attempt
 /// logs to `focus.log`.
 ///
-/// State is per-session: the script clears `ready` and truncates `result`
+/// State is per-session: the script clears `ready` and removes `result`
 /// first, and the fixture sets sesman's KillDisconnected so every
 /// connection starts a fresh session here. Without that, a reused
 /// session's stale `ready` would satisfy a later client's wait early,
 /// and its `result` would still hold the previous phase's input.
 const RDP_XSESSION: &str = r#"#!/bin/sh
 rm -f /tmp/sshboss-live-rdp/ready
-: > /tmp/sshboss-live-rdp/result
+rm -f /tmp/sshboss-live-rdp/result
 openbox >/tmp/sshboss-live-rdp/window-manager.log 2>&1 &
 xterm -title SSHBossRdpInput -e sh -c 'while IFS= read -r line; do printf %s "$line" >> /tmp/sshboss-live-rdp/result; done' >/tmp/sshboss-live-rdp/xterm.log 2>&1 &
 xterm_pid=$!

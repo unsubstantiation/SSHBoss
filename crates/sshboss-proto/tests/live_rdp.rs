@@ -78,7 +78,12 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     }
     let received = match tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Ok(result) = std::fs::read("/tmp/sshboss-live-rdp/result") { break result; }
+            // Wait for content, not existence: an existing but empty file
+            // means no input has landed yet (the service viewer's fixture
+            // check polls the same way).
+            if let Ok(result) = std::fs::read("/tmp/sshboss-live-rdp/result") {
+                if !result.is_empty() { break result; }
+            }
             tokio::select! {
                 packet = session.read_packet() => {
                     if matches!(session.process_packet(packet.expect("read xrdp after input")).await.expect("process xrdp after input"), RdpUpdate::Closed) {
