@@ -11,6 +11,7 @@ import {
   TerminalWindow,
   encodeKey,
   encodePaste,
+  readNativeClipboardText,
 } from '#core';
 import type { TerminalFrame, TransportClient } from '#core';
 import { fakeContext, nodeGlobals, pageDocument } from './support/page.ts';
@@ -1641,6 +1642,8 @@ test('right-click paste and mouse copy use native Tauri clipboard when WebView c
   const dom = installDom();
   let nativeClip = 'from-wayland-clipboard';
   let errors = 0;
+  // Install the shared core global the way the built page does, so the terminal reads the native clipboard through it.
+  (dom.dom.window as unknown as { SSHBossCore: { readNativeClipboardText: typeof readNativeClipboardText } }).SSHBossCore = { readNativeClipboardText };
   dom.dom.window.__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, args: { text: string }) => {
       if (cmd === 'sshboss_read_clipboard') {
