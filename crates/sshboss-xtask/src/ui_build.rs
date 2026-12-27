@@ -205,7 +205,7 @@ pub fn check_font_policy(root: &Path, require_dist: bool) -> Result<(), String> 
 /// The assembled distribution page plus the two generated scripts it loads.
 pub struct AssembledDistPage {
     pub page: String,
-    /// globalThis compat shim and build-version stamp; must run first.
+    /// The build-version stamp, loaded before any bundle.
     pub boot_js: String,
     /// `const GUI_CATALOGS = {...};` extracted from the localized page.
     pub catalogs_js: String,
@@ -235,11 +235,7 @@ pub fn assemble_dist_html(raw_html: &str, build_stamp: &str) -> Result<Assembled
     let stamp_json = serde_json::to_string(build_stamp)
         .map_err(|e| format!("failed to encode build stamp: {e}"))?;
     let build_version_line = format!("window.SSHBossBuildVersion = {stamp_json};");
-    // Chromium 69 (Android API 26's WebView) predates the globalThis binding.
-    // esbuild lowers syntax, not built-in globals, so provide it before any
-    // bundled module evaluates default parameters that reference globalThis.
-    let global_this_compat = r#"if (typeof globalThis === "undefined") Object.defineProperty(window, "globalThis", { value: window, writable: true, configurable: true });"#;
-    let boot_js = format!("{global_this_compat}\n{build_version_line}\n");
+    let boot_js = format!("{build_version_line}\n");
     let page = format!(
         "{before}  <script src=\"/sshboss-boot.js\"></script>\n  <script src=\"/sshboss-core.iife.js\"></script>\n  <script src=\"/sshboss-editor.iife.js\"></script>\n  <script src=\"/catalogs.js\"></script>\n  <script src=\"/sshboss-app.iife.js\"></script>{after}",
         before = &normalized[..start],
@@ -384,10 +380,11 @@ fn run_esbuild(ui_root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-// Android API 26's bundled WebView is Chromium 69; lower all three browser
-// bundles to its syntax level. TypeScript's `target` remains modern for type
-// checking only (`noEmit`), and esbuild handles syntax lowering (not API polyfills).
-const UI_JS_TARGET: &str = "chrome69";
+// The minimum Android WebView is Chromium 139 (Android 10, API 29). The
+// browser bundles are lowered to that syntax level. TypeScript's `target`
+// remains modern for type checking only (`noEmit`), and esbuild handles
+// syntax lowering (not API polyfills).
+const UI_JS_TARGET: &str = "chrome139";
 
 pub fn run_ui_build(root: &Path) -> Result<(), String> {
     let configured_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
@@ -568,9 +565,9 @@ mod tests {
         let config = std::fs::read_to_string(repo_root().join("ui/tsconfig.json")).unwrap();
         let config: serde_json::Value = serde_json::from_str(&config).unwrap();
         let options = &config["compilerOptions"];
-        assert_eq!(UI_JS_TARGET, "chrome69");
+        assert_eq!(UI_JS_TARGET, "chrome139");
         // TypeScript runs with noEmit; its modern target/lib govern source
-        // checking, while esbuild lowers emitted browser code to Chrome 69.
+        // checking, while esbuild lowers emitted browser code to Chrome 139.
         assert_eq!(options["target"].as_str(), Some("ES2025"));
         assert!(options["lib"].as_array().unwrap().iter().any(|lib| {
             lib.as_str().is_some_and(|name| name.eq_ignore_ascii_case("ES2025"))
@@ -619,18 +616,9 @@ mod tests {
             previous = at;
         }
 
-        // The boot shim keeps its internal order: the globalThis compat
-        // first, because bundled modules evaluate default parameters that
-        // reference globalThis at load time.
-        let compat = assembled
+        assert!(assembled
             .boot_js
-            .find("Object.defineProperty(window, \"globalThis\"")
-            .unwrap();
-        let stamp = assembled
-            .boot_js
-            .find("window.SSHBossBuildVersion = \"26-12-06-00\";")
-            .unwrap();
-        assert!(compat < stamp);
+            .contains("window.SSHBossBuildVersion = \"26-12-06-00\";"));
 
         assert!(assembled.catalogs_js.starts_with("const GUI_CATALOGS = "));
         assert!(assembled.catalogs_js.contains("\"Site Manager\""));

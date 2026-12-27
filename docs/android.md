@@ -1,8 +1,11 @@
 # Android
 
 The Android application uses the same Rust service and interface as the desktop,
-inside the system WebView. It needs Android 8 (API 26) and a WebView that
-supports ES2025; an old device may need a WebView update.
+inside the system WebView. It needs Android 10 (API 29) and Android System
+WebView 139 or newer, which is the first Chromium release that drops Android 8
+and 9. Older releases get no further WebView security updates, and this
+application stores SSH credentials, so those devices are not supported. If a
+device has an older WebView, update it from the Play Store first.
 
 CI builds the application and verifies the signed APK. The **Android
 emulator smoke** workflow (started by hand from the Actions tab) additionally

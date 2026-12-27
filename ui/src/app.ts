@@ -3,7 +3,7 @@
  *
  * Extracted from the inline `<script>` block in `ui/web/index.html` so all
  * shipped frontend code is strictly typechecked by TypeScript and lowered to
- * the minimum Android WebView syntax target (`chrome69`) by `esbuild`.
+ * the minimum Android WebView syntax target (`chrome139`) by `esbuild`.
  *
  * `ui/web/index.html` retains only the empty `GUI_CATALOGS` placeholder that
  * `cargo xtask ui-build` fills from `locales/*.json`.
