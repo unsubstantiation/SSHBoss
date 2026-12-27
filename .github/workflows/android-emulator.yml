@@ -49,6 +49,10 @@ jobs:
         run: |
           set -euo pipefail
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
           npm ci --prefix ui --no-audit --no-fund
           cargo build -q --locked -p sshboss-xtask
           ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test

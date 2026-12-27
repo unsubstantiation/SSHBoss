@@ -63,11 +63,12 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
 async fn saved_dav_session_tries_alternate_when_primary_refuses_connection() {
     // A WebDAV connect performs no network I/O, so the fallback decision
     // comes from the pre-dial probe: a refused primary switches to the
-    // alternate, a reachable primary never does. The listener only has
-    // to complete TCP handshakes (the probe) - the lazy client sends
-    // nothing during open, and initial_dir "/" skips the pwd lookup.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let alt_port = listener.local_addr().unwrap().port();
+    // alternate, a reachable primary never does. The alternate endpoint
+    // is a real loopback DAV server because opening the tab still asks
+    // it for the initial directory.
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
+    let dav_server = DavTestServer::start(DavServerConfig::default()).await;
+    let alt_port = dav_server.port();
     let tmp = tempfile::tempdir().unwrap();
     let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
