@@ -300,8 +300,7 @@ pub fn run_android_release_launch_check(args: &[String]) -> Result<(), String> {
         .trim()
         .to_string();
     let expected_user0 = format!("/data/user/0/{application}");
-    let expected_legacy = format!("/data/data/{application}");
-    if data_dir != expected_user0 && data_dir != expected_legacy {
+    if data_dir != expected_user0 {
         return Err(format!(
             "Unexpected data directory for {application}: '{data_dir}'"
         ));
@@ -1120,8 +1119,7 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
 
     let sandbox = adb_stdout_trimmed(&["shell", "run-as", &application, "pwd"]);
     let expected_user0 = format!("/data/user/0/{application}");
-    let expected_legacy = format!("/data/data/{application}");
-    if sandbox != expected_user0 && sandbox != expected_legacy {
+    if sandbox != expected_user0 {
         return Err(format!("Unexpected sandbox for {application}: '{sandbox}'"));
     }
 
