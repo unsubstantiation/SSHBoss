@@ -15,7 +15,7 @@ where
     if hops.len() > 7 { return Err("At most seven preceding SSH jumps are supported.".into()); }
     for hop in hops {
         let object = hop.as_object_mut().ok_or("Each SSH jump must be an object.")?;
-        if object.keys().any(|key| !matches!(key.as_str(), "host" | "port" | "username" | "hostkey" | "keyfile" | "use_tunnel_passphrase" | "auth_gssapi" | "gssapi_fwd_tgt" | "logical_host")) {
+        if object.keys().any(|key| !matches!(key.as_str(), "host" | "port" | "username" | "hostkey" | "keyfile" | "use_tunnel_passphrase")) {
             return Err("SSH jump contains an unsupported field; passwords and private material cannot be stored in the jump list.".into());
         }
         if let Some(key) = object.get_mut("keyfile") {

@@ -326,7 +326,7 @@ async fn auto_reconnect_restores_only_enabled_previously_connected_identity() {
     unlock_for_test(&svc);
     let save = svc.dispatch(post("/api/sessions/save", json!({"name": "saved", "session": {
         "protocol": "sftp", "host": "127.0.0.1", "port": 1, "username": "user",
-        "auth_gssapi": false, "auto_reconnect": true, "auto_reconnect_seconds": 3600
+        "auto_reconnect": true, "auto_reconnect_seconds": 3600
     }})));
     assert_eq!(save.status, 200, "{}", save.payload);
     let store = SessionStore::load_from_dir(temp.path(), svc.secret_vault.as_ref()).unwrap();

@@ -1,6 +1,6 @@
 //! Strict session URL parser, `-rawsettings` validator, SSH host-key policy,
-//! TLS certificate/SPKI-pin loader, Kerberos V5 `dlopen` GSSAPI adapter, and
-//! protocol session dialer (`connect_site_spec`).
+//! TLS certificate/SPKI-pin loader and protocol session dialer
+//! (`connect_site_spec`).
 
 use std::collections::BTreeMap;
 
@@ -451,9 +451,7 @@ pub fn site_spec_from_stored_for_resave(site: &StoredSite) -> ParsedSiteSpec {
 fn validate_stored_extra_fields(fields: &BTreeMap<String, String>) -> Result<(), String> {
     for (k, v) in fields {
         match k.as_str() {
-            "auth_gssapi" | "auth_gssapi_kex" | "gssapi_fwd_tgt" | "tunnel_auth_gssapi"
-            | "tunnel_gssapi_fwd_tgt" | "ftp_pasv_mode"
-            | "s3_request_payer" | "s3_protocol" | "mosh" => {
+            "ftp_pasv_mode" | "s3_request_payer" | "s3_protocol" | "mosh" => {
                 if parse_zero_one(v).is_none() {
                     return Err(format!("Invalid stored setting '{k}' value '{v}'."));
                 }

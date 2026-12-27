@@ -11,7 +11,7 @@ as you, or an administrator, from reading memory or intercepting a password.
 
 Three rules apply everywhere:
 
-1. **Fail closed.** A refused tunnel, unsupported Kerberos mechanism or
+1. **Fail closed.** A refused tunnel, unsupported authentication mechanism or
    unreadable vault is an error, never a weaker path.
 2. **Secrets stay out of command lines and logs** and are stored only in the
    vault. Treat action logs as sensitive anyway.
@@ -106,25 +106,6 @@ local convenience on top of it.
 | Another process uses the RDP connection | No listening port; bound to one tab | |
 | A forgotten viewer stays connected | It expires, and closing the tab ends it | The server may keep the desktop session |
 
-## Kerberos
-
-SSHBoss uses the system's tickets: it never asks for a Kerberos password and
-never stores, copies or renews a ticket; an expired one means a new connection.
-
-- **Delegation** is off by default. A server you delegate to can act as you
-  until the ticket expires.
-- Mutual authentication is required.
-- GSSAPI key exchange (RFC 4462, `AuthGSSAPIKEX`) is supported where a Kerberos
-  runtime exists, refused on Android, and negotiated only when you turn it on;
-  a server that does not offer it falls back to ordinary key exchange. The GSS
-  context authenticates the server and the exchange hash; a host key presented
-  during the exchange is still checked as usual, and every supported host-key
-  algorithm except the Kerberos-only `null` one requires it. Group-exchange
-  GSS methods and the `gssapi-keyex` auth method are not implemented; after a
-  GSSAPI key exchange, log in with `gssapi-with-mic` or another method as usual.
-- `LogicalHostName` changes the service name, not the address. SSHBoss does not
-  warn when the two differ.
-
 ## S3 session tokens
 
 - A token is saved only if you choose to keep it on a site; it is then in the
@@ -139,8 +120,6 @@ never stores, copies or renews a ticket; an expired one means a new connection.
 
 ## Not verified
 
-- No independent review of credential handling, delegation or log redaction.
-- Kerberos is tested against an isolated Linux KDC only — not Active Directory,
-  a production KDC or cross-realm trust.
+- No independent review of credential handling or log redaction.
 - S3 tokens are not tested against a live token service.
 - Physical Android devices, Android share providers and most third-party servers.

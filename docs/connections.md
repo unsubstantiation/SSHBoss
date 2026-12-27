@@ -28,20 +28,10 @@ The tunnel settings accept a JSON list of earlier hops, in connection order:
 | `hostkey` | Required. The hop's SHA-256 fingerprint, obtained independently |
 | `keyfile` | Private key for this hop. Without it, the SSH agent is used |
 | `use_tunnel_passphrase` | Unlock `keyfile` with the final tunnel's key passphrase |
-| `auth_gssapi`, `logical_host` | Try Kerberos for this hop, then the agent |
-| `gssapi_fwd_tgt` | Delegate Kerberos credentials to this hop. Off by default; its operator can use them |
 
 Earlier hops cannot use passwords or their own passphrases. Full backups include
 their vault keys; the session interchange format cannot, so it refuses to export
 such a site.
-
-## Kerberos
-
-Supported on Linux (GSSAPI) and Windows (SSPI), not on Android; GSSAPI key
-exchange (`AuthGSSAPIKEX`) works the same way where a runtime exists.
-Delegation is off by default — enable it only for a server you operate. The jump
-host has its own Kerberos settings and never inherits the destination's. See
-[security](security.md#kerberos) for the limits of what has been tested.
 
 ## Importing OpenSSH configuration
 

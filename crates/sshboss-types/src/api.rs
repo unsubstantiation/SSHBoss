@@ -192,7 +192,6 @@ pub struct ServiceStatusResponse {
     pub paused: bool,
     pub vault: String,
     pub preferences: UserPreferences,
-    pub gssapi_available: bool,
     pub supported_encodings: Vec<String>,
     pub external_editor_supported: bool,
     pub protocol_default_ports: std::collections::BTreeMap<String, u16>,
@@ -217,8 +216,6 @@ pub struct HostCapabilitiesResponse {
     pub terminal: bool,
     pub background_transfers: bool,
     pub ssh_agent: bool,
-    pub gssapi: bool,
-    pub gssapi_kex: bool,
     /// A local nxproxy binary is available for NX (nxagent) X2Go sessions.
     pub nx3: bool,
     pub biometrics: bool,

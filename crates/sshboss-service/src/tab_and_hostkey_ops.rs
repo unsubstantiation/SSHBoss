@@ -961,7 +961,6 @@ impl CommanderService {
                 .unwrap_or("locked")
                 .to_string(),
             preferences: g.preferences.clone(),
-            gssapi_available: sshboss_platform::gssapi_sys::is_system_gssapi_available(),
             supported_encodings: sshboss_engine::text_mode::SUPPORTED_ENCODINGS
                 .iter()
                 .map(|s| (*s).to_string())

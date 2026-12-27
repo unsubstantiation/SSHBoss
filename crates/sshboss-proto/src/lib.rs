@@ -1,6 +1,6 @@
 //! Pure-Rust async protocol engines and fail-closed host-key / TLS verification
 //! shared across Linux, Windows, and Android:
-//! - `ssh`, `sftp`, `tunnel`, `proxy`, `gssapi`: SSH-2, SFTP v3 (`copy-data` &
+//! - `ssh`, `sftp`, `tunnel`, `proxy`: SSH-2, SFTP v3 (`copy-data` &
 //!   `check-file-name`), jump-host `direct-tcpip` & SOCKS5h relay, and proxy dialer
 //! - `scp`: native `scp -f`/`scp -t` wire transfer and POSIX shell engine
 //! - `tls`, `webdav`, `s3`: custom `rustls` SPKI SHA-256 `PinnedPublicKey`
@@ -19,7 +19,6 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 pub mod desktop_frame_cache;
 pub mod ftp;
-pub mod gssapi;
 mod identity;
 pub mod kdrive_image;
 pub mod kdrive_input;

@@ -120,7 +120,6 @@
         "install": "echo install"
       }
     },
-    "gssapi_available": false,
     "supported_encodings": ["utf-8"],
     "external_editor_supported": true,
     "protocol_default_ports": {

@@ -1,5 +1,5 @@
 //! End-to-end loopback integration suite for Phase 2a & 2b (`ssh`, `sftp`,
-//! `scp`, `tunnel`, `proxy`, and `gssapi`):
+//! `scp`, `tunnel`, and `proxy`:
 //! - Fail-closed host-key verification (unknown, changed, wildcard `*`, MD5 pin,
 //!   and independent bastion vs destination challenges)
 //! - Password, OpenSSH PEM, PuTTY `.ppk`, and SSH Agent (`AgentClient`) auth
@@ -17,7 +17,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sshboss_crypto::digests::{compute_digest, hex_encode, DigestAlgorithm};
 use sshboss_platform::AsyncStream;
-use sshboss_proto::gssapi::ensure_gssapi_available;
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::sftp::SftpClientSession;
@@ -422,10 +421,6 @@ async fn sftp_full_lifecycle_auth_modes_and_extensions_succeed() {
     sftp.remove_dir("/home/tester/docs").await.unwrap();
     sftp.close().await.unwrap();
 
-    // GSSAPI fail-closed check when feature is not active
-    if !cfg!(feature = "gssapi") {
-        assert!(ensure_gssapi_available(false).is_err());
-    }
 }
 
 #[tokio::test]
@@ -1624,140 +1619,6 @@ async fn webdav_and_s3_sessions_traverse_ssh_jump_tunnel_and_refuse_direct_fallb
         state.lock().await.hosts.len(),
         before_count,
         "HTTP endpoint must observe zero direct connections when jump refuses forwarding"
-    );
-}
-
-/// When the SSH server advertises `gssapi-with-mic` alongside `password`,
-/// `try_gssapi = true` (`AuthGSSAPI=1` opportunistic default) attempts or
-/// reports GSSAPI first and then falls back in order to password auth, while
-/// `try_gssapi = false` (`AuthGSSAPI=0`) skips GSSAPI completely.
-#[tokio::test]
-async fn gssapi_advertised_offer_falls_back_to_password_in_order() {
-    let user = common::generate_ed25519_ssh_key(0x96, "gss-fallback");
-    let (port, host_sha256, _, fs) =
-        start_mock_ssh_server(0x97, user.private_key.public_key().clone(), false).await;
-    fs.lock().await.advertise_gssapi = true;
-
-    // 1. Opportunistic `try_gssapi = true` without a KDC/provider logs GSSAPI
-    //    consideration before completing password authentication.
-    let events_try = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let events_sink = Arc::clone(&events_try);
-    let sftp = SftpClientSession::connect(
-        ProtocolScheme::Sftp,
-        &SshConnectConfig {
-            host: "127.0.0.1".into(),
-            port,
-            username: "tester".into(),
-            password: Some(Zeroizing::new("correct-horse-battery".into())),
-            pinned_host_key: Some(host_sha256.clone()),
-            try_gssapi: true,
-            event_logger: Some(Arc::new(move |msg| {
-                events_sink.lock().unwrap().push(msg.to_string());
-            })),
-            ..Default::default()
-        },
-        None,
-        0,
-    )
-    .await
-    .expect("password fallback succeeds after opportunistic GSSAPI offer");
-    sftp.close().await.unwrap();
-    {
-        let log = events_try.lock().unwrap().clone();
-        let gss_idx = log
-            .iter()
-            .position(|l| l.contains("GSSAPI"))
-            .expect("GSSAPI offer must be logged before fallback");
-        let pw_idx = log
-            .iter()
-            .position(|l| l.contains("password authentication"))
-            .expect("password authentication must follow");
-        assert!(gss_idx < pw_idx, "GSSAPI must precede password auth: {log:?}");
-    }
-
-    // 2. When `feature = "gssapi"` is active and a provider's token exchange
-    //    fails, `try_gssapi = true` attempts `gssapi-with-mic` and falls back
-    //    to password, whereas `request_gssapi = true` without valid fallback
-    //    fails closed with the GSSAPI error.
-    #[cfg(feature = "gssapi")]
-    {
-        struct FailingGssProvider;
-        #[async_trait]
-        impl sshboss_proto::gssapi::GssapiTokenProvider for FailingGssProvider {
-            async fn step(
-                &mut self,
-                _selected_mechanism: Option<Vec<u8>>,
-                _input_token: Option<Vec<u8>>,
-                _mic_data: Vec<u8>,
-            ) -> Result<sshboss_proto::gssapi::GssapiExchangeStep, ProtoError> {
-                Err(ProtoError::Transport("no Kerberos credentials in cache".into()))
-            }
-        }
-
-        let events_prov = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let sink2 = Arc::clone(&events_prov);
-        let sftp2 = SftpClientSession::connect(
-            ProtocolScheme::Sftp,
-            &SshConnectConfig {
-                host: "127.0.0.1".into(),
-                port,
-                username: "tester".into(),
-                password: Some(Zeroizing::new("correct-horse-battery".into())),
-                pinned_host_key: Some(host_sha256.clone()),
-                try_gssapi: true,
-                gssapi_provider: Some(Arc::new(tokio::sync::Mutex::new(Box::new(
-                    FailingGssProvider,
-                )))),
-                event_logger: Some(Arc::new(move |msg| {
-                    sink2.lock().unwrap().push(msg.to_string());
-                })),
-                ..Default::default()
-            },
-            None,
-            0,
-        )
-        .await
-        .expect("password fallback succeeds after GSSAPI exchange error");
-        sftp2.close().await.unwrap();
-        let log2 = events_prov.lock().unwrap().clone();
-        let gss_idx = log2
-            .iter()
-            .position(|l| l == "Attempting GSSAPI authentication")
-            .expect("must log GSSAPI attempt");
-        let pw_idx = log2
-            .iter()
-            .position(|l| l.contains("Server accepted password authentication."))
-            .expect("must log password acceptance");
-        assert!(gss_idx < pw_idx, "{log2:?}");
-    }
-
-    // 3. `try_gssapi = false` (`AuthGSSAPI=0`) does not consider GSSAPI at all.
-    let events_off = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let sink_off = Arc::clone(&events_off);
-    let sftp_off = SftpClientSession::connect(
-        ProtocolScheme::Sftp,
-        &SshConnectConfig {
-            host: "127.0.0.1".into(),
-            port,
-            username: "tester".into(),
-            password: Some(Zeroizing::new("correct-horse-battery".into())),
-            pinned_host_key: Some(host_sha256),
-            try_gssapi: false,
-            event_logger: Some(Arc::new(move |msg| {
-                sink_off.lock().unwrap().push(msg.to_string());
-            })),
-            ..Default::default()
-        },
-        None,
-        0,
-    )
-    .await
-    .unwrap();
-    sftp_off.close().await.unwrap();
-    let log_off = events_off.lock().unwrap().clone();
-    assert!(
-        !log_off.iter().any(|l| l.contains("GSSAPI")),
-        "AuthGSSAPI=0 must skip GSSAPI completely: {log_off:?}"
     );
 }
 

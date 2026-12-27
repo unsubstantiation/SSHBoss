@@ -359,11 +359,9 @@ async fn test_stored_session_folders() {
     );
 }
 
-/// The upstream case name is `test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port`:
-/// the Kerberos and jump-host settings a site is saved with are the ones the
-/// site reads back.
+/// The jump-host settings a site is saved with are the ones the site reads back.
 #[tokio::test]
-async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
+async fn test_a_stored_session_keeps_its_tunnel_local_port() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let config_dir = tmp.path().to_path_buf();
     let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
@@ -371,14 +369,13 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
     let (ok, out) = run_line(
         &mut interp,
         "savesession jump -protocol=sftp -host=target.example.com -username=alice \
-         -rawsettings AuthGSSAPI=1 Tunnel=1 TunnelHostName=jump.example \
+         -rawsettings Tunnel=1 TunnelHostName=jump.example \
          TunnelPortNumber=2222 TunnelLocalPortNumber=1080",
     )
     .await;
     assert!(ok, "the site with its jump settings is stored: {out}");
 
     let text = UnlockedVault.read_session_ini(&config_dir).expect("the store is readable").to_string();
-    assert!(text.contains("auth_gssapi=1"), "the Kerberos setting is stored: {text}");
     assert!(text.contains("tunnel=1"), "the jump is stored: {text}");
     assert!(
         text.contains("tunnel_host=jump.example"),
@@ -397,11 +394,6 @@ async fn test_a_stored_session_keeps_its_gssapi_and_tunnel_local_port() {
         .expect("the store loads");
     let site = store.find("jump").expect("the stored site is found").clone();
     let spec = site_spec_from_stored(&site).expect("the stored site becomes a specification");
-    assert_eq!(
-        spec.raw_fields.get("auth_gssapi").map(String::as_str),
-        Some("1"),
-        "the Kerberos setting survives the round trip"
-    );
     let tunnel = spec.session.tunnel.as_ref().expect("the jump survives");
     assert!(tunnel.enabled, "the jump is still enabled");
     assert_eq!(tunnel.host, "jump.example", "the jump host survives");
@@ -532,16 +524,15 @@ async fn test_tunnel_settings_validation_is_fail_closed() {
         "the refusal names the setting: {out}"
     );
 
-    // The Kerberos setting is an SSH setting: it is refused elsewhere
-    // rather than stored and then ignored.
+    // Unknown settings are refused rather than stored and then ignored.
     let (ok, out) = run_line(
         &mut interp,
-        "open ftp://alice@example.com/ -rawsettings AuthGSSAPI=1",
+        "open ftp://alice@example.com/ -rawsettings DefinitelyUnsupported=1",
     )
     .await;
-    assert!(!ok, "the Kerberos setting is refused for FTP: {out}");
+    assert!(!ok, "an unknown setting is refused for FTP: {out}");
     assert!(
-        out.contains("AuthGSSAPI"),
+        out.contains("DefinitelyUnsupported"),
         "the refusal names the setting: {out}"
     );
 }

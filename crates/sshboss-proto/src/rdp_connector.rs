@@ -344,9 +344,10 @@ fn monotonic_clock() -> ironrdp_rdpsnd::client::Clock {
     Box::new(move || origin.elapsed())
 }
 
-// Kerberos and KDC proxy requests must not silently bypass a configured SSH
-// route. NTLM-based CredSSP does not need an auxiliary network client. A future
-// KDC implementation needs explicit routing, timeouts and response limits.
+// External authentication proxy requests must not silently bypass a configured
+// SSH route. NTLM-based CredSSP does not need an auxiliary network client. Any
+// future auxiliary implementation needs explicit routing, timeouts and response
+// limits.
 struct NoAuxiliaryNetwork;
 
 impl NetworkClient for NoAuxiliaryNetwork {
@@ -361,7 +362,7 @@ impl NetworkClient for NoAuxiliaryNetwork {
 /// Negotiate RDP with verified TLS and an explicitly selected security mode, then return the
 /// authenticated stream. The caller must provide an already-connected stream
 /// and keep the associated SSH/tab lifecycle under its control. No automatic
-/// security downgrade, insecure RDP security or auxiliary KDC network
+/// security downgrade, insecure RDP security or auxiliary network
 /// traffic is allowed. Requested channels (clipboard, audio, drives, EGFX)
 /// are attached and attempted; a server refusing one is logged and the
 /// session continues without it. A server redirection completes as

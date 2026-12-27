@@ -1382,11 +1382,11 @@ fn openssh_explicit_chain_import_requires_pins_before_connection() {
     let site = store.find("prod").unwrap();
     assert_eq!(site.tunnel.host, "second.example");
     let mut spec = sshboss_engine::url_and_raw::site_spec_from_stored(site).unwrap();
-    assert!(sshboss_engine::url_and_raw::validate_ssh_gssapi_policy(&spec).is_err(), "an unverified hop must block dialing");
+    assert!(sshboss_engine::url_and_raw::validate_ssh_connection_policy(&spec).is_err(), "an unverified hop must block dialing");
     let mut hops: Value = serde_json::from_str(&spec.raw_fields["tunnel_prior_hops"]).unwrap();
     hops[0]["hostkey"] = json!("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     spec.raw_fields.insert("tunnel_prior_hops".into(), hops.to_string());
-    assert!(sshboss_engine::url_and_raw::validate_ssh_gssapi_policy(&spec).is_ok(), "a configured pin permits the normal host-key check");
+    assert!(sshboss_engine::url_and_raw::validate_ssh_connection_policy(&spec).is_ok(), "a configured pin permits the normal host-key check");
 }
 
 #[test]
@@ -1799,14 +1799,13 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     let svc = container_service(cfg.clone(), Arc::new(NativeLocalFs::new()));
     unlock_for_test(&svc);
 
-    // 1. /api/status exposes gssapi_available and supported_encodings.
+    // 1. /api/status exposes supported encodings and protocol defaults.
     let st = svc.dispatch(ApiEnvelope {
         method: "GET".into(),
         path: "/api/status".into(),
         body: json!({}),
     });
     assert_eq!(st.status, 200);
-    assert!(st.payload.get("gssapi_available").and_then(Value::as_bool).is_some());
     assert!(st.payload["supported_encodings"].as_array().unwrap().iter().any(|v| v == "windows-1252"));
     assert_eq!(st.payload["protocol_default_ports"]["sftp"], 22);
     assert_eq!(st.payload["protocol_default_ports"]["ftps"], 990);

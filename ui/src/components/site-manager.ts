@@ -79,13 +79,6 @@ export interface SiteRecord {
   tunnel_local_port?: number;
   tunnel_error?: string;
   tunnel_prior_hops?: string;
-  tunnel_auth_gssapi?: unknown;
-  tunnel_gssapi_fwd_tgt?: unknown;
-  tunnel_logical_host?: string;
-  auth_gssapi?: unknown;
-  auth_gssapi_kex?: unknown;
-  gssapi_fwd_tgt?: unknown;
-  logical_host?: string;
   mosh?: boolean;
   mosh_port?: string;
   proxy_method?: string;
@@ -683,13 +676,6 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       (value === undefined || value === null || value === '')
         ? null : !(value === '0' || value === 0 || value === false);
     $('siteTunnelPriorHops')!.value = site.tunnel_prior_hops || '';
-    $('siteTunnelGssapi')!.checked = tri(site.tunnel_auth_gssapi) === true;
-    $('siteTunnelGssapiDelegate')!.checked = tri(site.tunnel_gssapi_fwd_tgt) === true;
-    $('siteTunnelLogicalHost')!.value = site.tunnel_logical_host || '';
-    $('siteGssapiAuth')!.checked = tri(site.auth_gssapi) !== false;
-    $('siteGssapiKex')!.checked = tri(site.auth_gssapi_kex) === true;
-    $('siteGssapiFwdTgt')!.checked = tri(site.gssapi_fwd_tgt) === true;
-    $('siteLogicalHost')!.value = site.logical_host || '';
     if ($('siteMosh')) $('siteMosh')!.checked = site.mosh === true;
     if ($('siteMoshPort')) $('siteMoshPort')!.value = site.mosh_port || '';
     if ($('siteMoshSettings')) $('siteMoshSettings')!.open = !!(site.mosh === true || site.mosh_port);
@@ -929,13 +915,6 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       tunnel_hostkey: $('siteTunnelHostKey')!.value.trim(),
       tunnel_local_port: Number($('siteTunnelLocalPort')!.value || 0),
       tunnel_prior_hops: $('siteTunnelPriorHops')!.value.trim(),
-      tunnel_auth_gssapi: $('siteTunnelGssapi')!.checked,
-      tunnel_gssapi_fwd_tgt: $('siteTunnelGssapiDelegate')!.checked,
-      tunnel_logical_host: $('siteTunnelLogicalHost')!.value.trim(),
-      auth_gssapi: $('siteGssapiAuth')!.checked,
-      auth_gssapi_kex: $('siteGssapiKex')!.checked,
-      gssapi_fwd_tgt: $('siteGssapiFwdTgt')!.checked,
-      logical_host: $('siteLogicalHost')!.value.trim(),
       mosh: checkedOf('siteMosh'),
       mosh_port: valOf('siteMoshPort').trim(),
       s3_protocol: valOf('siteS3Protocol') || '1',

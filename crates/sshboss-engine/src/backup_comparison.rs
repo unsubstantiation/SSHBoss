@@ -801,7 +801,7 @@ pub fn select_sessions_for_backup(
                     let hops: Value = serde_json::from_str(raw).map_err(|_| "Invalid session jump list")?;
                     for hop in hops.as_array().ok_or("Invalid session jump list")? {
                         let port = hop.get("port").and_then(Value::as_u64).filter(|&p| p > 0 && p <= u16::MAX as u64).unwrap_or(22) as u16;
-                        for field in ["host", "logical_host"] {
+                        for field in ["host"] {
                             if let Some(host) = hop.get(field).and_then(Value::as_str).filter(|h| !h.trim().is_empty()) {
                                 endpoints.insert(crate::hostkeys::format_host_port_key(host, port));
                             }

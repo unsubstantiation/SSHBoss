@@ -211,8 +211,6 @@ export interface HostCapabilitiesResponse {
   terminal: boolean;
   backgroundTransfers: boolean;
   sshAgent: boolean;
-  gssapi: boolean;
-  gssapiKex: boolean;
   nx3: boolean;
   biometrics: boolean;
 }
@@ -230,7 +228,6 @@ export interface StatusResponse {
   paused: boolean;
   vault: string;
   preferences: UserPreferences;
-  gssapi_available: boolean;
   supported_encodings: string[];
   external_editor_supported: boolean;
   protocol_default_ports: Record<string, number>;

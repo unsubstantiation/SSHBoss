@@ -102,8 +102,8 @@ jobs:
       # They all used to be skipped here and run only in the Debian job, and
       # one of them - gated on SSHBOSS_LIVE_SFTP_BACKUP - was set by nothing
       # at all and had never run
-      # (audit 8d1cbc6, G3). Cases that need a real server (Kerberos, X2Go,
-      # xrdp) stay off here: only the master workflows start one.
+      # (audit 8d1cbc6, G3). Cases that need a real server (X2Go, xrdp) stay
+      # off here: only the master workflows start one.
       # RUST_MIN_STACK is the Debian live step's own setting: the live SFTP
       # cases recurse deeper than a test thread's default stack, and this
       # step's first run of them (47626116475) overflowed and aborted the

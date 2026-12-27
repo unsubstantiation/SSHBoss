@@ -917,25 +917,6 @@ function updateAgentHint(reason?: any) {
   hint.textContent = reason || '';
 }
 
-/* The reason the Kerberos settings cannot work here. */
-function gssapiGap(caps?: any) {
-  return hostGap('gssapi', caps);
-}
-
-/* RFC 4462 key exchange is honored where the capability is set; its note
- * shows where a Kerberos runtime exists but the capability does not. */
-function gssapiKexGap(caps: any = hostCaps()) {
-  return caps && caps.gssapi ? hostGap('gssapiKex', caps) : null;
-}
-
-function updateGssapiHint() {
-  const hint = $('siteGssapiHint');
-  if (!hint) return;
-  const reason = gssapiGap() || gssapiKexGap();
-  hint.hidden = !reason;
-  hint.textContent = reason || '';
-}
-
 /* The reason a local action is not offered for this path, or null when the
  * path is not a granted Android folder. It mirrors hostGap: the wording
  * lives in the shared bundle so the page and the backend tell one story,
@@ -5312,9 +5293,6 @@ async function boot() {
   /* The agent hint is static per host: say once why agent login is not
    * offered instead of failing the connection later. */
   updateAgentHint(sshAgentGap());
-  /* The Kerberos hint is static per host: say once why the settings
-   * cannot work here instead of failing the connection later. */
-  updateGssapiHint();
   listenForNativeDrops();
   if (!await requireLocalVaultUnlock()) return;
   await completeCommanderBoot();
@@ -5383,9 +5361,6 @@ Object.assign(win, {
   hostGap,
   sshAgentGap,
   updateAgentHint,
-  gssapiGap,
-  gssapiKexGap,
-  updateGssapiHint,
   safGap,
   initLocalRootSwitcher,
   syncLocalRootSelect,

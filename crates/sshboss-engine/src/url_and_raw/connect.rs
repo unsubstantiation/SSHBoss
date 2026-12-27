@@ -1,5 +1,5 @@
-//! Protocol session dialer, proxy/TLS/SSH config builders, GSSAPI adapter, and
-//! host-key verification callbacks.
+//! Protocol session dialer, proxy/TLS/SSH config builders, and host-key
+//! verification callbacks.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -7,12 +7,7 @@ use std::time::Duration;
 
 use sshboss_i18n::{CatalogDomain, translate_with};
 use sshboss_platform::SecretVault;
-use sshboss_platform::gssapi_sys::{
-    PlatformGssStep, SystemGssapiContext, is_system_gssapi_available,
-    try_create_system_gssapi_context,
-};
 use sshboss_proto::ftp::{FtpConnectConfig, FtpSession};
-use sshboss_proto::gssapi::{GssapiExchangeStep, GssapiKexProvider, GssapiTokenProvider};
 use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::remote_desktop::{
     DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession,
@@ -33,92 +28,8 @@ use crate::hostkeys::HostKeyCache;
 
 use super::*;
 
-struct LazyDlopenKrb5Provider {
-    service_host: String,
-    delegate_creds: bool,
-    ctx: Option<Box<dyn SystemGssapiContext>>,
-}
-
-#[async_trait::async_trait]
-impl GssapiTokenProvider for LazyDlopenKrb5Provider {
-    async fn step(
-        &mut self,
-        _selected_mechanism: Option<Vec<u8>>,
-        input_token: Option<Vec<u8>>,
-        mic_data: Vec<u8>,
-    ) -> Result<GssapiExchangeStep, ProtoError> {
-        if self.ctx.is_none() {
-            self.ctx = try_create_system_gssapi_context(&self.service_host, self.delegate_creds);
-            if self.ctx.is_none() {
-                return Err(ProtoError::Transport(
-                    "GSSAPI Kerberos V5 security context could not be initialized.".to_string(),
-                ));
-            }
-        }
-        let ctx = self.ctx.as_mut().unwrap();
-        match ctx
-            .step(input_token.as_deref(), &mic_data)
-            .map_err(ProtoError::Transport)?
-        {
-            PlatformGssStep::Continue(tok) => Ok(GssapiExchangeStep::Continue(tok)),
-            PlatformGssStep::Complete { token, mic } => Ok(GssapiExchangeStep::Complete {
-                token,
-                mic: Some(mic),
-            }),
-        }
-    }
-}
-
-/// Synchronous twin of [`LazyDlopenKrb5Provider`] for RFC 4462 key
-/// exchange: one instance serves exactly one exchange, so the platform
-/// step's reset-on-`None` behavior only ever fires on the first step.
-struct LazyDlopenKrb5KexProvider {
-    service_host: String,
-    delegate_creds: bool,
-    ctx: Option<Box<dyn SystemGssapiContext>>,
-}
-
-impl LazyDlopenKrb5KexProvider {
-    fn context(&mut self) -> Result<&mut Box<dyn SystemGssapiContext>, ProtoError> {
-        if self.ctx.is_none() {
-            self.ctx = try_create_system_gssapi_context(&self.service_host, self.delegate_creds);
-            if self.ctx.is_none() {
-                return Err(ProtoError::Transport(
-                    "GSSAPI Kerberos V5 security context could not be initialized.".to_string(),
-                ));
-            }
-        }
-        Ok(self.ctx.as_mut().unwrap())
-    }
-}
-
-impl GssapiKexProvider for LazyDlopenKrb5KexProvider {
-    fn step(
-        &mut self,
-        _selected_mechanism: Option<Vec<u8>>,
-        input_token: Option<&[u8]>,
-        mic_data: &[u8],
-    ) -> Result<GssapiExchangeStep, ProtoError> {
-        match self
-            .context()?
-            .step(input_token, mic_data)
-            .map_err(ProtoError::Transport)?
-        {
-            PlatformGssStep::Continue(tok) => Ok(GssapiExchangeStep::Continue(tok)),
-            PlatformGssStep::Complete { token, mic } => Ok(GssapiExchangeStep::Complete {
-                token,
-                mic: Some(mic),
-            }),
-        }
-    }
-
-    fn mic(&mut self, data: &[u8]) -> Result<Vec<u8>, ProtoError> {
-        self.context()?.mic(data).map_err(ProtoError::Transport)
-    }
-}
-
-/// Additional hops use an SSH agent and/or optional GSSAPI, with explicit
-/// SHA-256 host-key pins. The JSON contains no passwords or private material.
+/// Additional hops use an SSH agent, with explicit SHA-256 host-key pins.
+/// The JSON contains no passwords or private material.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PriorJump {
@@ -130,12 +41,6 @@ struct PriorJump {
     keyfile: Option<String>,
     #[serde(default)]
     use_tunnel_passphrase: bool,
-    #[serde(default)]
-    auth_gssapi: bool,
-    #[serde(default)]
-    gssapi_fwd_tgt: bool,
-    #[serde(default)]
-    logical_host: String,
 }
 
 fn prior_jumps(spec: &ParsedSiteSpec) -> Result<Vec<PriorJump>, String> {
@@ -168,15 +73,6 @@ fn prior_jumps(spec: &ParsedSiteSpec) -> Result<Vec<PriorJump>, String> {
         }
         if hop.use_tunnel_passphrase && (hop.keyfile.is_none() || spec.raw_fields.get("tunnel_passphrase").is_none_or(|value| value.is_empty())) {
             return Err(format!("Additional SSH jump {} requested the tunnel key passphrase, but its keyfile or passphrase is missing.", index + 1));
-        }
-        if !hop.logical_host.is_empty() && !valid_host(&hop.logical_host) {
-            return Err("Additional jump Kerberos service names must not contain whitespace or control characters.".to_string());
-        }
-        if (hop.gssapi_fwd_tgt || !hop.logical_host.is_empty()) && !hop.auth_gssapi {
-            return Err("Enable GSSAPI on an additional jump before configuring its delegation or logical host.".to_string());
-        }
-        if hop.auth_gssapi && !is_system_gssapi_available() {
-            return Err("Additional jump GSSAPI needs a Linux Kerberos runtime or Windows SSPI.".to_string());
         }
     }
     Ok(hops)
@@ -349,74 +245,14 @@ pub(super) fn build_tls_settings(spec: &ParsedSiteSpec) -> Result<TlsSettings, S
     Ok(tls)
 }
 
-/// Fails closed when a spec asks for Kerberos the build cannot honor: GSSAPI key
-/// exchange is refused everywhere, and explicit Kerberos settings need a Linux
-/// build with a Kerberos runtime. Non-SSH specs pass through untouched. The
-/// connect paths call this at session build; the GUI parser calls it too, so
-/// the site dialog refuses a Kerberos site it could never open.
-pub fn validate_ssh_gssapi_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
-    // An explicitly enabled but incomplete tunnel must never turn into a
-    // direct connection when the transport configuration is constructed.
+/// Validates the SSH tunnel and saved jump chain before constructing any
+/// connection configuration. An explicitly enabled but incomplete tunnel must
+/// never turn into a direct connection.
+pub fn validate_ssh_connection_policy(spec: &ParsedSiteSpec) -> Result<(), String> {
     if spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && (t.host.trim().is_empty() || t.host.chars().any(|c| c.is_whitespace() || c.is_control()))) {
         return Err("An enabled SSH tunnel requires a valid jump host.".to_string());
     }
     prior_jumps(spec)?;
-    for key in ["tunnel_auth_gssapi", "tunnel_gssapi_fwd_tgt"] {
-        if spec.raw_fields.get(key).is_some_and(|v| parse_zero_one(v).is_none()) {
-            return Err(format!("Invalid jump-host Kerberos setting '{key}' (expected 0 or 1)."));
-        }
-    }
-    if spec.raw_fields.get("tunnel_logical_host").is_some_and(|v|
-        v.chars().any(|c| c.is_control() || c.is_whitespace()) || v.len() > 253) {
-        return Err("Jump-host Kerberos service name must be a host name without whitespace or control characters.".to_string());
-    }
-    let tunnel_auth = spec.raw_fields.get("tunnel_auth_gssapi")
-        .and_then(|v| parse_zero_one(v)).unwrap_or(false);
-    let tunnel_delegate = spec.raw_fields.get("tunnel_gssapi_fwd_tgt")
-        .and_then(|v| parse_zero_one(v)).unwrap_or(false);
-    let tunnel_logical = spec.raw_fields.get("tunnel_logical_host")
-        .is_some_and(|v| !v.trim().is_empty());
-    if (tunnel_auth || tunnel_delegate || tunnel_logical)
-        && !spec.session.tunnel.as_ref().is_some_and(|t| t.enabled && !t.host.trim().is_empty()) {
-        return Err("Jump-host Kerberos settings require an enabled SSH tunnel.".to_string());
-    }
-    if (tunnel_delegate || tunnel_logical) && !tunnel_auth {
-        return Err("Enable jump-host GSSAPI authentication before configuring its delegation or logical host.".to_string());
-    }
-    if tunnel_auth && !is_system_gssapi_available() {
-        return Err("Jump-host GSSAPI needs a Linux Kerberos runtime or Windows SSPI.".to_string());
-    }
-    if !is_ssh_scheme(spec.session.protocol)
-        && !matches!(spec.session.protocol, ProtocolScheme::X2Go) {
-        return Ok(());
-    }
-    let auth_kex = spec
-        .raw_fields
-        .get("auth_gssapi_kex")
-        .and_then(|v| parse_zero_one(v))
-        .unwrap_or(false);
-    let gss_delegate = spec
-        .raw_fields
-        .get("gssapi_fwd_tgt")
-        .and_then(|v| parse_zero_one(v))
-        .unwrap_or(false);
-    let has_logical_host = spec
-        .raw_fields
-        .get("logical_host")
-        .is_some_and(|s| !s.trim().is_empty());
-    let hk = spec.session.hostkey.trim();
-    if auth_kex && !hk.is_empty() && hk != "*" {
-        return Err(
-            "AuthGSSAPIKEX cannot be used with a pinned host key because GSSAPI key exchange does not present a host key."
-                .to_string(),
-        );
-    }
-    if !is_system_gssapi_available() && (auth_kex || gss_delegate || has_logical_host) {
-        return Err(
-            "Kerberos (GSSAPI) authentication needs a Linux Kerberos runtime or Windows SSPI, so this build cannot honor the session's Kerberos settings (AuthGSSAPIKEX, GSSAPIFwdTGT, LogicalHostName)."
-                .to_string(),
-        );
-    }
     Ok(())
 }
 
@@ -431,67 +267,6 @@ fn build_ssh_configs(
     vault: Arc<dyn SecretVault>,
     challenge: &HostKeyCapture,
 ) -> (SshConnectConfig, Option<SshConnectConfig>, u16) {
-    let try_gssapi = spec
-        .raw_fields
-        .get("auth_gssapi")
-        .and_then(|v| parse_zero_one(v))
-        .unwrap_or(true);
-    let request_gssapi_kex = spec
-        .raw_fields
-        .get("auth_gssapi_kex")
-        .and_then(|v| parse_zero_one(v))
-        .unwrap_or(false);
-    let gss_delegate = spec
-        .raw_fields
-        .get("gssapi_fwd_tgt")
-        .and_then(|v| parse_zero_one(v))
-        .unwrap_or(false);
-    let service_host = spec
-        .raw_fields
-        .get("logical_host")
-        .cloned()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| spec.session.host.clone());
-
-    // RFC 4462 key exchange needs a fresh context per exchange, supplied
-    // through this factory; it is independent of `try_gssapi` (which gates
-    // the post-KEX `gssapi-with-mic` authentication attempt).
-    let gssapi_kex_provider: Option<
-        Arc<dyn Fn() -> Option<Box<dyn GssapiKexProvider>> + Send + Sync>,
-    > = if request_gssapi_kex && is_system_gssapi_available() {
-        let kex_service_host = service_host.clone();
-        let kex_delegate = gss_delegate;
-        Some(Arc::new(move || {
-            Some(
-                Box::new(LazyDlopenKrb5KexProvider {
-                    service_host: kex_service_host.clone(),
-                    delegate_creds: kex_delegate,
-                    ctx: None,
-                }) as Box<dyn GssapiKexProvider>,
-            )
-        }))
-    } else {
-        None
-    };
-
-    let gssapi_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> =
-        if try_gssapi && is_system_gssapi_available() {
-            if gss_delegate {
-                if let Some(ref log) = event_logger {
-                    log("Kerberos credentials will be delegated to the server (GSSAPIFwdTGT)");
-                }
-            }
-            Some(Arc::new(tokio::sync::Mutex::new(Box::new(
-                LazyDlopenKrb5Provider {
-                    service_host,
-                    delegate_creds: gss_delegate,
-                    ctx: None,
-                },
-            ))))
-        } else {
-            None
-        };
-
     let port = if spec.session.port == 0 {
         spec.session.protocol.default_port()
     } else {
@@ -527,11 +302,6 @@ fn build_ssh_configs(
         )),
         try_agent: spec.session.keyfile.is_none() && spec.session.password.is_none(),
         agent_connector: None,
-        try_gssapi,
-        request_gssapi: false,
-        request_gssapi_kex,
-        gssapi_provider,
-        gssapi_kex_provider,
         event_logger: event_logger.clone(),
         proxy: proxy.clone(),
         prior_hops: Vec::new(),
@@ -560,26 +330,6 @@ fn build_ssh_configs(
                         .ok()
                         .filter(|s| !s.is_empty())
                 });
-            let tunnel_gssapi = spec.raw_fields.get("tunnel_auth_gssapi")
-                .and_then(|v| parse_zero_one(v)).unwrap_or(false);
-            let tunnel_delegate = spec.raw_fields.get("tunnel_gssapi_fwd_tgt")
-                .and_then(|v| parse_zero_one(v)).unwrap_or(false);
-            let tunnel_provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> =
-                if tunnel_gssapi && is_system_gssapi_available() {
-                    if tunnel_delegate {
-                        if let Some(ref log) = event_logger {
-                            log("Kerberos credentials will be delegated to the SSH jump host (TunnelGSSAPIFwdTGT)");
-                        }
-                    }
-                    let host = spec.raw_fields.get("tunnel_logical_host")
-                        .map(|v| v.trim()).filter(|v| !v.is_empty())
-                        .unwrap_or(&t.host).to_string();
-                    Some(Arc::new(tokio::sync::Mutex::new(Box::new(LazyDlopenKrb5Provider {
-                        service_host: host,
-                        delegate_creds: tunnel_delegate,
-                        ctx: None,
-                    }))))
-                } else { None };
             let cfg = SshConnectConfig {
                 tab_id: 1,
                 role: "tunnel".to_string(),
@@ -604,25 +354,9 @@ fn build_ssh_configs(
                 )),
                 try_agent: t.keyfile.is_none() && t.password.is_none(),
                 agent_connector: None,
-                try_gssapi: tunnel_gssapi,
-                request_gssapi: false,
-                request_gssapi_kex: false,
-                gssapi_provider: tunnel_provider,
-                gssapi_kex_provider: None,
                 event_logger: event_logger.clone(),
                 proxy,
                 prior_hops: prior_jumps(spec).expect("validated before constructing SSH configs").into_iter().map(|hop| {
-                    let provider: Option<Arc<tokio::sync::Mutex<Box<dyn GssapiTokenProvider>>>> = if hop.auth_gssapi {
-                        if hop.gssapi_fwd_tgt {
-                            if let Some(ref log) = event_logger {
-                                log("Kerberos credentials will be delegated to an additional SSH jump host");
-                            }
-                        }
-                        let service_host = if hop.logical_host.is_empty() { hop.host.clone() } else { hop.logical_host.clone() };
-                        Some(Arc::new(tokio::sync::Mutex::new(Box::new(LazyDlopenKrb5Provider {
-                            service_host, delegate_creds: hop.gssapi_fwd_tgt, ctx: None,
-                        }))))
-                    } else { None };
                     let use_agent = hop.keyfile.is_none();
                     let keyfile = hop.keyfile.map(|path| sshboss_platform::terminal::expand_tilde(&path));
                     let key_passphrase = if hop.use_tunnel_passphrase {
@@ -631,7 +365,6 @@ fn build_ssh_configs(
                     SshConnectConfig {
                         role: "tunnel".to_string(), host: hop.host, port: hop.port, username: hop.username,
                         pinned_host_key: Some(hop.hostkey), private_key_path: keyfile, key_passphrase, try_agent: use_agent,
-                        try_gssapi: hop.auth_gssapi, gssapi_provider: provider,
                         event_logger: event_logger.clone(), connect_timeout: Duration::from_secs(spec.timeout_secs.max(1)),
                         ..Default::default()
                     }
@@ -1060,7 +793,7 @@ pub async fn connect_site_spec(
     ssh_log_sink: Option<SshEventLogger>,
     vault: Arc<dyn SecretVault>,
 ) -> Result<Box<dyn RemoteSession>, GuiConnectError> {
-    validate_ssh_gssapi_policy(spec).map_err(GuiConnectError::Failed)?;
+    validate_ssh_connection_policy(spec).map_err(GuiConnectError::Failed)?;
     let proxy = build_proxy_config(spec).map_err(GuiConnectError::Failed)?;
     let tls = build_tls_settings(spec).map_err(GuiConnectError::Failed)?;
     let capture = HostKeyCapture::default();
@@ -1106,7 +839,7 @@ pub async fn connect_ssh(
     config_dir: &Path,
     vault: Arc<dyn SecretVault>,
 ) -> Result<(Arc<SshConnection>, Option<Arc<SshJumpTunnel>>), String> {
-    validate_ssh_gssapi_policy(spec)?;
+    validate_ssh_connection_policy(spec)?;
     let proxy = build_proxy_config(spec)?;
     let capture = HostKeyCapture::default();
     let (dest, tunnel, local_port) = build_ssh_configs(spec, config_dir, false, "en", None, proxy, vault, &capture);
@@ -1200,10 +933,10 @@ mod jump_chain_tests {
         let mut spec = ParsedSiteSpec::default();
         for host in ["", " ", "invalid host", "host\nname"] {
             spec.session.tunnel = Some(TunnelConfig { enabled: true, host: host.into(), ..Default::default() });
-            assert!(validate_ssh_gssapi_policy(&spec).is_err(), "{host:?}");
+            assert!(validate_ssh_connection_policy(&spec).is_err(), "{host:?}");
         }
         spec.session.tunnel = Some(TunnelConfig { enabled: false, host: String::new(), ..Default::default() });
-        assert!(validate_ssh_gssapi_policy(&spec).is_ok());
+        assert!(validate_ssh_connection_policy(&spec).is_ok());
     }
 
     #[test]
@@ -1214,7 +947,7 @@ mod jump_chain_tests {
         apply_raw_settings(&mut spec, &[
             "Tunnel=1".into(), "TunnelHostName=last.example".into(), format!("TunnelPriorHops={hops}"),
         ]).unwrap();
-        validate_ssh_gssapi_policy(&spec).unwrap();
+        validate_ssh_connection_policy(&spec).unwrap();
         let site = stored_site_from_spec("chain", &spec);
         let restored = site_spec_from_stored(&site).unwrap();
         assert_eq!(restored.raw_fields.get("tunnel_prior_hops").map(String::as_str), Some(hops));
@@ -1248,15 +981,9 @@ mod jump_chain_tests {
             assert!(prior_jumps(&spec).is_err(), "invalid jump host {host}");
         }
         spec.raw_fields.insert("tunnel_prior_hops".into(),
-            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","gssapi_fwd_tgt":true}]"#.into());
-        assert!(prior_jumps(&spec).unwrap_err().contains("Enable GSSAPI"));
-        spec.raw_fields.insert("tunnel_prior_hops".into(),
             r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","keyfile":"/tmp/jump-key","use_tunnel_passphrase":true}]"#.into());
         assert!(prior_jumps(&spec).unwrap_err().contains("passphrase"));
         spec.raw_fields.insert("tunnel_passphrase".into(), "example-secret".into());
         assert!(prior_jumps(&spec).is_ok());
-        spec.raw_fields.insert("tunnel_prior_hops".into(),
-            r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","auth_gssapi":true,"logical_host":"bad host"}]"#.into());
-        assert!(prior_jumps(&spec).is_err());
     }
 }

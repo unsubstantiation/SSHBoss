@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use sshboss_xtask::{
     android_listeners, android_project, android_sdk, android_signing, android_smoke,
     android_ui_driver, build_version, cargo_resolution, desktop_entry,
-    desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_fixtures, live_kerberos_ci,
+    desktop_smokes, desktop_uri_smoke, desktop_vault_smoke, live_fixtures,
     native_listeners, packaging_smokes, portable_linux, repo_hygiene, repo_root, run_cargo_ci,
     shared_frontend, translations,
     ui_build, wayland_compatibility, windows_automation_smoke, windows_container_gui_smoke,
@@ -57,7 +57,6 @@ Subcommands:
   desktop-user-vault-smoke
   desktop-prefix-smoke
   check-shell-upload-manifest <CONFIG_DIR> [EXPECTED_SUFFIX ...]
-  live-kerberos-ci
   live-fixture-update-apt
   live-kdrive-install-server
   live-kdrive-install-desktop
@@ -480,7 +479,6 @@ fn run(args: &[String]) -> i32 {
         "check-shell-upload-manifest" => {
             result_to_code(desktop_smokes::run_check_shell_upload_manifest_cli(rest))
         }
-        "live-kerberos-ci" => result_to_code(live_kerberos_ci::run_live_kerberos_ci(rest)),
         "live-fixture-update-apt"
         | "live-kdrive-install-server"
         | "live-kdrive-install-desktop"
