@@ -58,22 +58,6 @@ jobs:
 
       # The later steps report their failures through this tool, so its own
       # compile errors are turned into annotations here.
-      # TEMPORARY lockfile diagnostic, to be removed once the lock matches cargo.
-      # It records what an unlocked resolution would change, as annotations.
-      - name: Show lockfile drift (temporary)
-        continue-on-error: true
-        run: |
-          cp Cargo.lock "$RUNNER_TEMP/lock.before"
-          cargo metadata --format-version 1 >/dev/null 2>"$RUNNER_TEMP/meta.err"
-          echo "metadata exit=$?"
-          { echo "== cargo stderr"; cat "$RUNNER_TEMP/meta.err"; echo "== lock diff"; diff "$RUNNER_TEMP/lock.before" Cargo.lock || true; } > "$RUNNER_TEMP/diag.txt"
-          split -l 40 -d -a 2 "$RUNNER_TEMP/diag.txt" "$RUNNER_TEMP/diag-"
-          for c in $(ls "$RUNNER_TEMP"/diag-* | head -n 12); do
-            [ -s "$c" ] || continue
-            enc=$(awk 'BEGIN{ORS=""} {gsub(/%/,"%25"); gsub(/\r/,"%0D"); print $0 "%0A"}' "$c")
-            printf '::error::%s\n' "$enc"
-          done
-
       - name: Build workflow tools
         run: |
           set -euo pipefail
