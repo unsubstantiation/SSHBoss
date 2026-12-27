@@ -614,6 +614,12 @@ mod tests {
                 }
             }).await.expect("timed out waiting for the xrdp fixture window to take focus");
             let (code, key) = if via_ssh { ("KeyC", "c") } else { ("KeyB", "b") };
+            // Sesman may reattach this session instead of starting a fresh
+            // one (the proto phase typed 'a' first), so the fixture result
+            // can already hold earlier input. Expect this phase's key to
+            // be appended to whatever is there, not the whole content.
+            let mut expected = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
+            expected.extend(key.bytes());
             for (code, key, down) in [(code, key, true), (code, key, false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
                 let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
                     "tab":7, "generation":generation,
@@ -621,12 +627,15 @@ mod tests {
                 }))).await;
                 assert_eq!(input.status, 200, "{}", input.payload);
             }
-            tokio::time::timeout(Duration::from_secs(20), async {
+            if tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
-                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == if via_ssh { b"c".as_slice() } else { b"b".as_slice() }) { break; }
+                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == expected) { break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            }).await.expect("service keyboard input did not reach the xrdp desktop");
+            }).await.is_err() {
+                let last = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
+                panic!("service keyboard input did not reach the xrdp desktop: expected {expected:?}, fixture result holds {last:?}");
+            }
             let closed = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7, "generation":generation}))).await;
             assert_eq!(closed.status, 200);
             assert!(service.state.lock().unwrap().rdp.is_empty());
