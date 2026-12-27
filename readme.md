@@ -38,7 +38,8 @@ Extract `sshboss-windows-YY-MM-DD-HH.zip` or `sshboss-debian-YY-MM-DD-HH.zip` to
 **writable folder you trust** and run `sshboss/sshboss-gui` (`.exe` on Windows).
 There is no installer. Windows needs the WebView2 runtime; Linux needs
 [a few libraries](docs/build-and-release.md#debian-and-portable-linux). Keep the
-WebView up to date (SSHBoss needs ES2025).
+WebView up to date. The Android build needs WebView 139 or newer
+(see [docs/android.md](docs/android.md)).
 
 The first start creates the vault `sshboss.dat` beside the executable. Keep them
 together and back the vault up. (An installed build in a read-only location
