@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sshboss_crypto::encoding::percent_decode_strict;
+use sshboss_proto::HostKeyMatch;
 use sshboss_proto::ssh::ObservedServerHostKey;
 use sshboss_types::{ProtocolScheme, SessionConfig};
 
@@ -37,17 +38,18 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 use crate::hostkeys::HostKeyCache;
 
-/// Checks whether `observed` matches a semicolon-separated list of SSH host key pins,
-/// supporting `SHA256:<b64>`, `MD5:<colon-hex>`, 64-char SHA-256 hex, `sha256//<b64>`,
-/// `*` wildcard, or `<alg> [bits] <fp|pubkey_base64>`.
-pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey) -> bool {
+/// Returns what accepted `observed` from a semicolon-separated list of SSH host
+/// key pins, supporting `SHA256:<b64>`, `MD5:<colon-hex>`, 64-char SHA-256 hex,
+/// `sha256//<b64>`, `*` wildcard, or `<alg> [bits] <fp|pubkey_base64>`. The first
+/// matching entry decides: a fingerprint or public key, an MD5 fingerprint, or `*`.
+pub fn extended_ssh_pin_match(pin_list: &str, observed: &ObservedServerHostKey) -> Option<HostKeyMatch> {
     for raw_item in pin_list.split(';') {
         let pin = raw_item.trim();
         if pin.is_empty() {
             continue;
         }
         if pin == "*" {
-            return true;
+            return Some(HostKeyMatch::Wildcard);
         }
         let tokens: Vec<&str> = pin.split_whitespace().collect();
         let fp_tok = match tokens.as_slice() {
@@ -68,7 +70,7 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
         };
 
         if fp_tok == observed.sha256_fingerprint || fp_tok == observed.pubkey_base64 {
-            return true;
+            return Some(HostKeyMatch::Fingerprint);
         }
         if let Some(rest) = fp_tok
             .strip_prefix("SHA256:")
@@ -78,7 +80,7 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
         {
             let norm = rest.trim().trim_end_matches('=');
             if observed.sha256_fingerprint == format!("SHA256:{norm}") {
-                return true;
+                return Some(HostKeyMatch::Fingerprint);
             }
         }
         if !observed.md5_fingerprint.is_empty() {
@@ -100,7 +102,7 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
                 && norm_md5.bytes().all(|b| b.is_ascii_hexdigit())
                 && obs_md5.eq_ignore_ascii_case(&norm_md5)
             {
-                return true;
+                return Some(HostKeyMatch::Md5);
             }
         }
         let hex_candidate: String = fp_tok
@@ -116,11 +118,16 @@ pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey
                 .trim_end_matches('=')
                 .to_string();
             if observed.sha256_fingerprint == format!("SHA256:{b64_unpadded}") {
-                return true;
+                return Some(HostKeyMatch::Fingerprint);
             }
         }
     }
-    false
+    None
+}
+
+/// True when `pin_list` accepts the observed key.
+pub fn matches_extended_ssh_pin(pin_list: &str, observed: &ObservedServerHostKey) -> bool {
+    extended_ssh_pin_match(pin_list, observed).is_some()
 }
 
 fn is_valid_spki_pin_list(spec: &str) -> bool {
@@ -516,6 +523,33 @@ mod tests {
         assert!(callback(&observed).is_err());
     }
     use super::*;
+
+    #[test]
+    fn extended_pin_match_reports_the_entry_kind() {
+        let observed = ObservedServerHostKey {
+            role: "destination".into(),
+            host: "example.test".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            sha256_fingerprint: "SHA256:modern".into(),
+            md5_fingerprint: "MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff".into(),
+            pubkey_base64: "AAAA".into(),
+        };
+        assert_eq!(
+            extended_ssh_pin_match("MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff", &observed),
+            Some(sshboss_proto::HostKeyMatch::Md5)
+        );
+        assert_eq!(
+            extended_ssh_pin_match("SHA256:modern", &observed),
+            Some(sshboss_proto::HostKeyMatch::Fingerprint)
+        );
+        assert_eq!(
+            extended_ssh_pin_match("*", &observed),
+            Some(sshboss_proto::HostKeyMatch::Wildcard)
+        );
+        assert_eq!(extended_ssh_pin_match("SHA256:other", &observed), None);
+        assert!(matches_extended_ssh_pin("MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff", &observed));
+    }
 
     #[test]
     fn ssh_desktop_host_keys_are_not_treated_as_tls_pins() {

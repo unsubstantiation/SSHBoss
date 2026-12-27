@@ -721,11 +721,9 @@ pub(super) fn make_ssh_host_key_callback(
 
         let display_fp = format!("{} {}", obs.key_type, obs.sha256_fingerprint);
         if !pin.is_empty() {
-            if matches_extended_ssh_pin(pin, obs) {
-                if let Some(log) = &event_logger {
-                    if sshboss_proto::pin_list_matches_md5(pin, &obs.key_type, &obs.md5_fingerprint) {
-                        log(sshboss_proto::MD5_PIN_WARNING);
-                    }
+            if let Some(matched) = extended_ssh_pin_match(pin, obs) {
+                if let (sshboss_proto::HostKeyMatch::Md5, Some(log)) = (matched, &event_logger) {
+                    log(sshboss_proto::MD5_PIN_WARNING);
                 }
                 if cache_pinned {
                     let _ = cache.upsert(
