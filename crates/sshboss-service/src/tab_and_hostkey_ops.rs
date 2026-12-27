@@ -26,6 +26,48 @@ fn read_known_hosts(path: &Path) -> Result<Option<String>, String> {
         .map_err(|_| "~/.ssh/known_hosts is not UTF-8 text.".to_string())
 }
 
+/// Whether an alternate-address probe may decide fallback for this spec.
+/// WebDAV and S3 sessions are lazy clients - connecting them performs no
+/// network I/O, so the dial-failure fallback below can never learn that
+/// the primary endpoint is down. A short TCP probe can, but only on a
+/// direct route: behind a proxy or jump tunnel the destination is meant
+/// to be unreachable from here, so refusing to probe keeps those on the
+/// existing explicit Alt Connect path.
+fn alt_probe_applies(spec: &sshboss_engine::url_and_raw::ParsedSiteSpec) -> bool {
+    if spec.session.tunnel.is_some() {
+        return false;
+    }
+    if spec.raw_fields.get("proxy_method")
+        .is_some_and(|p| !p.is_empty() && p != "0" && !p.eq_ignore_ascii_case("none")) {
+        return false;
+    }
+    let scheme = spec.session.protocol;
+    scheme.is_webdav() || scheme == sshboss_types::ProtocolScheme::S3
+}
+
+/// True only when every resolved address of the primary endpoint refuses
+/// the connection. That is definite proof the endpoint is not listening,
+/// the same evidence standard `direct_connect_failure` applies after a
+/// dial: a timeout (SYN dropped), a DNS failure or a reachable endpoint
+/// proves nothing about the alternate and never triggers fallback.
+async fn primary_definitely_refused(
+    spec: &sshboss_engine::url_and_raw::ParsedSiteSpec,
+    timeout: std::time::Duration,
+) -> bool {
+    let port = if spec.session.port == 0 {
+        spec.session.protocol.default_port()
+    } else {
+        spec.session.port
+    };
+    match tokio::time::timeout(
+        timeout,
+        tokio::net::TcpStream::connect((spec.session.host.as_str(), port)),
+    ).await {
+        Ok(Err(error)) => error.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
 impl CommanderService {
     pub(crate) async fn open_tab_async(&self, body: Value) -> ApiReply {
         if let Some(value) = body.get("connect_timeout") {
@@ -174,6 +216,57 @@ impl CommanderService {
         // nothing the timeout path does not already cost: both abandon the same
         // future, and the tab is gone either way.
         let cancel = self.state.lock().expect("state mutex").dial_cancels.get(&tab.id).cloned();
+        // WebDAV/S3 fallback: connecting is lazy, so probe the primary
+        // endpoint first and switch only on a definite refusal. The
+        // selection mirrors the post-dial fallback below (runtime spec,
+        // dial spec and the tab's session view all move together).
+        if alt_probe_applies(&dial_spec)
+            && !dial_spec.raw_fields.contains_key("sshboss_disable_fallback")
+            && dial_spec.raw_fields.get("alt_fallback").is_some_and(|v| v == "1")
+            && tabs::alternate_endpoint(&dial_spec).is_ok_and(|(alt_host, alt_port)| {
+                alt_host != dial_spec.session.host || alt_port != dial_spec.session.port
+            })
+        {
+            let probe_timeout = std::time::Duration::from_secs(dial_spec.timeout_secs.max(1))
+                .min(std::time::Duration::from_secs(5));
+            let probe = primary_definitely_refused(&dial_spec, probe_timeout);
+            let refused = match &cancel {
+                Some(cancel) => tokio::select! {
+                    biased;
+                    () = cancel.notified() => {
+                        log_sink("Connection cancelled while it was still dialing.");
+                        let mut state = self.state.lock().expect("state mutex");
+                        state.pending_connections.remove(&tab.id);
+                        state.pending_sites.remove(&tab.id);
+                        state.auto_pending.remove(&tab.id);
+                        if let Some(current) = state.tabs.get_mut(&tab.id) {
+                            current.connected = false;
+                            current.remote = None;
+                            current.error = "Connection was cancelled.".to_string();
+                        }
+                        return api_error(400, "Connection was cancelled.");
+                    }
+                    refused = probe => refused,
+                },
+                None => probe.await,
+            };
+            if refused {
+                if let Some(spec) = tab.spec.as_mut() {
+                    if let Err(error) = tabs::select_alternate(spec) {
+                        return api_error(400, error);
+                    }
+                }
+                if let Err(error) = tabs::select_alternate(&mut dial_spec) {
+                    return api_error(400, error);
+                }
+                if let Some(object) = tab.session_json.as_object_mut() {
+                    object.insert("host".into(), json!(dial_spec.session.host));
+                    object.insert("port".into(), json!(dial_spec.session.port));
+                    object.insert("hostkey".into(), json!(""));
+                }
+                log_sink(&format!("Primary host refused the connection; trying alternate host {}:{}.", dial_spec.session.host, dial_spec.session.port));
+            }
+        }
         let dial = tokio::time::timeout(
             std::time::Duration::from_secs(dial_spec.timeout_secs.max(1)) + std::time::Duration::from_millis(250),
             tabs::dial_gui_tab_session(&dial_spec, &config_root, false, "en", Some(log_sink.clone()), self.secret_vault.clone()),

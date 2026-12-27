@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "บัญชี FTP (ACCT):",
     "FTP with explicit TLS (FTPS)": "FTP แบบ TLS ชัดแจ้ง (FTPS)",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS รับประกันว่าปลายทางจะคงเดิมไม่ได้ ไฟล์ของไคลเอนต์อื่นอาจถูกเขียนทับเมื่อเปลี่ยนชื่อไฟล์อัปโหลดชั่วคราว แม้ยังไม่มีการอนุมัติการเขียนทับ การขัดจังหวะอาจเหลือไฟล์ชั่วคราวและต้องเชื่อมต่อใหม่ ดำเนินการต่อหรือไม่",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP ไม่สามารถล็อกต้นทางขณะทำต่อได้ การเปลี่ยนแปลงพร้อมกันของไฟล์ระยะไกลหรือไฟล์บางส่วนในเครื่องอาจทำให้ดาวน์โหลดเสียหาย แม้ขนาดและเวลาแก้ไขตรงกัน ทำต่อแบบพยายามดีที่สุดหรือไม่",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP ไม่สามารถล็อกปลายทางระหว่างดำเนินการต่อ การเปลี่ยนแปลงพร้อมกันของไฟล์ระยะไกลหรือไฟล์บางส่วนอาจทำให้ผลลัพธ์เสียหายแม้ขนาดและเวลาแก้ไขตรงกัน ดำเนินการต่อแบบดีที่สุดเท่าที่ทำได้หรือไม่?",
     "FTPS": "FTPS",
     "FTPS mode:": "โหมด FTPS:",
     "FTPS with implicit TLS": "FTPS แบบ TLS โดยนัย",

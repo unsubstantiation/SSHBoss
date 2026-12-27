@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "Обліковий запис FTP (ACCT):",
     "FTP with explicit TLS (FTPS)": "FTP із явним TLS (FTPS)",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS не може гарантувати, що призначення залишиться незмінним. Під час перейменування тимчасового відправлення файл іншого клієнта може бути перезаписано, навіть якщо перезапис не затверджено. Переривання можуть залишити тимчасовий файл і вимагати повторного підключення. Продовжити?",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP не може заблокувати джерело під час поновлення. Одночасні зміни віддаленого файлу або локального часткового файлу можуть спричинити пошкоджене завантаження, навіть якщо розмір і час зміни збігаються. Поновити з максимальними зусиллями?",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP не може заблокувати інший бік під час відновлення. Одночасні зміни віддаленого файлу чи часткового файлу можуть створити пошкоджений результат, навіть якщо збігаються розмір і час змінення. Відновити на засадах найкращих зусиль?",
     "FTPS": "FTPS",
     "FTPS mode:": "Режим FTPS:",
     "FTPS with implicit TLS": "FTPS із неявним TLS",

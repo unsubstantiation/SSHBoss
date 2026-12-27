@@ -1654,7 +1654,11 @@ impl QueueManager {
                     let allowed_file = source_meta.is_file() && (*allow_overwrite || flags.append) && !entry.is_dir && !entry.is_symlink;
                     if !allowed_dir && !allowed_file { return Err("Destination changed or merge/overwrite was not approved.".to_string()); }
                 }
-                if !flags.ftp_risky_publish && !flags.append {
+                // A resumed upload continues exactly this partial: the
+                // engine reads it back and compares its bytes with the
+                // local prefix before appending, and discards it when they
+                // differ, so finding it here is the expected case.
+                if !flags.ftp_risky_publish && !flags.append && !flags.resume {
                     if let Some(stage) = sshboss_engine::transfer::remote_stage_path(remote_dest, None) {
                         if session.stat(&stage).await.map_err(|e| e.to_string())?.is_some() {
                             return Err(format!("A partial file already exists at '{stage}'; remove it before retrying."));
@@ -1668,6 +1672,13 @@ impl QueueManager {
                 f.no_clobber = !*allow_overwrite && !f.append && !f.ftp_risky_publish;
                 if *allow_overwrite && !f.append && session.scheme().is_ssh() {
                     f.sftp_risky_publish = true;
+                    f.no_clobber = false;
+                }
+                // Exclusive creation and staged publication are separate
+                // modes; the engine refuses their combination. A resumed
+                // SFTP upload arrives with staged publication already set
+                // and no_clobber still on (the destination is new).
+                if f.sftp_risky_publish {
                     f.no_clobber = false;
                 }
                 if meta.is_dir() {

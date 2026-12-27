@@ -4,8 +4,10 @@ The Android application uses the same Rust service and interface as the desktop,
 inside the system WebView. It needs Android 8 (API 26) and a WebView that
 supports ES2025; an old device may need a WebView update.
 
-CI builds the application and verifies the signed APK. It does **not** run it on
-an emulator or a device.
+CI builds the application and verifies the signed APK. The **Android
+emulator smoke** workflow (started by hand from the Actions tab) additionally
+builds the debug APK, boots an emulator and runs the emulator harness
+against it. No physical device is tested.
 
 ## Files
 

@@ -35,7 +35,8 @@ impl Default for TauriBridge {
     fn default() -> Self {
         let application_dir = std::env::current_exe()
             .map_err(|error| error.to_string())
-            .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()));
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()))
+            .map(|exe_dir| sshboss_platform::container_file::resolve_application_dir(&exe_dir, &sshboss_platform::default_config_dir()));
         Self::for_desktop_window(CommanderService::application(
             sshboss_platform::default_config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir, None))
     }

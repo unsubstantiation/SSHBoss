@@ -591,13 +591,26 @@ impl CommanderService {
                     return api_error(400, "Upload append is supported only for SFTP and FTP/FTPS sessions.");
                 }
             }
+            let best_effort_resume = flag_field(&body, "accept_best_effort_resume_risk");
             if resume && upload && !tab.is_local {
-                return api_error(400, GUI_UPLOAD_RESUME_UNSUPPORTED);
+                // The engine can continue a staged SFTP upload only after
+                // reading the remote partial back and comparing every byte
+                // with the local file's prefix (the script engine's
+                // `-resume` + `sftpriskypublish` pairing). Nothing pins
+                // either side while the rest uploads, so it needs the same
+                // explicit best-effort approval as an FTP/SFTP download
+                // resume below. Other protocols keep failing closed: their
+                // plain upload has no prefix-verified continuation.
+                if session.as_ref().is_none_or(|s| s.scheme() != sshboss_types::ProtocolScheme::Sftp) {
+                    return api_error(400, GUI_UPLOAD_RESUME_UNSUPPORTED);
+                }
+                if !best_effort_resume {
+                    return ApiReply { status: 409, payload: json!({"success": false, "error": "SFTP upload resume requires confirmation that the remote partial may not match the local file", "best_effort_resume_risk": true}) };
+                }
             }
-            if resume && (upload || tab.is_local || session.as_ref().is_none_or(|s| !(keeps_etags(s.scheme()) || s.scheme().is_ftp() || s.scheme() == sshboss_types::ProtocolScheme::Sftp))) {
+            if resume && (tab.is_local || session.as_ref().is_none_or(|s| !(keeps_etags(s.scheme()) || s.scheme().is_ftp() || s.scheme() == sshboss_types::ProtocolScheme::Sftp))) {
                 return api_error(400, "Verified resume is supported only for SFTP, FTP/FTPS, WebDAV, and S3 file downloads and remote-to-local moves.");
             }
-            let best_effort_resume = flag_field(&body, "accept_best_effort_resume_risk");
             if resume && !upload && !tab.is_local && session.as_ref().is_some_and(|s| matches!(s.scheme(), sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Ftp | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes)) && !best_effort_resume {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "FTP/SFTP resume requires confirmation of source-change risk", "best_effort_resume_risk": true}) };
             }
@@ -763,6 +776,9 @@ impl CommanderService {
             // A different item appearing later must not inherit that approval.
             let allow_overwrite = overwrite == "overwrite" && exists && !is_dir && !append;
             if resume && allow_overwrite { return api_error(400, "Verified resume requires a new local destination."); }
+            if resume && upload && !tab.is_local && is_dir {
+                return api_error(400, "Upload resume is supported only for individual files.");
+            }
             let mut flags = sshboss_engine::transfer::TransferFlags::default();
             flags.resume = resume;
             flags.allow_best_effort_resume = best_effort_resume;
@@ -788,6 +804,8 @@ impl CommanderService {
             };
             flags.eol_override = matched_preset.as_ref().and_then(|p| p.eol);
             flags.ftp_risky_publish = is_ftp_upload && !append && ftp_risk_accepted;
+            flags.sftp_risky_publish = resume && upload && !tab.is_local
+                && session.as_ref().is_some_and(|s| s.scheme() == sshboss_types::ProtocolScheme::Sftp);
             flags.merge_directories = is_dir && exists && merge_names.contains(name);
             let is_scp_sess = session.as_ref().is_some_and(|s| matches!(s.scheme(), sshboss_types::ProtocolScheme::Scp | sshboss_types::ProtocolScheme::Ssh));
             flags.resume_support = if is_scp_sess && !explicit_resume_support {
@@ -807,7 +825,7 @@ impl CommanderService {
                     .and_then(Value::as_bool)
                     .or_else(|| matched_preset.as_ref().and_then(|p| p.preserve_time_dirs))
                     .unwrap_or(false);
-            if (!upload && move_item && !tab.is_local) || resume {
+            if (!upload && move_item && !tab.is_local) || (resume && !upload) {
                 let sess = session.as_ref().unwrap();
                 match sess.scheme() {
                     sshboss_types::ProtocolScheme::S3 => {

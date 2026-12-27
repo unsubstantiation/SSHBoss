@@ -10,6 +10,7 @@ the backup password somewhere else.
 | Platform | Location |
 | --- | --- |
 | Linux, Windows | `sshboss.dat` beside the executable, lock file `sshboss.dat.lock` |
+| Linux, Windows (installed, executable directory not writable and no vault beside it yet) | `sshboss.dat` in a `vault` subdirectory of the configuration directory |
 | Android | `sshboss.dat` in the application's private directory, with the same lock file |
 
 The vault holds sites, passwords, private keys, host keys, workspaces, bookmarks,
@@ -47,7 +48,9 @@ copy does not open on another device or after uninstall — use a
 ## Moving the application
 
 Close every window, then move the executable and `sshboss.dat` together to
-another trusted, writable directory and check the copy's permissions. On Linux
+another trusted, writable directory and check the copy's permissions. (An
+installed build whose vault fell back to the configuration directory moves
+by backup instead: that `sshboss.dat` is not beside the executable.) On Linux
 and Windows a copy of `sshboss.dat` is a complete encrypted backup; changing the
 vault password does not change existing copies' passwords.
 

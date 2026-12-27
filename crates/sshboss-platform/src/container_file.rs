@@ -78,6 +78,45 @@ impl Drop for ContainerFile {
     }
 }
 
+/// Choose the directory that holds `sshboss.dat`.
+///
+/// The portable layout keeps the vault beside the executable, and an
+/// existing vault there always wins - even in a now-read-only directory,
+/// where opening it must fail loudly instead of silently starting over
+/// with an empty vault elsewhere. Only a first run whose executable
+/// directory cannot be written to (an installed package under `/usr/bin`,
+/// say) falls back to a `vault` subdirectory of the configuration
+/// directory; the fallback directory is created private here because the
+/// container lock canonicalizes its parent. A failed probe for any other
+/// reason (missing directory, transient error) also takes the fallback,
+/// where the ordinary creation errors remain loud.
+pub fn resolve_application_dir(exe_dir: &Path, config_dir: &Path) -> PathBuf {
+    if exe_dir.join("sshboss.dat").is_file() || probe_writable(exe_dir) {
+        return exe_dir.to_path_buf();
+    }
+    let fallback = config_dir.join("vault");
+    let _ = crate::create_private_dir(&fallback);
+    fallback
+}
+
+/// Whether `dir` accepts a new file right now, proven by creating one
+/// and removing it again. Permission bits alone would lie under ACLs,
+/// capabilities and root, so the probe is the fact itself.
+fn probe_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(
+        ".sshboss-write-probe-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_file) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 impl ContainerFile {
     /// Acquire the stable sidecar lock without altering or creating the parent.
     pub fn try_acquire(path: &Path) -> Result<Self, PlatformError> {
@@ -283,6 +322,58 @@ mod tests {
     /// The plaintext at `path`, opened as a new process would.
     fn contents(path: &Path, password: &str) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
         ContainerFile::try_acquire(path)?.unlock(password).map(|(_, plaintext)| plaintext)
+    }
+
+    #[test]
+    fn application_dir_stays_beside_a_writable_executable() {
+        let dir = std::env::temp_dir().join(format!("sshboss-appdir-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let config = dir.join("config");
+        assert_eq!(resolve_application_dir(&dir, &config), dir);
+        // The probe file is removed again; nothing is left behind.
+        assert!(!config.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn application_dir_falls_back_when_executable_dir_is_missing() {
+        let base = std::env::temp_dir().join(format!("sshboss-appdir-{}-{}", std::process::id(), rand::random::<u64>()));
+        let exe_dir = base.join("no-such-bin");
+        let config = base.join("config");
+        let resolved = resolve_application_dir(&exe_dir, &config);
+        assert_eq!(resolved, config.join("vault"));
+        assert!(resolved.is_dir(), "the fallback directory must exist for the container lock");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn application_dir_fallback_respects_existing_vault_and_readonly_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = std::env::temp_dir().join(format!("sshboss-appdir-{}-{}", std::process::id(), rand::random::<u64>()));
+        let exe_dir = base.join("bin");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let config = base.join("config");
+        // An existing vault wins even when the directory is read-only:
+        // falling back would silently present a different, empty vault.
+        std::fs::write(exe_dir.join("sshboss.dat"), b"existing").unwrap();
+        std::fs::set_permissions(&exe_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(resolve_application_dir(&exe_dir, &config), exe_dir);
+        std::fs::set_permissions(&exe_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(exe_dir.join("sshboss.dat")).unwrap();
+        std::fs::set_permissions(&exe_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if probe_writable(&exe_dir) {
+            // Root (or a capability) ignores the mode bits; the fallback
+            // is unreachable here and the writable answer is correct.
+            std::fs::set_permissions(&exe_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let resolved = resolve_application_dir(&exe_dir, &config);
+        assert_eq!(resolved, config.join("vault"));
+        assert!(resolved.is_dir());
+        std::fs::set_permissions(&exe_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

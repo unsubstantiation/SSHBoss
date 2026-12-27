@@ -572,6 +572,10 @@ mod tests {
                 assert_eq!(bypass.status, 400);
                 assert_eq!(bypass.payload["error"], "The configured SSH tunnel must not be bypassed.");
             }
+            // The fixture clears `ready` at session start and re-touches
+            // it once this session's window holds focus; remove any older
+            // session's file so the wait below synchronizes on this one.
+            let _ = std::fs::remove_file("/tmp/sshboss-live-rdp/ready");
             let opened = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
                 "width":800, "height":600, "tls_only":true, "ca_pem":ca, "via_ssh":via_ssh
@@ -601,6 +605,14 @@ mod tests {
                 }
             }).await.expect("timed out receiving xrdp frame through service");
             assert_eq!(pixels.len(), 800 * 600 * 4);
+            // A frame can arrive before the fixture window is focused;
+            // keys sent then are lost. Wait for this session's focus.
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if std::path::Path::new("/tmp/sshboss-live-rdp/ready").exists() { break; }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.expect("timed out waiting for the xrdp fixture window to take focus");
             let (code, key) = if via_ssh { ("KeyC", "c") } else { ("KeyB", "b") };
             for (code, key, down) in [(code, key, true), (code, key, false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
                 let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
@@ -611,7 +623,7 @@ mod tests {
             }
             tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
-                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == if via_ssh { b"abc".as_slice() } else { b"ab".as_slice() }) { break; }
+                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == if via_ssh { b"c".as_slice() } else { b"b".as_slice() }) { break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }).await.expect("service keyboard input did not reach the xrdp desktop");
