@@ -2,12 +2,13 @@
 //! The fixture uses verified TLS-only mode, not NLA; never use its credentials elsewhere.
 use std::time::Duration;
 use std::sync::Arc;
-use sshboss_proto::rdp_connector::{desktop_config, negotiate, RdpConnection};
+use sshboss_proto::rdp_connector::{
+    desktop_config, negotiate_with_channels, NegotiateFailure, RdpChannelOptions, RdpConnection,
+};
 use sshboss_proto::rdp_input::RdpInputTranslator;
 use sshboss_proto::rdp_session::{RdpSession, RdpUpdate};
 use sshboss_proto::rdp_transport::{self, RdpRoute};
 use sshboss_proto::ssh::{SshConnectConfig, SshConnection};
-use sshboss_proto::ProtoError;
 use zeroize::Zeroizing;
 use serde_json::json;
 
@@ -33,11 +34,11 @@ fn fixture_diagnostics() -> String {
     out
 }
 
-async fn connect(host: &str, ca: Option<&[u8]>, tls_only: bool) -> Result<RdpConnection, ProtoError> {
+async fn connect(host: &str, ca: Option<&[u8]>, tls_only: bool) -> Result<RdpConnection, NegotiateFailure> {
     let stream = rdp_transport::connect(host, 3389, RdpRoute::Direct, Duration::from_secs(10)).await?;
     let mut config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     if tls_only { config.enable_tls = true; config.enable_credssp = false; config.autologon = true; }
-    negotiate(stream, config, ca, Duration::from_secs(60)).await
+    negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, ca, Duration::from_secs(60)).await
 }
 
 #[tokio::test]
@@ -110,12 +111,12 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     let ssh_stream = rdp_transport::connect("localhost", 3389, RdpRoute::Ssh(jump.clone()), Duration::from_secs(10)).await.expect("open SSH channel to xrdp");
     let mut tls_config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     tls_config.enable_tls = true; tls_config.enable_credssp = false; tls_config.autologon = true;
-    assert!(negotiate(ssh_stream, tls_config, Some(&ca), Duration::from_secs(30)).await.is_err(),
+    assert!(negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, Some(&ca), Duration::from_secs(30)).await.is_err(),
         "SSH must not replace the RDP certificate identity");
     let ssh_stream = rdp_transport::connect("127.0.0.1", 3389, RdpRoute::Ssh(jump.clone()), Duration::from_secs(10)).await.expect("open verified SSH channel to xrdp");
     let mut tls_config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     tls_config.enable_tls = true; tls_config.enable_credssp = false; tls_config.autologon = true;
-    let connection = negotiate(ssh_stream, tls_config, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS over SSH to xrdp");
+    let connection = negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS over SSH to xrdp");
     let mut session = RdpSession::new(connection);
     let frame = match tokio::time::timeout(Duration::from_secs(60), async {
         loop {

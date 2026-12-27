@@ -56,9 +56,9 @@ rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "socks"] }
 roxmltree = "0.21"
-# russh 0.66 feature-gates algorithms that were always built in 0.65.
+# russh feature-gates algorithms that were always built in 0.65.
 # Keep the existing ring backend, key formats and negotiated algorithms.
-russh = { version = "0.66.1", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
     "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa",
     "key-encryption", "hash-sha1",

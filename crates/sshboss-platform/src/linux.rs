@@ -52,14 +52,20 @@ mod desktop_session_tests {
 
 }
 
-pub fn default_config_dir() -> PathBuf {
+/// Per-user configuration base: `$XDG_CONFIG_HOME`, else `~/.config`.
+pub fn user_config_base() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("sshboss");
+        return Some(PathBuf::from(xdg));
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".config").join("sshboss");
-    }
-    std::env::temp_dir().join("sshboss")
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".config"))
+}
+
+pub fn default_config_dir() -> PathBuf {
+    user_config_base()
+        .map(|base| base.join("sshboss"))
+        .unwrap_or_else(|| std::env::temp_dir().join("sshboss"))
 }
 
 pub fn list_roots() -> Vec<LocalRootEntry> {

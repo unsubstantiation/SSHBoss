@@ -15,7 +15,6 @@ base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 futures-core.workspace = true
-http.workspace = true
 ironrdp-connector = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
@@ -51,6 +50,7 @@ zeroize.workspace = true
 tempfile = "3"
 sshboss-test-support.workspace = true
 axum.workspace = true
+http.workspace = true
 serde_json.workspace = true
 
 [lints]

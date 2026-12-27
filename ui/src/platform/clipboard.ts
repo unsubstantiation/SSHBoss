@@ -58,6 +58,20 @@ export async function copyTextToClipboard(
 }
 
 /**
+ * Copies through the shared core global (`SSHBossCore.copyTextToClipboard`), so
+ * every app runs the same native-first copy chain. Answers `false` when the page
+ * has not installed the core.
+ */
+export async function copyTextThroughCore(
+  text: string,
+  host: unknown = typeof window !== 'undefined' ? window : undefined,
+  options?: ClipboardCopyOptions,
+): Promise<boolean> {
+  const core = (host as { SSHBossCore?: { copyTextToClipboard?: typeof copyTextToClipboard } } | null | undefined)?.SSHBossCore;
+  return core?.copyTextToClipboard ? core.copyTextToClipboard(text, host, options) : false;
+}
+
+/**
  * Writes through a controller's injected clipboard writer (the test seam every
  * controller receives via `hostClipboard`), answering whether the text reached
  * the clipboard. A missing writer or a rejected write answers `false` instead

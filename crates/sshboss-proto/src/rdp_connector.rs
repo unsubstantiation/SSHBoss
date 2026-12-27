@@ -95,7 +95,7 @@ impl Default for RdpChannelOptions {
 }
 
 impl RdpChannelOptions {
-    /// Channels-off variant preserving the legacy [`negotiate`] behavior.
+    /// Channels-off variant: no clipboard, audio, drives, or EGFX.
     pub fn desktop_only() -> Self {
         Self {
             clipboard: false,
@@ -232,9 +232,13 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
         client_build: 0,
         client_name: "SSHBoss".to_owned(),
         client_dir: String::new(),
-        platform: if cfg!(target_os = "windows") { MajorPlatformType::WINDOWS }
-                  else if cfg!(target_os = "android") { MajorPlatformType::ANDROID }
-                  else { MajorPlatformType::UNIX },
+        platform: match sshboss_platform::host_platform() {
+            sshboss_types::HostPlatform::Windows => MajorPlatformType::WINDOWS,
+            sshboss_types::HostPlatform::Android => MajorPlatformType::ANDROID,
+            sshboss_types::HostPlatform::Linux | sshboss_types::HostPlatform::Unknown => {
+                MajorPlatformType::UNIX
+            }
+        },
         // Server pointer updates are processed and software-rendered into
         // the framebuffer (see `pointer_software_rendering` below), so the
         // viewer shows the server's cursor shapes instead of only the
@@ -553,38 +557,23 @@ pub async fn negotiate_with_channels(
     }
 }
 
-/// Legacy channels-off negotiation kept for existing callers and tests.
-/// A redirection is logged and reported as an error instead of followed.
-pub async fn negotiate(
-    stream: RdpStream,
-    config: Config,
-    additional_ca: Option<&[u8]>,
-    timeout: Duration,
-) -> Result<RdpConnection, ProtoError> {
-    match negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, additional_ca, timeout).await {
-        Ok(connection) => Ok(connection),
-        Err(NegotiateFailure::Failed(error)) => Err(error),
-        Err(NegotiateFailure::Redirected(redirect)) => {
-            warn!(
-                session_id = redirect.session_id,
-                target = redirect.target_host.as_deref().unwrap_or("(same server)"),
-                "RDP server redirection not followed by the legacy negotiate path"
-            );
-            Err(ProtoError::Transport(format!(
-                "RDP server redirected the session to {} (session {}); reconnect through the viewer to follow it.",
-                redirect.target_host.as_deref().unwrap_or("the same server"),
-                redirect.session_id
-            )))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rdp_transport::{self, RdpRoute};
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
+
+    /// Desktop-only negotiation without a redirect target: the shape every
+    /// unit test here needs. `additional_ca` is passed through unchanged.
+    async fn negotiate_desktop(
+        stream: RdpStream,
+        config: Config,
+        additional_ca: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<RdpConnection, NegotiateFailure> {
+        negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, additional_ca, timeout).await
+    }
 
     #[tokio::test]
     async fn nla_negotiation_times_out_and_closes_a_silent_server() {
@@ -598,7 +587,7 @@ mod tests {
         });
         let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
         let config = desktop_config("user".into(), "password".into(), None, 800, 600);
-        assert!(negotiate(stream, config, None, Duration::from_millis(200)).await.is_err());
+        assert!(negotiate_desktop(stream, config, None, Duration::from_millis(200)).await.is_err());
         server.await.unwrap();
     }
 
@@ -609,7 +598,7 @@ mod tests {
         let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
         let (mut socket, _) = listener.accept().await.unwrap();
         let config = desktop_config("user".into(), "password".into(), None, 2049, 1024);
-        assert!(negotiate(stream, config, None, Duration::from_secs(1)).await.is_err());
+        assert!(negotiate_desktop(stream, config, None, Duration::from_secs(1)).await.is_err());
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }
@@ -623,7 +612,7 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
             if tls_only { config.enable_tls = true; config.enable_credssp = false; config.autologon = true; }
-            let negotiation = tokio::spawn(negotiate(stream, config, None, Duration::from_secs(5)));
+            let negotiation = tokio::spawn(negotiate_desktop(stream, config, None, Duration::from_secs(5)));
             let mut header = [0; 4];
             socket.read_exact(&mut header).await.unwrap();
             let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
@@ -650,7 +639,7 @@ mod tests {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
         config.enable_standard_rdp_security = true;
-        assert!(negotiate(stream, config, None, Duration::from_secs(1)).await.is_err());
+        assert!(negotiate_desktop(stream, config, None, Duration::from_secs(1)).await.is_err());
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }
@@ -674,7 +663,7 @@ mod tests {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
         apply_desktop_options(&mut config, Some(8), false);
-        let error = match negotiate(stream, config, None, Duration::from_secs(1)).await {
+        let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
             Ok(_) => panic!("unsupported color depth must be refused before sending data"),
             Err(error) => error.to_string(),
         };

@@ -108,7 +108,7 @@ impl TauriBridge {
     /// platform is a compile-time fact; Android bridge flags are read from the
     /// registered runtime adapters so an absent plugin fails closed.
     fn host_capabilities(&self) -> HostCapabilitiesResponse {
-        let platform = current_host_platform();
+        let platform = sshboss_platform::host_platform();
         let bridges = HostCapabilityBridges {
             saf_trees: self.android.saf_bridge_available(),
             share_intents: self.android.share_bridge_available(),
@@ -159,18 +159,6 @@ struct HostCapabilityBridges {
     share_intents: bool,
     foreground_transfers: bool,
     biometrics: bool,
-}
-
-fn current_host_platform() -> HostPlatform {
-    if cfg!(target_os = "android") {
-        HostPlatform::Android
-    } else if cfg!(target_os = "windows") {
-        HostPlatform::Windows
-    } else if cfg!(target_os = "linux") {
-        HostPlatform::Linux
-    } else {
-        HostPlatform::Unknown
-    }
 }
 
 /// Construct one profile from facts the Rust host owns. This is kept pure so
@@ -1323,7 +1311,7 @@ mod tests {
         assert_eq!(
             reply.payload,
             serde_json::to_value(host_capabilities_for(
-                current_host_platform(),
+                sshboss_platform::host_platform(),
                 registered,
                 sshboss_platform::nx_backends::find_nxproxy().is_some(),
             ))

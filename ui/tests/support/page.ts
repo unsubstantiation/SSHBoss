@@ -1,5 +1,7 @@
 import type { DOMWindow } from 'jsdom';
 
+import * as core from '#core';
+
 /**
  * How the tests see the page's DOM.
  *
@@ -53,6 +55,11 @@ export type PageWindow = {
   /** Reaches the page script's own variables, such as its `state`. */
   eval(source: string): any;
 } & DOMWindow;
+
+/** Installs the shared core global the way the built page's footer does. */
+export function installCoreGlobal(host: object): void {
+  core.installWindowGlobals(host, core);
+}
 
 /** The same document, typed for the tests. */
 export function pageDocument(source: { window: DOMWindow } | Document): PageDocument {

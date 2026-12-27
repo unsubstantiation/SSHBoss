@@ -849,7 +849,7 @@ pub fn parse_gui_session_spec(
         let normalized = security.trim().to_ascii_lowercase();
         if normalized.is_empty() {
             spec.raw_fields.remove("rdp_security");
-        } else if matches!(normalized.as_str(), "auto" | "negotiate" | "nla" | "tls" | "rdp" | "ext") {
+        } else if matches!(normalized.as_str(), "auto" | "nla" | "tls" | "rdp" | "ext") {
             spec.raw_fields.insert("rdp_security".to_string(), normalized);
         } else {
             return Err("RDP security must be auto, nla, tls, rdp, or ext.".to_string());

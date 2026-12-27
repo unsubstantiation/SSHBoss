@@ -374,7 +374,20 @@ impl client::Handler for SshClientHandler {
             &sha256_fp,
             &md5_fp,
         ) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                if let Some(log) = &self.event_logger {
+                    if crate::host_key_accepted_by_md5(
+                        self.pinned_host_key.as_deref(),
+                        self.known_host_key.as_deref(),
+                        &key_type,
+                        &sha256_fp,
+                        &md5_fp,
+                    ) {
+                        log(crate::MD5_PIN_WARNING);
+                    }
+                }
+                Ok(true)
+            }
             Err(Ok(challenge)) => {
                 if let Ok(mut guard) = self.rejection.lock() {
                     *guard = Some(ProtoError::HostKeyChallengeRequired {

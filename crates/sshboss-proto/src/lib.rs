@@ -156,33 +156,54 @@ pub(crate) async fn stream_download_body(
     Ok(transferred)
 }
 
-fn matches_ssh_pin(
+/// Logged when a host key is accepted through an `MD5:` pin. MD5 is a weak
+/// fingerprint, so the connection is still allowed, but the user is told to
+/// pin the SHA256 fingerprint instead.
+pub const MD5_PIN_WARNING: &str = "Host key accepted by an MD5 fingerprint pin. MD5 is weak; pin the SHA256 fingerprint (SHA256:...) instead.";
+
+/// Returns the fingerprint token of one pin entry, or `None` when the entry is
+/// empty or names a different key algorithm than the one observed.
+fn pin_fingerprint_token<'a>(candidate: &'a str, observed_key_type: &str) -> Option<&'a str> {
+    let tokens: Vec<&str> = candidate.split_whitespace().collect();
+    match tokens.as_slice() {
+        [single] => Some(*single),
+        [alg, fp] | [alg, _, fp, ..] => {
+            if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
+                None
+            } else {
+                Some(*fp)
+            }
+        }
+        [] => None,
+    }
+}
+
+/// What kind of pin entry accepted an observed host key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKeyMatch {
+    /// A SHA-256 fingerprint or a public key.
+    Fingerprint,
+    /// A legacy MD5 fingerprint. It is allowed, and the caller must warn.
+    Md5,
+    /// The `*` wildcard entry.
+    Wildcard,
+}
+
+/// Returns what accepted the observed key, if any entry of `pin_spec` matches.
+/// Entries are checked in order, and the first matching entry decides.
+fn ssh_pin_match(
     pin_spec: &str,
     observed_key_type: &str,
     observed_sha256: &str,
     observed_md5: &str,
-) -> bool {
+) -> Option<HostKeyMatch> {
     for candidate in pin_spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let tokens: Vec<&str> = candidate.split_whitespace().collect();
-        let fp_tok = match tokens.as_slice() {
-            [single] => *single,
-            [alg, fp] => {
-                if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
-                    continue;
-                }
-                *fp
-            }
-            [alg, _bits, fp, ..] => {
-                if !observed_key_type.is_empty() && !alg.eq_ignore_ascii_case(observed_key_type) {
-                    continue;
-                }
-                *fp
-            }
-            [] => continue,
+        let Some(fp_tok) = pin_fingerprint_token(candidate, observed_key_type) else {
+            continue;
         };
 
         if fp_tok == observed_sha256 {
-            return true;
+            return Some(HostKeyMatch::Fingerprint);
         }
         if let Some(rest) = fp_tok
             .strip_prefix("SHA256:")
@@ -192,7 +213,7 @@ fn matches_ssh_pin(
                 .strip_prefix("SHA256:")
                 .is_some_and(|obs| obs == rest.trim_end_matches('='))
             {
-                return true;
+                return Some(HostKeyMatch::Fingerprint);
             }
         }
         if !observed_md5.is_empty() {
@@ -204,11 +225,32 @@ fn matches_ssh_pin(
                 .strip_prefix("MD5:")
                 .is_some_and(|obs| obs.eq_ignore_ascii_case(norm_md5))
             {
-                return true;
+                return Some(HostKeyMatch::Md5);
             }
         }
     }
-    false
+    None
+}
+
+/// True when the host key that [`evaluate_host_key_extended`] accepts was
+/// accepted by an MD5 entry, so the caller can log [`MD5_PIN_WARNING`].
+/// It follows the evaluator's order: an explicit pin decides alone, and the
+/// known-hosts entry is consulted only when no pin is set. Both pinned and
+/// known-hosts entries may be written with or without the `MD5:` prefix.
+pub fn host_key_accepted_by_md5(
+    pinned: Option<&str>,
+    known_hosts_match: Option<&str>,
+    observed_key_type: &str,
+    observed_sha256: &str,
+    observed_md5: &str,
+) -> bool {
+    let decisive = match pinned.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pin) => ssh_pin_match(pin, observed_key_type, observed_sha256, observed_md5),
+        None => known_hosts_match.and_then(|existing| {
+            ssh_pin_match(existing, observed_key_type, observed_sha256, observed_md5)
+        }),
+    };
+    decisive == Some(HostKeyMatch::Md5)
 }
 
 /// Extended SSH host-key evaluator supporting SHA-256, legacy MD5, and
@@ -230,7 +272,7 @@ pub fn evaluate_host_key_extended(
         if lower == "*" || lower == "acceptnew" || lower == "any" || lower == "none" {
             return Err(Err(ProtoError::WeakHostKeyPolicy(pin.to_string())));
         }
-        if matches_ssh_pin(pin, observed_key_type, observed_sha256, observed_md5) {
+        if ssh_pin_match(pin, observed_key_type, observed_sha256, observed_md5).is_some() {
             return Ok(());
         }
         return Err(Ok(HostKeyChallenge {
@@ -245,7 +287,7 @@ pub fn evaluate_host_key_extended(
 
     match known_hosts_match {
         Some(existing)
-            if matches_ssh_pin(existing, observed_key_type, observed_sha256, observed_md5) =>
+            if ssh_pin_match(existing, observed_key_type, observed_sha256, observed_md5).is_some() =>
         {
             Ok(())
         }
@@ -711,6 +753,43 @@ mod tests {
         .expect("challenge payload");
         assert_eq!(mismatched.role, "destination");
         assert_eq!(mismatched.state, "changed");
+
+        // MD5 pins still work, and the warning helper reports them.
+        let md5_pin = "ssh-ed25519 255 MD5:AA:BB:CC:DD";
+        assert!(evaluate_host_key_extended(
+            1,
+            "destination",
+            "legacy.internal",
+            22,
+            Some(md5_pin),
+            None,
+            "ssh-ed25519",
+            "SHA256:modern",
+            "MD5:aa:bb:cc:dd",
+        )
+        .is_ok());
+        assert!(host_key_accepted_by_md5(Some(md5_pin), None, "ssh-ed25519", "SHA256:modern", "MD5:aa:bb:cc:dd"));
+        assert!(!host_key_accepted_by_md5(Some(md5_pin), None, "ssh-ed25519", "SHA256:modern", "MD5:11:22:33:44"));
+        assert!(!host_key_accepted_by_md5(Some(md5_pin), None, "ssh-rsa", "SHA256:modern", "MD5:aa:bb:cc:dd"));
+        assert!(!host_key_accepted_by_md5(Some(md5_pin), None, "ssh-ed25519", "SHA256:modern", ""));
+        // A known-hosts MD5 entry is accepted and warned about when no pin is set.
+        assert!(evaluate_host_key_extended(
+            1,
+            "destination",
+            "legacy.internal",
+            22,
+            None,
+            Some(md5_pin),
+            "ssh-ed25519",
+            "SHA256:modern",
+            "MD5:aa:bb:cc:dd",
+        )
+        .is_ok());
+        assert!(host_key_accepted_by_md5(None, Some(md5_pin), "ssh-ed25519", "SHA256:modern", "MD5:aa:bb:cc:dd"));
+        // A pin decides alone: a matching SHA-256 pin does not warn, even if the known-hosts entry is MD5.
+        assert!(!host_key_accepted_by_md5(Some("SHA256:modern"), Some(md5_pin), "ssh-ed25519", "SHA256:modern", "MD5:aa:bb:cc:dd"));
+        // An MD5 entry without the prefix is still an MD5 match, so it warns too.
+        assert!(host_key_accepted_by_md5(Some("ssh-ed25519 aa:bb:cc:dd"), None, "ssh-ed25519", "SHA256:modern", "MD5:aa:bb:cc:dd"));
 
         assert!(evaluate_host_key_extended(
             1,

@@ -30,9 +30,7 @@ pub(crate) fn read_session_import(source: &str, raw_path: &str) -> Result<(PathB
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())).map(PathBuf::from);
     let config_base = || -> Result<PathBuf, String> {
-        std::env::var_os(if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_HOME" })
-            .filter(|value| !value.is_empty()).map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|home| home.join(".config")))
+        sshboss_platform::user_config_base()
             .ok_or_else(|| "Cannot determine the configuration directory.".to_string())
     };
     let path = if raw_path.trim().is_empty() {

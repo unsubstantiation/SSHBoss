@@ -13,7 +13,7 @@ import {
   encodePaste,
 } from '#core';
 import type { TerminalFrame, TransportClient } from '#core';
-import { fakeContext, nodeGlobals, pageDocument } from './support/page.ts';
+import { fakeContext, installCoreGlobal, nodeGlobals, pageDocument } from './support/page.ts';
 
 /** A recorded drawing call: the context method, its arguments, then the fill style. */
 type DrawCall = [method: string, ...args: any[]];
@@ -355,6 +355,8 @@ function installDom() {
     pretendToBeVisual: true,
     url: 'https://tauri.localhost/',
   });
+  // Terminal copy and paste reach the native clipboard through the core global.
+  installCoreGlobal(dom.window);
   const { canvas, context, calls } = fakeCanvas();
   dom.window.HTMLCanvasElement.prototype.getContext = fakeContext(() => context);
   globalThis.document = dom.window.document;

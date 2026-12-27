@@ -14,7 +14,7 @@ import {
   installerScriptToolbarState,
   requestInstallerScriptSave,
 } from '../platform/installer-script.js';
-import { copyTextToClipboard } from '../platform/clipboard.js';
+import { copyTextThroughCore } from '../platform/clipboard.js';
 import { actionHandler, delegateEvent } from '../platform/delegated-events.js';
 import {
   hostConfirm,
@@ -145,7 +145,7 @@ export function bindRemoteDesktopSelectionInputs(
   return delegateEvent(root, 'input', '[data-remote-desktop-selection-input]', () => onSelectionChanged());
 }
 
-export type RemoteDesktopChangeAction = 'selection' | 'kind' | 'xfce';
+export type RemoteDesktopChangeAction = 'selection' | 'kind' | 'backend' | 'xfce';
 
 /** Bind Remote Desktop select/checkbox changes through typed callbacks. */
 export function bindRemoteDesktopChangeActions(
@@ -1082,7 +1082,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
 
   async function receiveX2GoClipboard(text: string): Promise<void> {
     try {
-      await copyTextToClipboard(text, getWin(), { textareaFallback: false });
+      await copyTextThroughCore(text, getWin(), { textareaFallback: false });
     } catch (_) { /* Clipboard permissions can be unavailable in a WebView. */ }
   }
 

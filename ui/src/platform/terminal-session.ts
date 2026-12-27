@@ -15,8 +15,7 @@
  */
 
 import type { TransportClient } from '../transport/client.js';
-import { readNativeClipboardText } from '../transport/index.js';
-import { copyTextToClipboard } from './clipboard.js';
+import { copyTextThroughCore } from './clipboard.js';
 import type { TerminalFrame, TerminalModes } from './terminal.js';
 import { TerminalRenderer } from './terminal.js';
 import { TerminalInput, type TerminalKeyEvent } from './terminal-input.js';
@@ -930,7 +929,7 @@ export class TerminalSession {
   private async writeClipboard(text: string): Promise<void> {
     const doc = this.renderer.element.ownerDocument;
     const win = doc?.defaultView;
-    const copied = await copyTextToClipboard(text, win);
+    const copied = await copyTextThroughCore(text, win);
     if (!copied) throw new Error('Cannot copy terminal text to the clipboard.');
   }
 
@@ -976,7 +975,9 @@ export class TerminalSession {
     const doc = this.renderer.element.ownerDocument;
     const win = doc?.defaultView;
 
-    const nativeText = await readNativeClipboardText(win);
+    // Read through the shared core global so every app shares one clipboard path.
+    const core = (win as (Window & { SSHBossCore?: { readNativeClipboardText?: (host: unknown) => Promise<string | null> } }) | undefined)?.SSHBossCore;
+    const nativeText = core?.readNativeClipboardText ? await core.readNativeClipboardText(win) : null;
     if (nativeText !== null && nativeText.length > 0) {
       return nativeText;
     }

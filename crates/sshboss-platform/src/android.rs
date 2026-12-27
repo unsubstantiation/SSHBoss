@@ -174,10 +174,16 @@ pub fn default_config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SSHBOSS_ANDROID_FILES_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join("config");
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".config").join("sshboss");
-    }
-    std::env::temp_dir().join("sshboss")
+    user_config_base()
+        .map(|base| base.join("sshboss"))
+        .unwrap_or_else(|| std::env::temp_dir().join("sshboss"))
+}
+
+/// Per-user configuration base on Android: `$HOME/.config`.
+pub fn user_config_base() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".config"))
 }
 
 pub fn app_files_dir() -> PathBuf {
