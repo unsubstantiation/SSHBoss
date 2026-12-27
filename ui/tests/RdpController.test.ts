@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { createRemoteDesktopController, RdpServiceViewer } from '#core';
+import { createRemoteDesktopController } from '#core';
 import type { RdpServiceApi, RemoteDesktopTabLike } from '#core';
 import { fakeContext, pageDocument } from './support/page.ts';
 
@@ -19,7 +19,6 @@ function setup(api: RdpServiceApi, session: RemoteDesktopTabLike['session'] = {p
     createImageData: (w: number, h: number) => ({data: new Uint8ClampedArray(w * h * 4)}),
     putImageData: (image: ImageData) => painted.push([...image.data]),
   }));
-  dom.window.SSHBossCore = {RdpServiceViewer};
   const controller = createRemoteDesktopController({
     $, t: key => key, state: {tabs: [{id: 7, name: 'test', session}]},
     hostCaps: () => ({platform: 'android'}), setScriptEditorValue() {}, getScriptEditorValue: () => '',
