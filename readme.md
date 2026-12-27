@@ -3,12 +3,12 @@
 # SSHBoss
 
 SSHBoss is an experimental, noncommercial file-transfer client for Linux, Windows
-and Android: local and remote panes, saved sites, a transfer queue,
-synchronization, a remote editor, an SSH terminal and a Linux server monitor.
+and Android: local and remote panes, saved sites, a transfer queue, synchronization,
+a remote editor, an SSH terminal and a Linux server monitor.
 
-**It is not ready for production transfers.** A failed or cancelled transfer can
-leave partial files or duplicates. Read [transfers](docs/transfers.md) before you
-move, mirror or delete anything important.
+**Not ready for production transfers.** A failed or cancelled transfer can leave
+partial files or duplicates. Read [transfers](docs/transfers.md) before moving,
+mirroring or deleting anything important.
 
 | Protocol | Support |
 | --- | --- |
@@ -35,20 +35,19 @@ move, mirror or delete anything important.
 ## Run
 
 Extract `sshboss-windows-YY-MM-DD-HH.zip` or `sshboss-debian-YY-MM-DD-HH.zip` to a
-**writable folder you trust** and run `sshboss/sshboss-gui` (`.exe` on Windows).
-There is no installer. Windows needs the WebView2 runtime; Linux needs
+**writable folder you trust**, then run `sshboss/sshboss-gui` (`sshboss-gui.exe` on
+Windows). There is no installer. Windows needs the WebView2 runtime. Linux needs
 [a few libraries](docs/build-and-release.md#debian-and-portable-linux). Keep the
-WebView up to date. The Android build needs WebView 139 or newer
-(see [docs/android.md](docs/android.md)).
+WebView up to date. The Android build needs WebView 139 or newer.
 
 The first start creates the vault `sshboss.dat` beside the executable. Keep them
-together and back the vault up. (An installed build in a read-only location
-with no vault beside it yet keeps it in a `vault` subdirectory of the
-configuration directory instead.)
+together and back the vault up. If an installed build's folder is not writable and
+holds no vault, the vault goes in a `vault` subdirectory of the configuration
+directory instead.
 
-Other settings live in `~/.config/sshboss` (Linux), `%APPDATA%\SSHBoss` (Windows)
-or app-private storage (Android); `SSHBOSS_CONFIG_DIR` overrides the location.
-**Actions** in the top bar, or Ctrl+Shift+P, searches every command.
+Settings live in `$XDG_CONFIG_HOME/sshboss` (default `~/.config/sshboss`) on Linux,
+`%APPDATA%\SSHBoss` on Windows, or app-private storage on Android. `SSHBOSS_CONFIG_DIR`
+overrides the location. Press **Actions** (top bar, or Ctrl+Shift+P) to search every command.
 
 ```sh
 sshboss-gui                                  # open the window
@@ -60,8 +59,8 @@ sshboss-gui --uninstall-url-handlers         # Windows only
 sshboss-gui --shell-upload FILE...           # stage files for upload; must come last
 ```
 
-`--help` lists the rest. The upload action works in Dolphin, GNOME Files, Nemo and
-the Windows *Send To* menu; it only stages files — you confirm in the window.
+`--help` lists the rest. The upload action works in Dolphin, GNOME Files, Nemo and the
+Windows *Send To* menu. It only stages files; you confirm in the window.
 
 ## Build
 
@@ -69,7 +68,7 @@ Install Rust 1.100.1 and Node.js 26 with npm, plus:
 
 - **Debian:** `pkg-config cmake libwebkit2gtk-4.1-dev libgtk-3-dev
   libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libasound2-dev`
-  (optional runtime: `fprintd` for fingerprint unlock)
+  (optional at runtime: `fprintd`, for fingerprint unlock)
 - **Windows:** MSVC build tools and the WebView2 runtime
 
 ```sh
@@ -78,7 +77,7 @@ npm --prefix ui run build
 cargo build --locked --release -p sshboss-tauri --features native-shell
 ```
 
-Result: `target/release/sshboss-gui`. To test:
+The result is `target/release/sshboss-gui`. To test:
 
 ```sh
 cargo test --locked --workspace --all-targets
