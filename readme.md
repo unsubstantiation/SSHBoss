@@ -15,7 +15,7 @@ move, mirror or delete anything important.
 | SSH, SFTP, SCP | Keys, passwords, jump hosts, Kerberos on Linux and Windows |
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
-| RDP, X2Go (KDrive) | Built-in viewers, experimental |
+| RDP, X2Go (KDrive, NX) | Built-in viewers, experimental |
 
 ## Documentation
 
@@ -41,7 +41,9 @@ There is no installer. Windows needs the WebView2 runtime; Linux needs
 WebView up to date (SSHBoss needs ES2025).
 
 The first start creates the vault `sshboss.dat` beside the executable. Keep them
-together and back the vault up.
+together and back the vault up. (An installed build in a read-only location
+with no vault beside it yet keeps it in a `vault` subdirectory of the
+configuration directory instead.)
 
 Other settings live in `~/.config/sshboss` (Linux), `%APPDATA%\SSHBoss` (Windows)
 or app-private storage (Android); `SSHBOSS_CONFIG_DIR` overrides the location.

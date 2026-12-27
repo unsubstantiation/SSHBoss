@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "FTP アカウント（ACCT）:",
     "FTP with explicit TLS (FTPS)": "明示的 TLS 付き FTP（FTPS）",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS では、宛先が変更されないことを保証できません。上書きが承認されていなくても、一時アップロードの名前変更時に別のクライアントのファイルが上書きされる可能性があります。中断すると一時ファイルが残り、再接続が必要になる場合があります。続けますか？",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP では再開中に送信元をロックできません。リモートファイルまたはローカル部分ファイルへの同時変更により、サイズと更新日時が一致していても破損したダウンロードが生じる可能性があります。ベストエフォートで再開しますか？",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP は再開中に相手側をロックできません。リモート ファイルまたは部分ファイルへの同時変更により、サイズと変更時刻が一致していても結果が破損する可能性があります。ベストエフォートで再開しますか?",
     "FTPS": "FTPS",
     "FTPS mode:": "FTPS モード:",
     "FTPS with implicit TLS": "暗黙的 TLS 付き FTPS",

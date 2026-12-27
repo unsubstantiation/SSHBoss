@@ -53,7 +53,7 @@ export function transferRiskMessage(t: TranslateFn, risk: TransferRiskFlag): str
     case 'ftp_rename_risk':
       return t("FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?");
     case 'best_effort_resume_risk':
-      return t('FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?');
+      return t('FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?');
     case 'directory_copy_risk':
       // The backend raises this only for WebDAV-family sources, on both the
       // transfer and the server-to-server endpoints, so one WebDAV-worded

@@ -1,0 +1,102 @@
+name: Android emulator smoke
+
+# Manual only: builds the debug APK, boots an emulator and runs the
+# `android-emulator-smoke` harness against it (vault setup, transfers to
+# the loopback test servers, backup/restore). It runs on dispatch rather
+# than on every master push because emulator provisioning is slow and
+# the harness is still being proven against hosted images; the signed
+# release build in android-build.yml remains the merge-time gate.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  emulator-smoke:
+    name: Android emulator smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install pinned npm
+        run: npm install --global npm@12.2.3 --no-audit --no-fund
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build and test the UI
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
+          [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
+            exit 1
+          }
+          npm ci --prefix ui --no-audit --no-fund
+          cargo build -q --locked -p sshboss-xtask
+          ./target/debug/sshboss-xtask run-cargo-ci npm --prefix ui test
+
+      - name: Configure Maven Central mirror
+        run: ./target/debug/sshboss-xtask configure-gradle-mirror
+
+      - name: Cache Android SDK
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.android
+            ~/Android/Sdk
+          key: android-sdk-${{ runner.os }}-${{ hashFiles('crates/sshboss-xtask/src/android_sdk.rs') }}
+
+      - name: Prepare Android SDK
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-sdk
+
+      - name: Generate Tauri Android project
+        run: |
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask tauri android init --ci --skip-targets-install
+          ./target/debug/sshboss-xtask run-cargo-ci cargo xtask prepare-android-project
+
+      - name: Build the debug APK
+        run: |
+          set -euo pipefail
+          cargo xtask run-cargo-ci cargo xtask tauri android build --ci --debug --apk --target aarch64 --features native-shell
+          cargo xtask run-cargo-ci cargo xtask verify-android-apk --build-type debug
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --action=change
+          ls -l /dev/kvm
+
+      - name: Run the emulator smoke harness
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            set -euo pipefail
+            adb wait-for-device
+            ./target/debug/sshboss-xtask android-emulator-smoke

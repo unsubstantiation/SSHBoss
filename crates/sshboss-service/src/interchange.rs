@@ -152,7 +152,7 @@ pub(crate) const WILDCARD_SSH_HOST_KEYS_UNSUPPORTED: &str =
 pub(crate) const FILE_MASKS_UNSUPPORTED_FOR_MOVES: &str =
     "File masks are not supported for moves.";
 pub(crate) const GUI_UPLOAD_RESUME_UNSUPPORTED: &str =
-    "Upload resume is not supported in the GUI; restart as a fresh upload. Existing remote partial files are not reused or removed.";
+    "Upload resume is supported only for SFTP uploads; restart other uploads as fresh transfers. Existing remote partial files are not reused or removed.";
 pub(crate) const RESUME_OR_APPEND_FILES_ONLY: &str =
     "Resume and append are supported only for individual files.";
 pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =

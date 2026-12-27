@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "FTP खाता (ACCT):",
     "FTP with explicit TLS (FTPS)": "स्पष्ट TLS के साथ FTP (FTPS)",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS गारंटी नहीं दे सकते कि गंतव्य अपरिवर्तित रहेगा। अस्थायी अपलोड का नाम बदलने पर दूसरे क्लाइंट की फ़ाइल अधिलिखित हो सकती है, भले ही कोई अधिलेखन अनुमोदित न हुआ हो। रुकावटों से अस्थायी फ़ाइल रह सकती है और फिर से कनेक्ट करना पड़ सकता है। जारी रखें?",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP फिर से शुरू करते समय स्रोत लॉक नहीं कर सकते। रिमोट फ़ाइल या स्थानीय आंशिक में समवर्ती परिवर्तन आकार और संशोधन समय मेल खाने पर भी भ्रष्ट डाउनलोड बना सकते हैं। सर्वोत्तम प्रयास के आधार पर फिर से शुरू करें?",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP फिर से शुरू करते समय दूसरे पक्ष को लॉक नहीं कर सकता। रिमोट फ़ाइल या आंशिक फ़ाइल में समवर्ती परिवर्तन आकार और परिवर्तन समय मेल खाने पर भी दूषित परिणाम उत्पन्न कर सकते हैं। सर्वोत्तम प्रयास के आधार पर फिर से शुरू करें?",
     "FTPS": "FTPS",
     "FTPS mode:": "FTPS मोड:",
     "FTPS with implicit TLS": "अंतर्निहित TLS के साथ FTPS",

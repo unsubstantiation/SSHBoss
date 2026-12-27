@@ -39,7 +39,7 @@ Downloads go through a private temporary file, then move into place.
 | Path | WebDAV, S3 | FTP, SFTP | Android granted folder |
 | --- | --- | --- | --- |
 | Download | Needs a strong ETag and conditional requests | Refused unless you approve best effort for that transfer | Refused |
-| Upload in the GUI | Refused | Refused | Refused |
+| Upload in the GUI | Refused | SFTP only, with best-effort approval | Refused |
 | ASCII mode or whole directory | Refused | Refused | Refused |
 
 - A verified resume copies the partial file to a private directory, checks it
@@ -47,9 +47,14 @@ Downloads go through a private temporary file, then move into place.
   yourself. If the check fails, resume is refused.
 - Best-effort FTP/SFTP resume can produce a corrupt file if the source changed,
   even when size and time match.
-- The script engine can resume an acknowledged staged SFTP upload (`-resume`
-  with `sftpriskypublish`): it continues a `.filepart` only after comparing
-  every byte with the local file.
+- An SFTP upload can resume in the GUI (with the same best-effort approval
+  as a download resume) and in the script engine (`-resume` with
+  `sftpriskypublish`): the remote `.filepart` partial is read back and
+  continued only after every byte is compared with the local file's prefix;
+  a partial holding other bytes is discarded and the upload starts over.
+  Nothing pins the partial or the source during the remainder, hence the
+  approval. A file staged out of an Android granted folder is read in full
+  first, so resuming it continues the staged copy.
 
 ## Moves
 
@@ -100,7 +105,7 @@ choose the local, remote or newer side instead.
 | | WebDAV, S3 | Other protocols |
 | --- | --- | --- |
 | Open in the built-in editor | Yes | Yes |
-| Save over the original | Only if unchanged (`If-Match`) | Refused; save under a new name |
+| Save over the original | Only if unchanged (`If-Match`) | Yes, when the server answers a SHA-256 checksum: staged replacement, rechecked before the rename (below) |
 | External editor | Yes | Refused |
 
 - After a save, reload before saving again.
@@ -148,8 +153,8 @@ cancellation at each step — Android changes on a physical device.
 
 The engine also has an encrypted record for S3 uploads up to 16 MiB
 (`upload_operation.rs`, `upload_recovery.rs`); the queue panel can list, compare
-and retire those records, but no public route creates them, and it does not
-provide GUI upload resume.
+and retire those records, but no public route creates them. (GUI upload resume
+exists only for the staged SFTP path above, which is a different mechanism.)
 
 ## Verification
 

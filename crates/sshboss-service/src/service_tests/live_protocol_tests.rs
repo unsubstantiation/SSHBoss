@@ -59,6 +59,46 @@ async fn saved_ftp_session_tries_alternate_after_primary_refuses_connection() {
     server.abort();
 }
 
+#[tokio::test]
+async fn saved_dav_session_tries_alternate_when_primary_refuses_connection() {
+    // A WebDAV connect performs no network I/O, so the fallback decision
+    // comes from the pre-dial probe: a refused primary switches to the
+    // alternate, a reachable primary never does. The alternate endpoint
+    // is a real loopback DAV server because opening the tab still asks
+    // it for the initial directory.
+    use sshboss_test_support::{DavServerConfig, DavTestServer};
+    let dav_server = DavTestServer::start(DavServerConfig::default()).await;
+    let alt_port = dav_server.port();
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = container_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let saved = svc.dispatch(post("/api/sessions/save", json!({"name": "dav-fallback", "session": {
+        "protocol": "dav", "host": "127.0.0.1", "port": dead_port, "username": "testuser", "password": "testpass",
+        "alt_hostname": "127.0.0.1", "alt_port": alt_port, "alt_fallback": true, "initial_dir": "/"
+    }})));
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({"name": "dav-fallback", "site_name": "dav-fallback", "session": {}}))).await;
+    assert_eq!(opened.status, 200, "{}", opened.payload);
+    assert_eq!(opened.payload["tab"]["session"]["host"], "127.0.0.1");
+    assert_eq!(opened.payload["tab"]["session"]["port"], alt_port);
+    let store = SessionStore::load_from_dir(tmp.path(), svc.secret_vault.as_ref()).unwrap();
+    assert_eq!(store.find("dav-fallback").unwrap().port, dead_port, "fallback must not rewrite the saved site");
+    assert!(svc.state.lock().unwrap().logs.iter().any(|entry| entry["text"].as_str().unwrap_or("").contains(&format!("trying alternate host 127.0.0.1:{alt_port}"))));
+
+    // A reachable primary is used as-is: no probe verdict, no switch.
+    let saved = svc.dispatch(post("/api/sessions/save", json!({"name": "dav-primary-up", "session": {
+        "protocol": "dav", "host": "127.0.0.1", "port": alt_port, "username": "testuser", "password": "testpass",
+        "alt_hostname": "127.0.0.1", "alt_port": dead_port, "alt_fallback": true, "initial_dir": "/"
+    }})));
+    assert_eq!(saved.status, 200, "{}", saved.payload);
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({"name": "dav-primary-up", "site_name": "dav-primary-up", "session": {}}))).await;
+    assert_eq!(opened.status, 200, "{}", opened.payload);
+    assert_eq!(opened.payload["tab"]["session"]["port"], alt_port);
+}
+
 #[test]
 fn s3_secrets_are_not_returned_or_saved_as_plaintext() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-secrets-{}", std::process::id()));

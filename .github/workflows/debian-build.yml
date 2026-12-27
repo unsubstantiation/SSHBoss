@@ -178,6 +178,24 @@ jobs:
       - name: Check the package contents
         run: cargo xtask check-deb-contents
 
+      # The release workflow attaches this staging copy to the GitHub
+      # release for the tag; it is the smoke-tested package itself.
+      - name: Stage the binary package
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          cp ../sshboss_*_*.deb target/release/
+          ls -l target/release/*.deb
+
+      - name: Upload the binary package
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: debian-package-staging
+          path: target/release/*.deb
+          if-no-files-found: error
+          archive: false
+
       - name: Install and smoke test the package
         run: |
           set -euo pipefail

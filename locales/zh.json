@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "FTP 账户（ACCT）：",
     "FTP with explicit TLS (FTPS)": "使用显式 TLS 的 FTP（FTPS）",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS 无法保证目标保持不变。临时上传重命名时，另一个客户端的文件可能被覆盖，即使未批准覆盖。中断可能留下临时文件并需要重新连接。继续吗？",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP 在续传时无法锁定源文件。对远程文件或本地残片的并发更改可能产生损坏的下载，即使大小和修改时间一致。尽力续传吗？",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP 在续传时无法锁定另一端。远程文件或部分文件的并发更改即使在大小和修改时间一致时也可能产生损坏的结果。是否按尽力而为方式续传?",
     "FTPS": "FTPS",
     "FTPS mode:": "FTPS 模式：",
     "FTPS with implicit TLS": "使用隐式 TLS 的 FTPS",

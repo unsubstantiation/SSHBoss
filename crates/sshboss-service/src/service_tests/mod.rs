@@ -1172,6 +1172,17 @@ impl MockSession {
                 } else {
                     docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
                 }
+            } else if opts.resume_offset > 0 {
+                // A real offset upload continues the stored object at that
+                // offset; overwriting it with just the remainder would
+                // hide exactly the corruption a resume must not produce.
+                if let Some(existing) = docs.get_mut(path).filter(|doc| !doc.is_dir) {
+                    existing.bytes.truncate(opts.resume_offset.min(existing.bytes.len() as u64) as usize);
+                    existing.bytes.extend_from_slice(&bytes);
+                    existing.mtime = mtime;
+                } else {
+                    docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
+                }
             } else {
                 docs.insert(path.to_string(), MockRemoteDoc { bytes, is_dir: false, mtime });
             }
@@ -1362,6 +1373,23 @@ impl RemoteSession for MockSession {
         let tag = self.editor_etag_override.lock().unwrap().clone().unwrap_or_else(|| Self::ETAG.to_string());
         if etag != tag { return Err(ProtoError::Transport(format!("Remote file '{remote_path}' changed; conditional download refused."))); }
         self.serve(remote_path, opts.resume_offset, sink, progress).await
+    }
+
+    async fn verify_prefix_if_match(
+        &self, remote_path: &str, _etag: &str, prefix_len: u64, total_len: u64,
+        prefix: &mut (dyn AsyncRead + Unpin + Send), _version_id: Option<&str>, _speed_kbytes_per_sec: u32,
+    ) -> Result<(), ProtoError> {
+        use tokio::io::AsyncReadExt as _;
+        let remote = self.bytes_of(remote_path).ok_or_else(|| Self::missing(remote_path))?;
+        if remote.len() as u64 != total_len || prefix_len as usize > remote.len() {
+            return Err(ProtoError::Transport("Remote partial length do not match the expected prefix length.".to_string()));
+        }
+        let mut expected = vec![0u8; prefix_len as usize];
+        prefix.read_exact(&mut expected).await.map_err(|e| ProtoError::Transport(e.to_string()))?;
+        if remote[..prefix_len as usize] != expected[..] {
+            return Err(ProtoError::Transport("Remote partial bytes do not match the local prefix.".to_string()));
+        }
+        Ok(())
     }
 
     async fn dav_stat_with_etag(&self, remote_path: &str) -> Result<(Option<FileEntry>, Option<String>), ProtoError> {

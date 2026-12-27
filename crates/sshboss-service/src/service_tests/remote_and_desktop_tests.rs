@@ -3031,8 +3031,11 @@ async fn upload_resume_contract_refuses_all_protocol_families_without_mutation()
     let partial = sshboss_engine::transfer::remote_stage_path("/source.txt", None).unwrap();
     session.add_file(&partial, b"unowned remote partial");
     let tab = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
+    // SFTP uploads are the one family with a prefix-verified continuation;
+    // their gate and happy path are pinned by
+    // `sftp_upload_resume_requires_best_effort_approval` below.
     for scheme in [ProtocolScheme::Dav, ProtocolScheme::Davs, ProtocolScheme::Webdav,
-        ProtocolScheme::Webdavs, ProtocolScheme::S3, ProtocolScheme::Sftp,
+        ProtocolScheme::Webdavs, ProtocolScheme::S3,
         ProtocolScheme::Ftp, ProtocolScheme::Ftps, ProtocolScheme::Ftpes,
         ProtocolScheme::Scp, ProtocolScheme::Ssh] {
         session.set_scheme(scheme);
@@ -3058,6 +3061,69 @@ async fn upload_resume_contract_refuses_all_protocol_families_without_mutation()
             }
         }
     }
+}
+
+#[tokio::test]
+async fn sftp_upload_resume_requires_best_effort_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    std::fs::create_dir(&local).unwrap();
+    let source = local.join("source.txt");
+    let full: &[u8] = b"0123456789abcdef";
+    std::fs::write(&source, full).unwrap();
+    let svc = container_service(tmp.path().join("cfg"), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let session = Arc::new(MockSession::new());
+    session.set_scheme(ProtocolScheme::Sftp);
+    let partial = sshboss_engine::transfer::remote_stage_path("/source.txt", None).unwrap();
+    session.add_file(&partial, &full[..8]);
+    let tab = insert_remote_tab(&svc, session.clone(), &local.to_string_lossy());
+    let local_dir = local.to_string_lossy().into_owned();
+    macro_rules! upload {
+        ($extra:expr) => {{
+            let mut body = json!({"tab": tab, "direction": "upload", "local_dir": local_dir.clone(),
+                "remote_dir": "/", "names": ["source.txt"], "resume": true});
+            body.as_object_mut().unwrap().extend($extra.as_object().unwrap().clone());
+            svc.dispatch_async(ApiEnvelope {
+                method: "POST".into(), path: "/api/transfer/upload".into(), body,
+            }).await
+        }};
+    }
+
+    // Without the best-effort approval the request stops at the same 409
+    // risk gate a download resume uses, and nothing is queued or touched.
+    let reply = upload!(json!({}));
+    assert_eq!(reply.status, 409, "{}", reply.payload);
+    assert_eq!(reply.payload["best_effort_resume_risk"], json!(true));
+    assert!(svc.queue.snapshot().0.is_empty());
+    assert_eq!(session.bytes_of(&partial).unwrap(), full[..8].to_vec());
+    assert_eq!(session.bytes_of("/source.txt"), None);
+
+    // With approval the verified prefix is continued and published: the
+    // partial is renamed over the destination, not copied or left behind.
+    let reply = upload!(json!({"accept_best_effort_resume_risk": true}));
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    wait_for_task(&svc, "Completed").await;
+    assert_eq!(session.bytes_of("/source.txt").unwrap(), full.to_vec());
+    assert_eq!(session.bytes_of(&partial), None, "the resumed partial must be consumed by the publish rename");
+
+    // A partial holding other bytes is discarded and replaced wholesale;
+    // its content is never spliced with the local file.
+    session.docs.lock().unwrap().remove("/source.txt");
+    session.add_file(&partial, b"XXXXYYYY");
+    let reply = upload!(json!({"accept_best_effort_resume_risk": true}));
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    wait_for_task(&svc, "Completed").await;
+    assert_eq!(session.bytes_of("/source.txt").unwrap(), full.to_vec());
+    assert_eq!(session.bytes_of(&partial), None);
+
+    // Resume onto an existing destination stays refused before queueing,
+    // even when an overwrite was approved for the batch.
+    session.add_file("/source.txt", b"existing destination");
+    let reply = upload!(json!({"accept_best_effort_resume_risk": true, "overwrite": "overwrite"}));
+    assert_eq!(reply.status, 400, "{}", reply.payload);
+    assert_eq!(reply.payload["error"], "Verified resume requires a new local destination.");
+    assert_eq!(session.bytes_of("/source.txt").unwrap(), b"existing destination".to_vec());
 }
 
 #[tokio::test]

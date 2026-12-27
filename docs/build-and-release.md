@@ -24,8 +24,10 @@ replace an existing vault with an empty file.
 
 Each start refreshes a per-user menu entry unless a system-wide entry exists.
 `cargo xtask install-linux` installs a build under `~/.local`. The `.deb`
-package exists **only for testing** and is not published: installed in
-`/usr/bin`, it cannot create its vault as an ordinary user.
+package is attached to GitHub releases (below). Installed in `/usr/bin` it
+cannot write beside the executable, so a first run there keeps its vault in
+a `vault` subdirectory of the configuration directory instead — unless a
+vault already exists beside the executable, which always wins.
 
 ## Windows links
 
@@ -69,8 +71,14 @@ claimed to be reproducible bit for bit.
 
 | When | What runs |
 | --- | --- |
-| Pull request | Rust and interface tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications, dependency audit |
+| Pull request | Rust and interface tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications, an experimental (non-blocking) compile check of the core crates on macOS, dependency audit |
 | Push to `master` | Linux and Windows builds with window tests, the signed Android APK, and the KDrive, xrdp and backup-portability tests |
+| Tag push, or started by hand | **Release** publishing (below); the manual Android emulator smoke ([Android](android.md)) |
 
-The downloads are artifacts of the `master` runs; no workflow creates a GitHub
-release. The workflows in `.github/workflows/` are the reference.
+The downloads are artifacts of the `master` runs. Tagging a commit
+(`v*`) — or starting **Release** by hand with an existing tag — runs
+`.github/workflows/release.yml`, which attaches that commit's master-run
+artifacts (portable bundles, the binary package and, when the run was
+signed, the APK) to a GitHub release. The tag must point at a commit whose
+master builds are green. The workflows in `.github/workflows/` are the
+reference.

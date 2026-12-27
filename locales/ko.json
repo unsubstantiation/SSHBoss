@@ -823,7 +823,7 @@
     "FTP account (ACCT):": "FTP 계정 (ACCT):",
     "FTP with explicit TLS (FTPS)": "명시적 TLS를 사용하는 FTP (FTPS)",
     "FTP/FTPS cannot guarantee that the destination stays unchanged. Another client's file could be overwritten when the temporary upload is renamed, even if no overwrite was approved. Interruptions may leave a temporary file and require reconnecting. Continue?": "FTP/FTPS는 대상이 변경되지 않음을 보장할 수 없습니다. 임시 업로드의 이름을 바꿀 때 덮어쓰기가 승인되지 않았더라도 다른 클라이언트의 파일이 덮어써질 수 있습니다. 중단 시 임시 파일이 남고 다시 연결해야 할 수 있습니다. 계속할까요?",
-    "FTP/SFTP cannot lock the source while resuming. Concurrent changes to the remote file or local partial can produce a corrupt download even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP는 재개 중 소스를 잠글 수 없습니다. 원격 파일이나 로컬 부분 파일의 동시 변경으로 크기와 수정 시간이 일치하더라도 손상된 다운로드가 생길 수 있습니다. 최선을 다해 재개할까요?",
+    "FTP/SFTP cannot lock the other side while resuming. Concurrent changes to the remote file or partial can produce a corrupt result even if size and modification time match. Resume on a best-effort basis?": "FTP/SFTP는 재개 중 상대편을 잠글 수 없습니다. 원격 파일이나 부분 파일에 대한 동시 변경은 크기와 수정 시간이 일치하더라도 손상된 결과를 만들 수 있습니다. 최선 노력으로 재개하시겠습니까?",
     "FTPS": "FTPS",
     "FTPS mode:": "FTPS 모드:",
     "FTPS with implicit TLS": "암시적 TLS를 사용하는 FTPS",

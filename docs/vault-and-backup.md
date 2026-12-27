@@ -10,6 +10,7 @@ the backup password somewhere else.
 | Platform | Location |
 | --- | --- |
 | Linux, Windows | `sshboss.dat` beside the executable, lock file `sshboss.dat.lock` |
+| Linux, Windows (installed, executable directory not writable and no vault beside it yet) | `sshboss.dat` in a `vault` subdirectory of the configuration directory |
 | Android | `sshboss.dat` in the application's private directory, with the same lock file |
 
 The vault holds sites, passwords, private keys, host keys, workspaces, bookmarks,
@@ -47,7 +48,9 @@ copy does not open on another device or after uninstall — use a
 ## Moving the application
 
 Close every window, then move the executable and `sshboss.dat` together to
-another trusted, writable directory and check the copy's permissions. On Linux
+another trusted, writable directory and check the copy's permissions. (An
+installed build whose vault fell back to the configuration directory moves
+by backup instead: that `sshboss.dat` is not beside the executable.) On Linux
 and Windows a copy of `sshboss.dat` is a complete encrypted backup; changing the
 vault password does not change existing copies' passwords.
 
@@ -110,7 +113,7 @@ For developers; `crates/sshboss-platform` is the reference.
 On desktop the optional biometric envelope is `biometric-vault-v1` in the SSHBoss
 **configuration directory** (`~/.config/sshboss` on Linux, `%APPDATA%\SSHBoss` on
 Windows, unless overridden); Linux also creates `biometric-vault-v1.key` there.
-Both are separate from `sshboss.dat` beside the executable. Android keeps its
+Both are separate from the vault file. Android keeps its
 envelope in the app-private `no_backup` directory. See
 [security](security.md#biometric-unlock-is-an-application-gate) for what these
 mechanisms do and do not guarantee.

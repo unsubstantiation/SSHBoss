@@ -1,0 +1,110 @@
+name: Release
+
+# A release is a tag on a commit whose master builds already passed: this
+# workflow collects the artifacts those runs published (the portable
+# bundles, the binary package and, when that run was signed, the APK) and
+# attaches them to a GitHub release. It builds nothing itself, so what
+# ships is byte-identical to what the master workflows smoke-tested.
+# Tagging a commit with no successful master runs yet makes the job wait
+# for the runs of that commit to appear and finish, then fail if they
+# did not succeed.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (must point at a commit with master builds)"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    name: Publish release artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      INPUT_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Collect the tagged commit's master artifacts and publish them
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha')"
+          echo "Release $tag at commit $sha"
+
+          await_run() {
+            local workflow="$1"
+            local run_id=""
+            local tries=0
+            local conclusion=""
+            while [ -z "$run_id" ] && [ "$tries" -lt 20 ]; do
+              run_id="$(gh run list --workflow "$workflow" --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+              tries=$((tries + 1))
+              if [ -z "$run_id" ]; then
+                sleep 30
+              fi
+            done
+            if [ -z "$run_id" ]; then
+              return 1
+            fi
+            gh run watch "$run_id" --exit-status >/dev/null
+            conclusion="$(gh run view "$run_id" --json conclusion --jq '.conclusion')"
+            if [ "$conclusion" != "success" ]; then
+              return 1
+            fi
+            printf '%s' "$run_id"
+          }
+
+          debian_run="$(await_run debian-build.yml)" || {
+            echo "::error::No successful Debian build run for commit $sha; tag a commit whose master builds are green."
+            exit 1
+          }
+          windows_run="$(await_run windows-build.yml)" || {
+            echo "::error::No successful Windows build run for commit $sha; tag a commit whose master builds are green."
+            exit 1
+          }
+          echo "Debian run $debian_run, Windows run $windows_run"
+
+          mkdir -p dist/debian dist/deb dist/windows dist/android
+          gh run download "$debian_run" --name artifact --dir dist/debian
+          gh run download "$debian_run" --name debian-package-staging --dir dist/deb
+          gh run download "$windows_run" --name artifact --dir dist/windows
+          android_run="$(gh run list --workflow android-build.yml --commit "$sha" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$android_run" ]; then
+            gh run download "$android_run" --name artifact --dir dist/android
+          else
+            echo "No successful Android build for $sha; releasing without the APK."
+          fi
+
+          mapfile -t files < <(find dist -type f \( -name 'sshboss-*.zip' -o -name 'sshboss_*.deb' -o -name 'sshboss-*.apk' \) | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::The master runs published no release artifacts for commit $sha."
+            exit 1
+          fi
+          printf 'Attaching: %s\n' "${files[@]}"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" --verify-tag --title "SSHBoss $tag" --generate-notes "${files[@]}"
+          fi

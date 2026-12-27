@@ -50,8 +50,12 @@ host, user, key and proxy settings before connecting.
 
 - Imported hops have no host key; the site cannot connect until you enter a
   verified fingerprint for each.
-- Wildcard and `Match` settings are not applied. If one of them sets a proxy,
-  the whole import is refused.
+- Global, wildcard `Host` and evaluable `Match` settings are applied with
+  OpenSSH's first-obtained-value rule (`Match host`, `originalhost`, `user`
+  and `localuser`, including negations). A `Match` block whose criteria
+  cannot be evaluated here (`exec`, `canonical`, …) contributes nothing —
+  except that if such a block sets a proxy route, the whole import is
+  refused rather than silently dropping or applying that route.
 - Cycles, ambiguous aliases and proxy commands on a jump host are rejected.
 - An uploaded configuration whose hops name key files is refused. Import it on
   the computer that has the keys.
@@ -63,10 +67,14 @@ blank). **Alt Connect** uses them immediately; **Use as fallback** also tries
 them — on Connect and on automatic reconnect — after a direct TCP connection to
 the primary address fails.
 
-- Fallback works for direct SSH, SFTP, SCP and FTP/FTPS. For WebDAV, S3, proxies
-  and tunnels, use **Alt Connect**.
+- Fallback works for direct SSH, SFTP, SCP and FTP/FTPS, and for direct
+  WebDAV and S3: those clients connect lazily, so before opening, SSHBoss
+  probes the primary address with a short TCP connection and switches only
+  when every address refuses it. For proxies and tunnels, use
+  **Alt Connect** — from here the destination is meant to be unreachable.
 - It does not happen after a host-key, TLS, authentication or proxy error, or an
-  ambiguous timeout.
+  ambiguous timeout (for WebDAV/S3, a timeout or DNS failure is not proof
+  that the alternate will do better).
 - The alternate address has its own SSH host key, and TLS checks its own name.
   It receives the same credentials, so it must be trusted equally.
 

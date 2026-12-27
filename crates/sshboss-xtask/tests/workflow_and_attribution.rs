@@ -6,6 +6,8 @@ use regex::Regex;
 use sshboss_xtask::repo_root;
 
 const PULL_REQUEST_WORKFLOW: &str = "pull-request-checks.yml";
+const RELEASE_WORKFLOW: &str = "release.yml";
+const ANDROID_EMULATOR_WORKFLOW: &str = "android-emulator.yml";
 
 fn workflow_files(root: &Path) -> Vec<PathBuf> {
     let dir = root.join(".github/workflows");
@@ -187,7 +189,7 @@ fn test_every_workflow_can_be_started_by_hand() {
 fn test_every_workflow_runs_only_on_master_commits_not_pull_requests() {
     for path in workflow_files(&repo_root()) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == PULL_REQUEST_WORKFLOW {
+        if name == PULL_REQUEST_WORKFLOW || name == RELEASE_WORKFLOW || name == ANDROID_EMULATOR_WORKFLOW {
             continue;
         }
         let text = sshboss_xtask::read_text_lf(&path).unwrap();
@@ -210,7 +212,7 @@ fn test_every_workflow_runs_only_on_master_commits_not_pull_requests() {
 fn test_each_workflow_has_a_job_that_runs_on_master_commits() {
     for path in workflow_files(&repo_root()) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == PULL_REQUEST_WORKFLOW {
+        if name == PULL_REQUEST_WORKFLOW || name == RELEASE_WORKFLOW || name == ANDROID_EMULATOR_WORKFLOW {
             continue;
         }
         let text = sshboss_xtask::read_text_lf(&path).unwrap();
@@ -384,6 +386,14 @@ fn xrdp_fixture_retries_focus_and_reports_its_logs() {
         fixtures.contains("focus.log"),
         "the RDP xsession must log its focus attempts for the failure report"
     );
+    assert!(
+        fixtures.contains("KillDisconnected=true"),
+        "sesman must kill disconnected fixture sessions so each phase starts fresh"
+    );
+    assert!(
+        fixtures.contains("rm -f /tmp/sshboss-live-rdp/ready"),
+        "the RDP xsession must clear stale readiness at session start"
+    );
     let test = sshboss_xtask::read_text_lf(
         root.join("crates/sshboss-proto/tests/live_rdp.rs"),
     )
@@ -437,6 +447,7 @@ fn test_build_artifacts_are_uploaded_as_single_files() {
             let head = part.split("\n      - ").next().unwrap();
             if !head.contains("name: cargo-resolution-")
                 && !head.contains("name: debian-portable-staging")
+                && !head.contains("name: debian-package-staging")
                 && !head.contains("name: windows-portable-staging")
             {
                 uploads.push(part);
@@ -552,6 +563,36 @@ fn test_single_test_guards_have_exact_filters() {
             }
         }
     }
+}
+
+#[test]
+fn release_workflow_publishes_master_artifacts_for_a_tag() {
+    let root = repo_root();
+    let release =
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/release.yml")).unwrap();
+    assert!(release.contains("tags: [\"v*\"]"), "releases start from version tags");
+    assert!(release.contains("workflow_dispatch:"), "a release can also be started by hand");
+    assert!(
+        release.contains("gh release create") && release.contains("--verify-tag"),
+        "the release is created only for an existing tag"
+    );
+    for needle in [
+        "await_run debian-build.yml",
+        "await_run windows-build.yml",
+        "--name debian-package-staging",
+        "gh run download",
+    ] {
+        assert!(release.contains(needle), "release workflow is missing: {needle}");
+    }
+    // The binary package it attaches is staged by the Debian workflow's
+    // smoke-tested package job, under the same artifact name.
+    let debian =
+        sshboss_xtask::read_text_lf(root.join(".github/workflows/debian-build.yml")).unwrap();
+    assert!(
+        debian.contains("name: debian-package-staging")
+            && debian.contains("cp ../sshboss_*_*.deb target/release/"),
+        "the Debian workflow must stage the built .deb for releases"
+    );
 }
 
 #[test]
