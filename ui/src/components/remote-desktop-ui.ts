@@ -15,9 +15,6 @@ import {
   requestInstallerScriptSave,
 } from '../platform/installer-script.js';
 import { copyTextToClipboard } from '../platform/clipboard.js';
-import { KDriveViewerSession } from '../platform/kdrive-viewer-session.js';
-import { RdpServiceViewer } from '../platform/rdp-service-viewer.js';
-import { readNativeClipboardText } from '../transport/index.js';
 import { actionHandler, delegateEvent } from '../platform/delegated-events.js';
 import {
   hostConfirm,
@@ -75,6 +72,45 @@ export interface RemoteDesktopTabLike {
   };
 }
 
+export interface RemoteDesktopCoreGlobals {
+  RdpServiceViewer?: new (
+    surface: HTMLElement,
+    api: { get(path: string): Promise<unknown>; post(path: string, body: Record<string, unknown>): Promise<unknown> },
+    tab: number,
+    onError?: (error: Error) => void,
+    onFrame?: () => void,
+    options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
+  ) => {
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
+    close(): void;
+    readonly supportsKeyboard: boolean;
+    showKeyboard(): void;
+    setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
+  };
+  writeNativeClipboardText?(text: string, win?: Window): Promise<boolean>;
+  readNativeClipboardText?(win?: Window): Promise<string | null>;
+  KDriveViewerSession?: new (
+    surface: unknown,
+    transport: {
+      sendInput(event: unknown): Promise<void>;
+      resize(w: number, h: number): Promise<void>;
+      close(failed?: boolean): void;
+      requestMainImage(): Promise<void>;
+    },
+    callbacks: {
+      onSelection?: (text: string) => void;
+      onSelectionDemand?: (selection: number) => void;
+      onError?: () => void;
+      ariaLabel?: string;
+    },
+  ) => {
+    close(): void;
+    resize?(w: number, h: number): Promise<void> | void;
+    receiveIpc(message: unknown): Promise<void>;
+  };
+}
+
 export interface RemoteDesktopDeps {
   $(id: string): RemoteDesktopElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
@@ -96,7 +132,7 @@ export interface RemoteDesktopDeps {
   errorMessage(raw: unknown, fallback: string): string;
   apiGet<T = Record<string, unknown>>(path: string): Promise<T>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
-  win?: Window;
+  win?: Window & { SSHBossCore?: RemoteDesktopCoreGlobals };
   doc?: Document;
   confirmDialog?: ConfirmDialog;
 }
@@ -169,7 +205,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     toast, errorMessage, apiGet, apiPost,
   } = deps;
   const toastError = makeToastError(toast, errorMessage);
-  const getWin = (): Window => hostWindow<Window>(deps.win);
+  const getWin = (): Window & { SSHBossCore?: RemoteDesktopCoreGlobals } =>
+    hostWindow<Window & { SSHBossCore?: RemoteDesktopCoreGlobals }>(deps.win);
   const getDoc = (): Document => hostDocument(deps.doc);
   const askConfirm = hostConfirm(deps.confirmDialog);
 
@@ -809,7 +846,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (!Number.isSafeInteger(tab) || tab < 1 || !selected || !host || !/^[0-9]+$/.test(rawPort) || !Number.isInteger(port)) {
       toast(t('Choose a session and a valid RDP host and port.'), true); return;
     }
-    if (!getDoc().getElementById('rdpSurface')) {
+    if (!getWin().SSHBossCore?.RdpServiceViewer || !getDoc().getElementById('rdpSurface')) {
       toast(t('The built-in RDP viewer is unavailable.'), true); return;
     }
     rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
@@ -923,8 +960,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       toast(t('Invalid or excessive RDP desktop dimensions.'), true); return;
     }
     const surface = getDoc().getElementById('rdpSurface');
-    const Viewer = RdpServiceViewer;
-    if (!surface) { closeBuiltinRdp(); toast(t('The built-in RDP viewer is unavailable.'), true); return; }
+    const Viewer = getWin().SSHBossCore?.RdpServiceViewer;
+    if (!surface || !Viewer) { closeBuiltinRdp(); toast(t('The built-in RDP viewer is unavailable.'), true); return; }
     try {
       const viewer = new Viewer(surface, { get: path => apiGet(path), post: (path, body) => apiPost(path, body) }, run.tab, error => {
         if (rdpViewerRun !== run) return;
@@ -1056,7 +1093,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const w = getWin();
     let text: string | null = null;
     try {
-      text = await readNativeClipboardText(w);
+      if (w.SSHBossCore && typeof w.SSHBossCore.readNativeClipboardText === 'function') {
+        text = await w.SSHBossCore.readNativeClipboardText(w);
+      }
     } catch (_) {
       text = null;
     }
@@ -1103,7 +1142,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     if (resumeNow && (listedBackend === 'nx' || listedBackend === 'kdrive')) {
       backend = listedBackend;
     }
-    if (backend !== 'nx' && typeof w.createImageBitmap !== 'function') {
+    if (backend !== 'nx' && (!w.SSHBossCore || !w.SSHBossCore.KDriveViewerSession ||
+        typeof w.createImageBitmap !== 'function')) {
       toast(t('This window cannot decode X2Go desktop images.'), true);
       return;
     }
@@ -1164,9 +1204,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     };
     try {
       if (backend !== 'nx') {
-        if (!surfaceEl) throw new Error(t('This window cannot decode X2Go desktop images.'));
-        // The surface comes from the page document, so it is a real HTMLElement.
-        run.viewer = new KDriveViewerSession(surfaceEl as unknown as HTMLElement, {
+        const ViewerSession = w.SSHBossCore?.KDriveViewerSession;
+        if (!ViewerSession) throw new Error(t('This window cannot decode X2Go desktop images.'));
+        run.viewer = new ViewerSession(surfaceEl, {
         sendInput: event => postInput({ event }),
         resize: (rw, rh) => postInput({ geometry: { width: rw, height: rh } }),
         close: closeRemote,
