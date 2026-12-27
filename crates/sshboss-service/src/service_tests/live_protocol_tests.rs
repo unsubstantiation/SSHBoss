@@ -76,7 +76,7 @@ async fn saved_dav_session_tries_alternate_when_primary_refuses_connection() {
     let dead_port = dead.local_addr().unwrap().port();
     drop(dead);
     let saved = svc.dispatch(post("/api/sessions/save", json!({"name": "dav-fallback", "session": {
-        "protocol": "dav", "host": "127.0.0.1", "port": dead_port, "username": "user",
+        "protocol": "dav", "host": "127.0.0.1", "port": dead_port, "username": "testuser", "password": "testpass",
         "alt_hostname": "127.0.0.1", "alt_port": alt_port, "alt_fallback": true, "initial_dir": "/"
     }})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
@@ -90,7 +90,7 @@ async fn saved_dav_session_tries_alternate_when_primary_refuses_connection() {
 
     // A reachable primary is used as-is: no probe verdict, no switch.
     let saved = svc.dispatch(post("/api/sessions/save", json!({"name": "dav-primary-up", "session": {
-        "protocol": "dav", "host": "127.0.0.1", "port": alt_port, "username": "user",
+        "protocol": "dav", "host": "127.0.0.1", "port": alt_port, "username": "testuser", "password": "testpass",
         "alt_hostname": "127.0.0.1", "alt_port": dead_port, "alt_fallback": true, "initial_dir": "/"
     }})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
