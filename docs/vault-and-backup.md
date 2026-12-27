@@ -113,7 +113,7 @@ For developers; `crates/sshboss-platform` is the reference.
 On desktop the optional biometric envelope is `biometric-vault-v1` in the SSHBoss
 **configuration directory** (`~/.config/sshboss` on Linux, `%APPDATA%\SSHBoss` on
 Windows, unless overridden); Linux also creates `biometric-vault-v1.key` there.
-Both are separate from `sshboss.dat` beside the executable. Android keeps its
+Both are separate from the vault file. Android keeps its
 envelope in the app-private `no_backup` directory. See
 [security](security.md#biometric-unlock-is-an-application-gate) for what these
 mechanisms do and do not guarantee.

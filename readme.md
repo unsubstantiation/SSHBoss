@@ -15,7 +15,7 @@ move, mirror or delete anything important.
 | SSH, SFTP, SCP | Keys, passwords, jump hosts, Kerberos on Linux and Windows |
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
-| RDP, X2Go (KDrive) | Built-in viewers, experimental |
+| RDP, X2Go (KDrive, NX) | Built-in viewers, experimental |
 
 ## Documentation
 
