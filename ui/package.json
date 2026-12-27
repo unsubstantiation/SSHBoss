@@ -35,7 +35,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "6.44.5",
-    "@tauri-apps/cli": "2.13.0",
+    "@tauri-apps/cli": "2.13.1",
     "@types/jsdom": "30.0.0",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
