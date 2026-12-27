@@ -1165,6 +1165,7 @@ test('Remote Desktop select and checkbox changes dispatch typed actions and clea
     <select id="remoteDesktopTab" data-remote-desktop-change="selection"><option value="1">One</option></select>
     <select id="remoteDesktopKind" data-remote-desktop-change="kind"><option value="rdp">RDP</option></select>
     <input id="remoteDesktopXfce" type="checkbox" data-remote-desktop-change="xfce" />
+    <select id="remoteDesktopBackend" data-remote-desktop-change="backend"></select>
     <select id="unknownAction" data-remote-desktop-change="unknown"></select>
     <select id="unrelatedSelect"></select>
   `);
@@ -1173,6 +1174,7 @@ test('Remote Desktop select and checkbox changes dispatch typed actions and clea
   const unbind = bindRemoteDesktopChangeActions(doc, {
     selection: () => calls.push('selection'),
     kind: () => calls.push('kind'),
+    backend: () => calls.push('backend'),
     xfce: () => calls.push('xfce'),
   });
   const dispatchChange = (id: string) => {
@@ -1181,15 +1183,16 @@ test('Remote Desktop select and checkbox changes dispatch typed actions and clea
 
   dispatchChange('remoteDesktopTab');
   dispatchChange('remoteDesktopKind');
+  dispatchChange('remoteDesktopBackend');
   dispatchChange('remoteDesktopXfce');
   dispatchChange('unknownAction');
   dispatchChange('unrelatedSelect');
-  assert.deepEqual(calls, ['selection', 'kind', 'xfce']);
+  assert.deepEqual(calls, ['selection', 'kind', 'backend', 'xfce']);
 
   unbind();
   unbind();
   dispatchChange('remoteDesktopTab');
-  assert.equal(calls.length, 3, 'disposed handlers do not receive further changes');
+  assert.equal(calls.length, 4, 'disposed handlers do not receive further changes');
   dom.window.close();
 });
 

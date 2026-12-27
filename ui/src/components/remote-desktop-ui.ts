@@ -145,7 +145,7 @@ export function bindRemoteDesktopSelectionInputs(
   return delegateEvent(root, 'input', '[data-remote-desktop-selection-input]', () => onSelectionChanged());
 }
 
-export type RemoteDesktopChangeAction = 'selection' | 'kind' | 'xfce';
+export type RemoteDesktopChangeAction = 'selection' | 'kind' | 'backend' | 'xfce';
 
 /** Bind Remote Desktop select/checkbox changes through typed callbacks. */
 export function bindRemoteDesktopChangeActions(

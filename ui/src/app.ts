@@ -17,7 +17,7 @@ declare global {
   interface Window {
     SSHBOSS_LANGUAGE?: string;
     SSHBossBuildVersion?: string;
-    SSHBossCore: typeof CoreTypes & Record<string, any>;
+    SSHBossCore: typeof CoreTypes;
     SSHBossEditor?: { mount: (host: HTMLElement, options: Record<string, any>) => any };
     SSHBossTransport?: CoreTypes.TransportClient | null;
     SSHBossKeySession?: typeof CoreTypes.SSHBossKeySession;
@@ -70,7 +70,7 @@ interface CommanderState {
 interface SSHBossAppWindow extends Window {
   SSHBOSS_LANGUAGE?: string;
   SSHBossBuildVersion?: string;
-  SSHBossCore: typeof CoreTypes & Record<string, any>;
+  SSHBossCore: typeof CoreTypes;
   SSHBossEditor?: { mount: (host: HTMLElement, options: Record<string, any>) => any };
   SSHBossTransport?: CoreTypes.TransportClient | null;
   SSHBossKeySession?: typeof CoreTypes.SSHBossKeySession;
@@ -1948,31 +1948,23 @@ function listenForNativeDrops() {
 }
 
 
-/* Every delegated binder on the shared bundle follows one shape: look it up
- * on SSHBossCore, bail out when the bundle did not provide it, and unbind on
- * unload. The page supplies only the handler arguments. */
-function bindCore(
-  name: string,
-  handlers:
-    | Record<string, (target: any, event: any) => unknown>
-    | ((first: any, second: any) => unknown),
-) {
-  const bind = window.SSHBossCore && window.SSHBossCore[name];
-  if (typeof bind !== 'function') return;
-  const unbind = bind(document, handlers);
+/* Every delegated binder on the shared core returns an unbind function. Keep
+ * it for page unload. The binder itself is called directly, so a missing
+ * binder fails at the call site instead of silently skipping its handlers. */
+function bindOnUnload(unbind: () => void) {
   window.addEventListener('beforeunload', unbind, {once: true});
 }
 
 function bindModalCloseActions() {
-  bindCore('bindModalCloseActions', modalId => closeModal(modalId));
+  bindOnUnload(SSHBossCore.bindModalCloseActions(document, modalId => closeModal(modalId)));
 }
 
 function bindMenuToggleActions() {
-  bindCore('bindMenuToggleActions', (menuId, trigger) => toggleMenu(menuId, trigger));
+  bindOnUnload(SSHBossCore.bindMenuToggleActions(document, (menuId, trigger) => toggleMenu(menuId, trigger)));
 }
 
 function bindMenuItemActions() {
-  bindCore('bindMenuItemActions', {
+  bindOnUnload(SSHBossCore.bindMenuItemActions(document, {
     'new-session': () => menuAction(openSiteManager),
     'new-local-tab': () => menuAction(openNewLocalTabPrompt),
     'reconnect-session': () => menuAction(reconnectTab),
@@ -2061,40 +2053,40 @@ function bindMenuItemActions() {
     'lock-local-vault': () => menuAction(lockLocalVault),
     'open-help': () => menuAction(showHelp),
     'open-terminal-help': () => menuAction(showTerminalCopyHelp),
-  });
+  }));
 }
 
 function bindCommanderPaneSortEvents() {
-  bindCore('bindPaneSortEvents', (side, column) => togglePaneSort(side, column));
+  bindOnUnload(SSHBossCore.bindPaneSortEvents(document, (side, column) => togglePaneSort(side, column)));
 }
 
 function bindCommanderEnterActions() {
-  bindCore('bindCommanderEnterActions', {
+  bindOnUnload(SSHBossCore.bindCommanderEnterActions(document, {
     localPath: () => { void loadLocal($('localPathInput').value); },
     remotePath: () => { void loadRemote($('remotePathInput').value); },
     quickConnect: () => { void window.quickConnectFromPane(); },
-  });
+  }));
 }
 
 function bindRemoteDesktopSelectionInputs() {
-  bindCore('bindRemoteDesktopSelectionInputs', () => window.remoteDesktopSelectionChanged());
+  bindOnUnload(SSHBossCore.bindRemoteDesktopSelectionInputs(document, () => window.remoteDesktopSelectionChanged()));
 }
 
 function bindRemoteDesktopChangeActions() {
-  bindCore('bindRemoteDesktopChangeActions', {
+  bindOnUnload(SSHBossCore.bindRemoteDesktopChangeActions(document, {
     selection: () => window.remoteDesktopSelectionChanged(),
     kind: () => window.remoteDesktopKindChanged(),
     backend: () => window.remoteDesktopBackendChanged(),
     xfce: () => window.updateRemoteDesktopScript(),
-  });
+  }));
 }
 
 function bindSiteTunnelCredentialInputs() {
-  bindCore('bindSiteTunnelCredentialInputs', () => window.onSiteTunnelCredentialInput());
+  bindOnUnload(SSHBossCore.bindSiteTunnelCredentialInputs(document, () => window.onSiteTunnelCredentialInput()));
 }
 
 function bindSharedInputActions() {
-  bindCore('bindInputActionEvents', {
+  bindOnUnload(SSHBossCore.bindInputActionEvents(document, {
     'filter-local-pane': input => setPaneFilter('local', input.value),
     'filter-remote-pane': input => setPaneFilter('remote', input.value),
     'filter-bookmarks': () => window.filterBookmarksView(),
@@ -2104,11 +2096,11 @@ function bindSharedInputActions() {
     'filter-sites': () => window.renderSites(),
     'filter-cached-host-keys': () => window.filterCachedHostKeys(),
     'mosh-script': () => onMoshScriptInput(),
-  });
+  }));
 }
 
 function bindSharedChangeActions() {
-  bindCore('bindChangeActionEvents', {
+  bindOnUnload(SSHBossCore.bindChangeActionEvents(document, {
     'language-select': target => changeLanguage(target.value),
     'quick-protocol': () => window.quickProtocolChanged(),
     'bookmark-scope': target => window.openBookmarks(target.value),
@@ -2137,11 +2129,11 @@ function bindSharedChangeActions() {
     'transfer-preset': () => window.selectTransferPreset(),
     'transfer-preset-permissions': () => window.transferPresetPermissionsChanged(),
     'kud-permissions': () => window.kudPermissionsChanged(),
-  });
+  }));
 }
 
 function bindCommonDialogActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'dialog-workspace-save': () => saveWorkspaceFromModal(),
     'dialog-workspace-open': () => openWorkspaces(),
     'dialog-bookmark-add-current': () => addBookmark(bookmarkSide),
@@ -2172,11 +2164,11 @@ function bindCommonDialogActions() {
     'dialog-action-center-close': () => closeActionCenter(),
     'dialog-help-open-website': (_target, event) => { event.preventDefault(); openProjectWebsite(); },
     'dialog-help-terminal-copy': () => { closeModal('helpModal'); showTerminalCopyHelp(); },
-  });
+  }));
 }
 
 function bindConnectionSecurityDialogActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'connection-site-new': () => newSite(),
     'connection-site-copy': () => copySite(),
     'connection-site-rename': () => renameSite(),
@@ -2201,11 +2193,11 @@ function bindConnectionSecurityDialogActions() {
     'security-monitor-close': () => closeServerMonitor(),
     'security-vault-password-close': () => closeVaultPasswordChange(),
     'security-vault-password-change': () => changeVaultPassword(),
-  });
+  }));
 }
 
 function bindEditingAndSearchDialogActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'editor-sync-preview': () => previewSynchronization(),
     'editor-sync-run': () => runSynchronization(),
     'editor-close': () => closeEditor(),
@@ -2231,11 +2223,11 @@ function bindEditingAndSearchDialogActions() {
     'custom-command-delete': () => deleteCustomCommand(),
     'custom-command-run': () => runCustomCommand(),
     'compare-directories-apply': () => applyCompareDirectoriesModal(),
-  });
+  }));
 }
 
 function bindTransferBackupAndProtocolDialogActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'workflow-refresh-s3-versions': () => refreshS3Versions(),
     'workflow-dav-lock': () => lockDavResource(),
     'workflow-dav-unlock': () => unlockDavResource(),
@@ -2270,11 +2262,11 @@ function bindTransferBackupAndProtocolDialogActions() {
     'workflow-xml-log-clear': () => clearXmlLogFile(),
     'workflow-android-share-cancel': () => cancelAndroidShare(),
     'workflow-keep-up-to-date-start': () => startKeepUpToDate(),
-  });
+  }));
 }
 
 function bindRemoteDesktopAndTerminalActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'viewer-x2go-refresh-sessions': () => refreshX2GoSessions(),
     'viewer-x2go-terminate-session': () => terminateSelectedX2GoSession(),
     'viewer-rdp-load-script': () => loadRemoteDesktopScriptForEdit(),
@@ -2311,11 +2303,11 @@ function bindRemoteDesktopAndTerminalActions() {
       if (event.target === target) closeTerminalHelp();
     },
     'viewer-terminal-help-close': () => closeTerminalHelp(),
-  });
+  }));
 }
 
 function bindCommanderShellActions() {
-  bindCore('bindClickActionEvents', {
+  bindOnUnload(SSHBossCore.bindClickActionEvents(document, {
     'shell-action-center': () => openActionCenter(),
     'shell-host-keys': () => openHostKeysManager(),
     'shell-preferences': () => openPreferences(),
@@ -2417,7 +2409,7 @@ function bindCommanderShellActions() {
     'shell-change-permissions': () => permissionsPrompt(state.focusPane),
     'shell-disconnect-session': () => disconnectActiveTab(),
     'shell-retry-vault-lock': () => retryVaultConfigurationLock(),
-  });
+  }));
 }
 
 function bindCliInputEvents() {
@@ -2437,12 +2429,12 @@ function bindCliInputEvents() {
 }
 
 function bindCommanderPaneEvents() {
-  bindCore('bindPaneDropEvents', {
+  bindOnUnload(SSHBossCore.bindPaneDropEvents(document, {
     dragOver: (side, event) => dragOverPane(side, event),
     dragLeave: (side, event) => dragLeavePane(side, event),
     drop: (side, event) => dropOnPane(side, event),
     contextMenu: (side, event) => openPaneContextMenu(side, event),
-  });
+  }));
 }
 
 function focusPane(side: any) {
