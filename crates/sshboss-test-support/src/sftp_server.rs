@@ -153,13 +153,13 @@ impl SftpTestServer {
         let host_key = generate_ed25519_ssh_key(cfg.host_seed, "sshboss-sftp-test-host");
         let sha256_fingerprint = host_key.sha256_fingerprint.clone();
         let md5_fingerprint = host_key.md5_fingerprint.clone();
-        let ssh_cfg = Arc::new(russh::server::Config {
-            auth_rejection_time: Duration::from_millis(10),
-            auth_rejection_time_initial: Some(Duration::from_millis(0)),
-            keys: vec![host_key.private_key],
-            nodelay: true,
-            ..Default::default()
-        });
+        // `server::Config` is `#[non_exhaustive]` in russh 0.67: set fields on the default.
+        let mut server_config = russh::server::Config::default();
+        server_config.auth_rejection_time = Duration::from_millis(10);
+        server_config.auth_rejection_time_initial = Some(Duration::from_millis(0));
+        server_config.keys = vec![host_key.private_key];
+        server_config.nodelay = true;
+        let ssh_cfg = Arc::new(server_config);
 
         let bind_port = cfg.port;
         let (report_tx, report_rx) = mpsc::unbounded_channel();

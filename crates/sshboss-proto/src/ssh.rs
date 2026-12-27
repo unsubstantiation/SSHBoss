@@ -1078,13 +1078,14 @@ impl SshConnection {
 /// brief OS suspend >= `inactivity_timeout` immediately fails `flush_or_timeout`
 /// with `InactivityTimeout` before the server's keepalive response can arrive.
 fn build_russh_client_config() -> client::Config {
-    client::Config {
-        inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(20)),
-        keepalive_max: 6,
-        nodelay: true,
-        ..Default::default()
-    }
+    // `client::Config` is `#[non_exhaustive]` in russh 0.67, so it cannot be
+    // built with a struct literal here; start from the default and set fields.
+    let mut config = client::Config::default();
+    config.inactivity_timeout = None;
+    config.keepalive_interval = Some(Duration::from_secs(20));
+    config.keepalive_max = 6;
+    config.nodelay = true;
+    config
 }
 
 #[cfg(test)]
