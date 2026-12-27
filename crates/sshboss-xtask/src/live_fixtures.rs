@@ -77,6 +77,7 @@ xterm_pid=$!
     if timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowfocus --sync 2>>/tmp/sshboss-live-rdp/focus.log && timeout 5 xdotool search --onlyvisible --name '^SSHBossRdpInput$' windowactivate --sync 2>>/tmp/sshboss-live-rdp/focus.log; then
       touch /tmp/sshboss-live-rdp/ready
     fi
+    xdotool mousemove 400 300 2>>/tmp/sshboss-live-rdp/focus.log || true
     sleep 1
   done ) &
 wait

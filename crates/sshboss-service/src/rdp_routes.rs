@@ -572,10 +572,6 @@ mod tests {
                 assert_eq!(bypass.status, 400);
                 assert_eq!(bypass.payload["error"], "The configured SSH tunnel must not be bypassed.");
             }
-            // The fixture clears `ready` at session start and re-touches
-            // it once this session's window holds focus; remove any older
-            // session's file so the wait below synchronizes on this one.
-            let _ = std::fs::remove_file("/tmp/sshboss-live-rdp/ready");
             let opened = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
                 "width":800, "height":600, "tls_only":true, "ca_pem":ca, "via_ssh":via_ssh
@@ -606,7 +602,13 @@ mod tests {
             }).await.expect("timed out receiving xrdp frame through service");
             assert_eq!(pixels.len(), 800 * 600 * 4);
             // A frame can arrive before the fixture window is focused;
-            // keys sent then are lost. Wait for this session's focus.
+            // keys sent then are lost. The fixture clears `ready` at a new
+            // session's start and re-touches it while its window holds
+            // focus; when sesman reattaches an older session the file is
+            // simply re-touched by that session's loop. Either way,
+            // removing it here makes the wait below synchronize on a
+            // focus assertion from after the frame, as the proto test does.
+            let _ = std::fs::remove_file("/tmp/sshboss-live-rdp/ready");
             tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     if std::path::Path::new("/tmp/sshboss-live-rdp/ready").exists() { break; }
@@ -618,21 +620,34 @@ mod tests {
             // one (the proto phase typed 'a' first), so the fixture result
             // can already hold earlier input. Expect this phase's key to
             // be appended to whatever is there, not the whole content.
-            let mut expected = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
+            let baseline = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
+            let mut expected = baseline.clone();
             expected.extend(key.bytes());
-            for (code, key, down) in [(code, key, true), (code, key, false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
-                let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
-                    "tab":7, "generation":generation,
-                    "event":{"type":"key", "code":code, "key":key, "down":down, "location":0, "repeat":false}
-                }))).await;
-                assert_eq!(input.status, 200, "{}", input.payload);
-            }
-            if tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    if std::fs::read("/tmp/sshboss-live-rdp/result").is_ok_and(|bytes| bytes == expected) { break; }
+            // Send, then watch the fixture: focus can be lost between the
+            // fixture's assertion and the keys arriving (master run
+            // 52074559367 accepted the input at the route but the reused
+            // session's xterm never saw it). Resending every second until
+            // the key lands mirrors a user typing once focus is real; only
+            // the landing matters, so success is growth past the baseline
+            // ending with this phase's key.
+            let mut landed = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while !landed && tokio::time::Instant::now() < deadline {
+                for (code, key, down) in [(code, key, true), (code, key, false), ("Enter", "Enter", true), ("Enter", "Enter", false)] {
+                    let input = service.dispatch_async(req("POST", "/api/rdp/input", json!({
+                        "tab":7, "generation":generation,
+                        "event":{"type":"key", "code":code, "key":key, "down":down, "location":0, "repeat":false}
+                    }))).await;
+                    assert_eq!(input.status, 200, "{}", input.payload);
+                }
+                let until = tokio::time::Instant::now() + Duration::from_secs(1);
+                while tokio::time::Instant::now() < until {
+                    let current = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
+                    if current.len() > baseline.len() && current.ends_with(key.as_bytes()) { landed = true; break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            }).await.is_err() {
+            }
+            if !landed {
                 let last = std::fs::read("/tmp/sshboss-live-rdp/result").unwrap_or_default();
                 panic!("service keyboard input did not reach the xrdp desktop: expected {expected:?}, fixture result holds {last:?}");
             }
