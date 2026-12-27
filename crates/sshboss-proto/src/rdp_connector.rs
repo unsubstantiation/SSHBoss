@@ -232,9 +232,13 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
         client_build: 0,
         client_name: "SSHBoss".to_owned(),
         client_dir: String::new(),
-        platform: if cfg!(target_os = "windows") { MajorPlatformType::WINDOWS }
-                  else if cfg!(target_os = "android") { MajorPlatformType::ANDROID }
-                  else { MajorPlatformType::UNIX },
+        platform: match sshboss_platform::host_platform() {
+            sshboss_types::HostPlatform::Windows => MajorPlatformType::WINDOWS,
+            sshboss_types::HostPlatform::Android => MajorPlatformType::ANDROID,
+            sshboss_types::HostPlatform::Linux | sshboss_types::HostPlatform::Unknown => {
+                MajorPlatformType::UNIX
+            }
+        },
         // Server pointer updates are processed and software-rendered into
         // the framebuffer (see `pointer_software_rendering` below), so the
         // viewer shows the server's cursor shapes instead of only the

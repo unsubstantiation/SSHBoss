@@ -61,17 +61,20 @@ pub fn attach_parent_console() -> Option<std::fs::File> {
     std::fs::OpenOptions::new().write(true).open("CONOUT$").ok()
 }
 
-pub fn default_config_dir() -> PathBuf {
+/// Per-user configuration base: `%APPDATA%`, else the roaming profile.
+pub fn user_config_base() -> Option<PathBuf> {
     if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(appdata).join("SSHBoss");
+        return Some(PathBuf::from(appdata));
     }
-    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-        return PathBuf::from(profile)
-            .join("AppData")
-            .join("Roaming")
-            .join("SSHBoss");
-    }
-    std::env::temp_dir().join("SSHBoss")
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(|profile| PathBuf::from(profile).join("AppData").join("Roaming"))
+}
+
+pub fn default_config_dir() -> PathBuf {
+    user_config_base()
+        .map(|base| base.join("SSHBoss"))
+        .unwrap_or_else(|| std::env::temp_dir().join("SSHBoss"))
 }
 
 /// Converts long absolute Windows paths (`>= 240` UTF-16 code units) to `\\?\`

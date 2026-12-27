@@ -1008,6 +1008,28 @@ pub fn default_config_dir() -> PathBuf {
     sys::default_config_dir()
 }
 
+/// Per-user configuration base where other applications keep their settings
+/// (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `%APPDATA%` on Windows).
+/// `None` when the environment names no such directory.
+pub fn user_config_base() -> Option<PathBuf> {
+    sys::user_config_base()
+}
+
+/// The operating system this build targets. This is the single mapping from
+/// `target_os` to a platform name; callers branch on the enum, not on `cfg!`.
+pub fn host_platform() -> sshboss_types::HostPlatform {
+    use sshboss_types::HostPlatform;
+    if cfg!(target_os = "android") {
+        HostPlatform::Android
+    } else if cfg!(target_os = "windows") {
+        HostPlatform::Windows
+    } else if cfg!(target_os = "linux") {
+        HostPlatform::Linux
+    } else {
+        HostPlatform::Unknown
+    }
+}
+
 /// Whether a process identifier is still live; used to reap private per-process
 /// key material left behind by an unclean shutdown.
 pub fn process_is_running(pid: u32) -> bool {
