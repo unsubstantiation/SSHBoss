@@ -67,7 +67,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 # Windows Hello consent and DPAPI for desktop biometric unlock. The interop
 # interface parents the prompt to an SSHBoss HWND; `windows-future` names the
-# async operation returned by that interface in the locked 0.62/0.3 APIs.
+# async operation returned by that interface in the 0.101 API.
 windows = { version = "0.101", optional = true, features = [
     "Foundation",
     "Security_Credentials_UI",

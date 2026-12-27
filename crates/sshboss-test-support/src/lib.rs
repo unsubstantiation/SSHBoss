@@ -1953,13 +1953,13 @@ pub async fn start_mock_ssh_server_with(
         check_file_name,
         copy_data,
     };
-    let cfg = Arc::new(russh::server::Config {
-        auth_rejection_time: Duration::from_millis(10),
-        auth_rejection_time_initial: Some(Duration::from_millis(0)),
-        keys: vec![host_key.private_key],
-        nodelay: true,
-        ..Default::default()
-    });
+    // `server::Config` is `#[non_exhaustive]` in russh 0.67: set fields on the default.
+    let mut ssh_config = russh::server::Config::default();
+    ssh_config.auth_rejection_time = Duration::from_millis(10);
+    ssh_config.auth_rejection_time_initial = Some(Duration::from_millis(0));
+    ssh_config.keys = vec![host_key.private_key];
+    ssh_config.nodelay = true;
+    let cfg = Arc::new(ssh_config);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ssh");
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
