@@ -2,20 +2,19 @@
 
 # SSHBoss
 
-SSHBoss is an experimental, noncommercial file-transfer client for Linux, Windows
+SSHBoss is a noncommercial file-transfer client for Linux, Windows
 and Android: local and remote panes, saved sites, a transfer queue, synchronization,
 a remote editor, an SSH terminal and a Linux server monitor.
 
-**Not ready for production transfers.** A failed or cancelled transfer can leave
-partial files or duplicates. Read [transfers](docs/transfers.md) before moving,
-mirroring or deleting anything important.
+A failed or cancelled transfer can leave partial files or duplicates. Read
+[transfers](docs/transfers.md) before moving, mirroring or deleting anything important.
 
 | Protocol | Support |
 | --- | --- |
 | SSH, SFTP, SCP | Keys, passwords and jump hosts |
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
-| RDP, X2Go (KDrive, NX) | Built-in viewers, experimental |
+| RDP, X2Go (KDrive, NX) | Built-in viewers |
 
 ## Documentation
 

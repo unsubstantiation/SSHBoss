@@ -939,8 +939,13 @@
               <button type="button" class="btn tiny" id="x2goRefreshSessionsBtn" data-click-action="viewer-x2go-refresh-sessions">Refresh sessions</button>
               <button type="button" class="btn tiny" id="x2goTerminateSessionBtn" data-click-action="viewer-x2go-terminate-session">Terminate session</button>
               <label><input type="checkbox" id="x2goClipboardOptIn"> Share clipboard</label>
+              <label><input type="checkbox" id="x2goSoundOptIn" checked> Sound</label>
             </div>
           </div>
+          <div class="form-row"><label>Share local folders:</label>
+            <input type="text" id="x2goShareDirs" class="input-field" autocomplete="off">
+          </div>
+          <div class="hint">Absolute local folder paths separated by ';'.</div>
         </div>
         <div id="remoteDesktopStatus" class="hint" style="min-height:1.2em;"></div>
         <details id="remoteDesktopScriptDetails" class="dialog-details"><summary>Installer script — review before installing</summary>
@@ -1497,6 +1502,14 @@
               </div>
               <div class="field-stack"><label for="siteS3SessionToken">Session token:</label><input type="password" id="siteS3SessionToken" class="input-field" placeholder="(not stored by default)" autocomplete="new-password"></div>
               <div class="field-stack"><label for="siteS3TokenExpiry">Session token expiry:</label><input type="datetime-local" id="siteS3TokenExpiry" class="input-field" step="1"><p class="hint" id="siteS3TokenExpiryHint" style="display:none"></p></div>
+              <div class="field-stack"><label for="siteS3TokenRefresh">Auto-refresh token (STS):</label>
+                <select id="siteS3TokenRefresh" class="select-field">
+                  <option value="">Off — paste a renewed token when it expires</option>
+                  <option value="sts">On — renew via STS GetSessionToken</option>
+                </select><p class="hint" id="siteS3StsCredentialsHint" style="display:none"></p>
+              </div>
+              <div class="field-stack"><label for="siteS3TokenRefreshDuration">STS session duration (seconds):</label><input type="text" id="siteS3TokenRefreshDuration" class="input-field" placeholder="43200 (900–129600)"></div>
+              <div class="field-stack"><label for="siteS3StsEndpoint">STS endpoint:</label><input type="text" id="siteS3StsEndpoint" class="input-field" placeholder="Default for the region (AWS hosts)"></div>
               <div class="field-stack"><label for="siteS3StorageClass">Storage class:</label>
                 <select id="siteS3StorageClass" class="select-field">
                   <option value="">Default</option>
@@ -1544,7 +1557,7 @@
                   <option value="">Automatic</option>
                   <option value="nla">NLA (Network Level Authentication)</option>
                   <option value="tls">TLS</option>
-                  <option value="rdp">Standard RDP</option>
+                  <option value="rdp">Standard RDP (unencrypted)</option>
                 </select>
               </div>
               <div class="field-stack desktop-opt-rdp"><label for="siteRdpColorDepth">Color depth:</label>
@@ -1554,6 +1567,7 @@
                   <option value="24">24-bit</option>
                   <option value="16">16-bit</option>
                   <option value="15">15-bit</option>
+                  <option value="8">8-bit</option>
                 </select>
               </div>
               <div class="field-stack desktop-opt-rdp"><label for="siteRdpWidth">Desktop width:</label><input type="number" id="siteRdpWidth" class="input-field" placeholder="1920"></div>
@@ -1566,6 +1580,7 @@
               <label class="checkbox-row"><input type="checkbox" id="siteRdpClipboard"><span>Share clipboard:</span></label>
               <label class="checkbox-row"><input type="checkbox" id="siteRdpAudioCapture"><span>Redirect microphone:</span></label>
             </div>
+            <div class="field-stack stack-top desktop-opt-rdp"><label for="siteRdpApp">RemoteApp program (optional):</label><input type="text" id="siteRdpApp" class="input-field" autocomplete="off"></div>
             <div class="form-grid-2 stack-top desktop-opt-rdp">
               <div class="field-stack"><label for="siteRdpAudioMode">RDP audio:</label>
                 <select id="siteRdpAudioMode" class="select-field">

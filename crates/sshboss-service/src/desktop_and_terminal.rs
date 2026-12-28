@@ -226,6 +226,11 @@ impl CommanderService {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
         let resume_session_id = body.get("resume_session_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let allow_clipboard = x2go_clipboard_opt_in(&body);
+        // Sound defaults on (upstream-client parity) when the agent reports
+        // a sound port; an explicit false turns it off. Folder sharing is
+        // opt-in per open via absolute local paths.
+        let want_sound = body.get("sound").and_then(Value::as_bool).unwrap_or(true);
+        let share_dirs = x2go_share_dirs(&body);
         let backend = match body.get("backend").and_then(Value::as_str) {
             None | Some("") | Some("kdrive") => X2GoBackend::KDrive,
             Some("nx") => X2GoBackend::Nx,
@@ -243,13 +248,15 @@ impl CommanderService {
         // saved site options.
         let width = body.get("width").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
         let height = body.get("height").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).unwrap_or(0);
-        let (session, ssh, raw_fields) = {
+        let (session, ssh, raw_fields, orphaned_shares) = {
             let mut state = self.state.lock().expect("state mutex");
             // An abandoned viewer may have expired and completed cleanup with
             // nobody left to call close. Reap it only after the actor finishes;
             // never race an in-flight suspend or terminate on the same tab.
+            let mut orphaned_shares = None;
             if state.x2go.get_mut(&id).is_some_and(|entry| entry.viewer.is_finished()) {
                 state.x2go.remove(&id);
+                orphaned_shares = state.x2go_shares.remove(&id);
             }
             if state.x2go.contains_key(&id) || state.x2go_pending.contains(&id) || state.x2go_stopping.contains(&id) { return api_error(409, "An X2Go viewer is already open, starting, or stopping for this tab."); }
             let Some(tab) = state.tabs.get(&id).filter(|tab| tab.connected && !tab.is_local) else { return api_error(400, "Not connected"); };
@@ -257,8 +264,11 @@ impl CommanderService {
             let Some(ssh) = session.ssh_connection().cloned() else { return api_error(400, "This session has no SSH connection."); };
             let raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
             state.x2go_pending.insert(id);
-            (session, ssh, raw_fields)
+            (session, ssh, raw_fields, orphaned_shares)
         };
+        if let Some((shares_ssh, shares)) = orphaned_shares {
+            shares.close(&shares_ssh).await;
+        }
         let _reservation = X2GoOpenReservation { state: self.state.clone(), tab: id };
         let site_opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&raw_fields);
         let link = match body.get("link").and_then(Value::as_str) {
@@ -365,8 +375,12 @@ impl CommanderService {
                 Err(error) => return api_error(400, error.to_string()),
             }
         };
+        let (shares_guard, sound_active, shared_dirs) = {
+            let info = agent.session();
+            self.begin_x2go_shares(id, &ssh, info.session_id(), info.sound_port, want_sound, &share_dirs).await
+        };
         if backend == X2GoBackend::Nx {
-            return self.x2go_open_nx(id, ssh.clone(), agent, is_resumed, desktop, custom_command, nx_program.expect("nx program checked"), width, height, allow_clipboard).await;
+            return self.x2go_open_nx(id, ssh.clone(), agent, is_resumed, desktop, custom_command, nx_program.expect("nx program checked"), width, height, allow_clipboard, shares_guard, sound_active, shared_dirs).await;
         }
         let session_id_out = agent.session().session_id().to_string();
         let mut channel = match GuardedKDriveSession::attach(agent, width, height, std::time::Duration::from_secs(15)).await {
@@ -394,6 +408,7 @@ impl CommanderService {
                 Err(_) => api_error(409, "The SSH session changed while X2Go was starting; agent cleanup could not be confirmed."),
             },
         };
+        if let Some(guard) = shares_guard { guard.commit(); }
         ApiReply {
             status: 200,
             payload: json!({
@@ -408,6 +423,8 @@ impl CommanderService {
                 "backend": backend.as_str(),
                 "link": link.name(),
                 "pack": pack.name(),
+                "sound": sound_active,
+                "shared_dirs": shared_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>(),
                 "custom_command": custom_command
             }),
         }
@@ -421,6 +438,46 @@ impl CommanderService {
             Ok(()) => api_error(400, message),
             Err(_) => api_error(400, format!("{message} Agent cleanup could not be confirmed.")),
         }
+    }
+
+    /// Starts X2Go sound/folder sharing for a just-started agent session
+    /// and wraps the result in a guard the caller commits once the viewer
+    /// registers (see `X2GoSharesGuard`). Setup notes that matter are
+    /// logged; failures never fail the desktop open.
+    async fn begin_x2go_shares(
+        &self,
+        tab: u64,
+        ssh: &Arc<sshboss_proto::ssh::SshConnection>,
+        session_id: &str,
+        sound_port: u16,
+        want_sound: bool,
+        share_dirs: &[std::path::PathBuf],
+    ) -> (Option<X2GoSharesGuard>, bool, Vec<std::path::PathBuf>) {
+        let effective_sound_port = if want_sound { sound_port } else { 0 };
+        if effective_sound_port == 0 && share_dirs.is_empty() {
+            return (None, false, Vec::new());
+        }
+        let start = sshboss_proto::x2go_share::start_x2go_shares(ssh, session_id, effective_sound_port, share_dirs).await;
+        for warning in &start.warnings {
+            self.add_log(warning, "error");
+        }
+        let sound_active = start.sound_active;
+        let shared_dirs = start.shared_dirs;
+        let mut notes: Vec<String> = Vec::new();
+        if sound_active { notes.push("sound on".to_string()); }
+        if !shared_dirs.is_empty() {
+            let joined = shared_dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+            notes.push(format!("sharing {joined}"));
+        }
+        if !notes.is_empty() {
+            self.add_log(&format!("[X2Go] {}", notes.join("; ")), "info");
+        }
+        let guard = if start.session.is_active() {
+            Some(X2GoSharesGuard::new(self.state.clone(), tab, Arc::clone(ssh), start.session))
+        } else {
+            None
+        };
+        (guard, sound_active, shared_dirs)
     }
 
     /// NX attach: tunnel the agent's graphics port to a local listener,
@@ -440,6 +497,9 @@ impl CommanderService {
         width: u16,
         height: u16,
         allow_clipboard: bool,
+        shares_guard: Option<X2GoSharesGuard>,
+        sound_active: bool,
+        shared_dirs: Vec<std::path::PathBuf>,
     ) -> ApiReply {
         let (display, graphics_port, sound_port, sshfs_port, session_id_out, cookie) = {
             let session = agent.session();
@@ -531,6 +591,7 @@ impl CommanderService {
                 Err(_) => api_error(409, "The selected SSH session changed while X2Go was starting; agent cleanup could not be confirmed."),
             },
         };
+        if let Some(guard) = shares_guard { guard.commit(); }
         ApiReply {
             status: 200,
             payload: json!({
@@ -543,6 +604,8 @@ impl CommanderService {
                 "width": width,
                 "height": height,
                 "backend": "nx",
+                "sound": sound_active,
+                "shared_dirs": shared_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>(),
                 "custom_command": custom_command,
                 "display": display,
                 "proxy": nx_program.to_string_lossy(),
@@ -743,14 +806,27 @@ impl CommanderService {
 
     pub(crate) async fn x2go_finish(&self, body: Value, suspend: bool) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
-        let viewer = {
+        let (viewer, shares) = {
             let mut state = self.state.lock().expect("state mutex");
-            if state.x2go.get(&id).is_some_and(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
+            let generation_matches = state.x2go.get(&id).is_some_and(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()));
+            let viewer = if generation_matches {
                 let viewer = state.x2go.remove(&id).map(|entry| entry.viewer);
                 if viewer.is_some() { state.x2go_stopping.insert(id); }
                 viewer
-            } else { None }
+            } else { None };
+            // Shares follow the viewer: close them with a matched finish, or
+            // as orphans when no viewer is registered any more. A stale
+            // generation against a live viewer must not tear them down.
+            let shares = if generation_matches || !state.x2go.contains_key(&id) {
+                state.x2go_shares.remove(&id)
+            } else { None };
+            (viewer, shares)
         };
+        // Unmount and cancel forwards while the agent session is still up;
+        // the viewer shutdown below suspends or terminates it.
+        if let Some((shares_ssh, shares)) = shares {
+            shares.close(&shares_ssh).await;
+        }
         let Some(viewer) = viewer else {
             return if suspend { api_error(400, "X2Go viewer is not open.") }
                 else { api_success() };
@@ -2071,12 +2147,22 @@ impl CommanderService {
         if kind == RemoteDesktopKind::X2Go {
             return api_error(400, "Connect an SSH session to this server to check X2Go before installing.");
         }
-        // A direct probe would leak the target when an SSH route was requested.
-        if configured_jump || flag_field(&body, "tunnel_via_ssh") {
-            return api_error(400, "Cannot probe the desktop directly when an SSH tunnel is requested. Connect an SSH session first.");
-        }
-        if configured_proxy {
-            return api_error(400, "Cannot probe the desktop directly when a proxy is configured. Connect an SSH session first.");
+        // A direct probe bypasses the configured SSH route/proxy. It is
+        // allowed on request, but the bypass is logged and reported in the
+        // result instead of silently probing directly.
+        let route_warning = if configured_jump || flag_field(&body, "tunnel_via_ssh") {
+            if configured_proxy {
+                Some("Probed directly, bypassing the configured SSH route and proxy.".to_string())
+            } else {
+                Some("Probed directly, bypassing the configured SSH route.".to_string())
+            }
+        } else if configured_proxy {
+            Some("Probed directly, bypassing the configured proxy.".to_string())
+        } else {
+            None
+        };
+        if let Some(warning) = &route_warning {
+            self.add_log(&format!("Desktop check for {target_host}:{target_port}: {warning}"), "error");
         }
         // No SSH session: try TCP probe if direct desktop port
         let tcp_ok = sshboss_proto::remote_desktop::check_tcp_availability(&target_host, target_port).await;
@@ -2086,6 +2172,7 @@ impl CommanderService {
                 "available": true,
                 "checked": true,
                 "via_ssh": false,
+                "route_warning": route_warning.clone(),
                 "kind": kind.as_str(),
                 "host": target_host,
                 "port": target_port,
@@ -2104,6 +2191,7 @@ impl CommanderService {
             "available": false,
             "checked": true,
             "via_ssh": false,
+            "route_warning": route_warning.clone(),
             "kind": kind.as_str(),
             "host": target_host,
             "port": target_port,

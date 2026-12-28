@@ -1,6 +1,6 @@
 # Remote desktop viewers
 
-Both viewers run inside SSHBoss and are **experimental**.
+Both viewers run inside SSHBoss.
 
 ## RDP
 
@@ -13,11 +13,15 @@ Both viewers run inside SSHBoss and are **experimental**.
    private authority, paste its certificate under **Additional CA certificate** after verifying it.
 4. Network Level Authentication (NLA) is the default (`auto`). Servers without NLA, such as ordinary
    xrdp, need **Use TLS-only compatibility mode**. A site's saved **RDP security** applies to every open:
-   - `nla` forces NLA; `tls` forces TLS-only. A per-open TLS-only choice that contradicts a saved named mode is refused.
+   - `nla` forces NLA; `tls` forces TLS-only; `rdp` selects standard RDP security. A per-open TLS-only
+     choice that contradicts a saved named mode is refused.
    - `auto` follows the dialog checkbox.
    - SSHBoss never switches modes automatically after a failed attempt.
-   - Sites saved with standard (`rdp`) or external (`ext`) security are refused. The standard variant
-     is unencrypted, and this viewer's transport is TLS-bound, so neither is silently downgraded.
+   - Standard RDP security (`rdp`) is **unencrypted**: no TLS and no CredSSP, so credentials and the
+     session travel in cleartext. The client library supports only the no-encryption variant. It exists
+     for servers that offer nothing else on trusted networks; SSHBoss logs a warning for every such
+     connection and returns it in the open response. External (RDSTLS, `ext`) initiation is not offered:
+     the client library supports RDSTLS only for presenting a redirected connection's password blob.
 
 Closing the viewer or its tab disconnects. Clipboard sharing, audio, drive redirection, the EGFX
 graphics pipeline and dynamic resizing are requested when the site asks for them. If the server
@@ -31,25 +35,32 @@ re-runs the Deactivation–Reactivation Sequence on the same connection, possibl
 redirection during that sequence closes the viewer so a fresh connection can follow.
 
 **Saved site options** (Site Manager → Remote desktop options, or `-rawsettings`) apply on open:
-domain, security, color depth (15, 16, 24 or 32-bit; a saved 8-bit value is refused), initial size,
+domain, security, color depth (8, 15, 16, 24 or 32-bit; 8-bit sessions decode through the session palette), initial size,
 fullscreen (requested at the first frame), drive redirection with explicit `label=path;…` mappings,
 clipboard, audio (this computer, server or disabled), microphone, and bulk compression (advertises
 RDP 6.1; the session is decompressed). Per-open dialog choices for size, domain and TLS-only override
 saved values.
 
+Setting a **RemoteApp program** (for example `C:\Apps\Example.exe`) starts a RemoteApp session instead
+of a desktop session: the server's windows are composited into the viewer surface at their server-sent
+positions and stacking order, with the usual keyboard and mouse input. Windows have no client-drawn
+title bars; showing, hiding and ordering are driven by the server.
+
 **Limits:** the desktop is capped at 2,097,152 pixels, a bound shared by the service pipe and the
 viewer, so a server cannot force a huge allocation. Multitransport (UDP) sidebands are declined, so the
-session stays on the verified TCP/TLS transport, including over an SSH tunnel. RemoteApp windows are not
-rendered, and 8-bit color is refused. Standard RDP security is not offered. Direct RDP through a proxy is
-refused; a proxy used to reach the SSH jump works.
+session stays on the verified TCP/TLS transport, including over an SSH tunnel. A direct connection or
+desktop probe bypasses a saved SSH jump host or proxy only with a warning (logged and shown in the
+viewer); the configured route is used whenever the SSH route is selected.
 
 **Android:** drag for the left mouse button. **Touch scroll mode** and **Touch right-click mode** change
 what a touch does. **Keyboard** appears if the server accepts Unicode input.
 
-**Covered by CI:** a live test against xrdp, directly and through SSH. **Not covered:** Windows RDP
-servers; the complete viewer against a real Windows server; physical Android devices; and, against a
-live server, the reactivation sequence, bitmap-recovery redraws and software pointers. Those follow the
-protocol against the pinned client library and unit tests.
+**Covered by CI:** live tests against xrdp, directly and through SSH — frames, keyboard input
+and pointer moves, and a display-control resize that makes the server deactivate and reactivate the session at the
+new size. The complete viewer is also driven through the service routes against the same fixture.
+Bitmap-recovery redraws are implemented in the session actor (a malformed bitmap asks the server for a
+full redraw) but have no live trigger, since a well-behaved server never sends a malformed bitmap.
+Windows RDP servers and physical Android devices are outside the fixture set.
 
 ## X2Go
 
@@ -59,7 +70,23 @@ session ID, and SSHBoss refuses to reopen a session with the other backend.
 - **KDrive:** the built-in viewer renders the frames.
 - **NX (NX3):** the classic nxagent backend, rendered by a local `nxproxy` process.
 
-Neither backend shares sound or folders.
+Both backends share sound and folders over the existing SSH connection, as the reverse forwards
+the X2Go server expects from its clients:
+
+**Sound.** When the agent reports a sound port, SSHBoss registers a `tcpip-forward` for it and
+answers as an ESD (EsounD) server: the server's PulseAudio esound sink streams PCM to this
+computer, played through the local audio device. Sound is on by default; untick **Sound** in the
+X2Go options to disable it. On Android there is no native audio path in this build, so sound
+connects but stays silent. Record/monitor streams are answered with silence.
+
+**Folder sharing.** Enter absolute local folder paths (separated by ';') in the X2Go dialog to
+mount them into the session, the way x2goclient does with `x2gomountdirs`. SSHBoss generates a
+per-session key, runs a small embedded SSH/SFTP server on loopback confined to exactly those
+folders, and reverse-forwards it, so the server-side `sshfs` mount only ever sees the folders you
+listed. Up to 8 folders per session. Paths containing ':' cannot be shared (the mount protocol
+cannot represent them), and non-directory or missing paths are skipped with a log note; the
+desktop still opens. Closing or suspending the viewer unmounts them again. Sound and folder
+choices are per-open dialog options, not saved site options.
 
 **NX sessions.** SSHBoss starts an NX desktop session (`D` session type), tunnels the agent's graphics
 port to a local port over the existing SSH connection, and launches your local `nxproxy` in client mode
@@ -77,7 +104,8 @@ does not forward them. The `nx3` capability is reported only on desktop builds w
 The server needs `x2goserver` and `x2goserver-xsession` (Debian and Ubuntu names) for NX,
 `x2goserver-x2gokdrive` for KDrive, and a desktop such as XFCE. SSHBoss can install the packages from
 existing repositories if you ask it to. From a connected SSH tab you can start or resume a session,
-resize it, share the text clipboard (if enabled), and suspend or end it.
+resize it, share the text clipboard (if enabled), play its sound and share folders (if enabled),
+and suspend or end it.
 
 **Saved site options** apply to new and resumed sessions on both backends: desktop (XFCE, MATE, LXDE, KDE
 or GNOME); a custom command (a single program name or path such as `xfce4-session`, run through
@@ -90,9 +118,14 @@ names the setting; they never fall back silently.
 - After an unexpected failure, a new session is ended and a resumed one suspended. If SSH is lost, the
   session's state on the server is unknown.
 
-**Covered by CI** on Ubuntu 24.04: start, frame arrival, input, suspend, resume and end. **Not covered:**
-other servers; a live browser run of the decode-and-paint path (unit tests cover it); the complete viewer
-against a real server.
+**Covered by CI** on Ubuntu 24.04: at the protocol level, start, frame arrival, input, suspend, resume
+and end; and at the service level, the same flow driven through the viewer's HTTP routes. Sound and
+folder sharing are covered by unit tests for the embedded server's path confinement and the ESD
+stream handling; a live sound/folder round trip still needs runtime verification on a real X2Go
+server. The
+decode-and-paint pipeline is covered by UI tests running the built page, with the platform image
+decoder stubbed there (in the application, the WebView decodes). Other server versions are outside the
+fixture set.
 
 ### For developers
 

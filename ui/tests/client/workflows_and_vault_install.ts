@@ -206,6 +206,10 @@ export default async function runSuite(ctx: ClientHarness) {
       s3_protocol: '0',
       s3_multipart_threshold: '33554432',
       s3_min_part_size: '8388608',
+      s3_token_refresh: 'sts',
+      s3_token_refresh_duration_secs: '3600',
+      s3_sts_endpoint: 'https://sts.example.test',
+      has_s3_sts_credentials: true,
       s3_request_payer: '1',
       ftp_force_pasv_ip: '2',
       ftp_use_mlsd: '2',
@@ -218,6 +222,10 @@ export default async function runSuite(ctx: ClientHarness) {
       doc.getElementById('sitePort').value === '80' &&
       doc.getElementById('siteS3MultipartThreshold').value === '32M' &&
       doc.getElementById('siteS3MinPartSize').value === '8M' &&
+      doc.getElementById('siteS3TokenRefresh').value === 'sts' &&
+      doc.getElementById('siteS3TokenRefreshDuration').value === '3600' &&
+      doc.getElementById('siteS3StsEndpoint').value === 'https://sts.example.test' &&
+      doc.getElementById('siteS3StsCredentialsHint').style.display !== 'none' &&
       doc.getElementById('siteS3RequestPayer').checked === true &&
       doc.getElementById('siteFtpPasvIp').value === '2' &&
       doc.getElementById('siteFtpMlsd').value === '2' &&
@@ -232,6 +240,9 @@ export default async function runSuite(ctx: ClientHarness) {
       s3FormOut.s3_protocol === '1' &&
       s3FormOut.s3_multipart_threshold === '32M' &&
       s3FormOut.s3_min_part_size === '8M' &&
+      s3FormOut.s3_token_refresh === 'sts' &&
+      s3FormOut.s3_token_refresh_duration_secs === '3600' &&
+      s3FormOut.s3_sts_endpoint === 'https://sts.example.test' &&
       s3FormOut.s3_request_payer === true &&
       s3FormOut.ftp_force_pasv_ip === '2' &&
       s3FormOut.ftp_use_mlsd === '2' &&

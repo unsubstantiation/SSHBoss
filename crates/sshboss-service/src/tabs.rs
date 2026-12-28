@@ -124,6 +124,8 @@ const SECRET_SESSION_FIELDS: &[&str] = &[
     "tunnel_password",
     "tunnel_passphrase",
     "s3_session_token",
+    "s3_sts_access_key_id",
+    "s3_sts_secret_access_key",
     "clear_password",
     "clear_key_passphrase",
     "clear_proxy_password",
@@ -137,6 +139,19 @@ const SECRET_SESSION_FIELDS: &[&str] = &[
 pub fn strip_secret_fields(session: &mut serde_json::Map<String, Value>) {
     for key in SECRET_SESSION_FIELDS {
         session.remove(*key);
+    }
+    // Per-hop credentials are keyed by hop identity, so they cannot be
+    // listed above; neither may an unresolved keep marker reach the page.
+    let internal: Vec<String> = session
+        .keys()
+        .filter(|key| {
+            sshboss_engine::jump_keys::is_hop_secret_field(key)
+                || sshboss_engine::jump_keys::is_hop_keep_marker(key)
+        })
+        .cloned()
+        .collect();
+    for key in internal {
+        session.remove(&key);
     }
 }
 
@@ -246,6 +261,13 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
         "has_s3_session_token".into(),
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
     );
+    // The STS-minted pair that signs beside the token is likewise never
+    // sent to the page; the marker only says a previous refresh is stored.
+    obj.insert(
+        "has_s3_sts_credentials".into(),
+        json!(site.extra_fields.get("s3_sts_access_key_id").is_some_and(|t| !t.is_empty())
+            && site.extra_fields.get("s3_sts_secret_access_key").is_some_and(|t| !t.is_empty())),
+    );
     // Expiry is not a secret: the page needs it as a number to warn before
     // the provider starts rejecting the token (the generic extra_fields
     // copy below would otherwise surface it as a string).
@@ -258,7 +280,11 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
             .filter(|v| *v > 0)),
     );
     for (k, v) in &site.extra_fields {
-        if SECRET_SESSION_FIELDS.contains(&k.as_str()) { continue; }
+        if SECRET_SESSION_FIELDS.contains(&k.as_str())
+            || sshboss_engine::jump_keys::is_hop_secret_field(k)
+            || sshboss_engine::jump_keys::is_hop_keep_marker(k)
+            || k.strip_suffix("_raw").is_some_and(|base| SECRET_SESSION_FIELDS.contains(&base))
+        { continue; }
         obj.entry(k.clone()).or_insert_with(|| json!(v));
     }
     crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
@@ -567,6 +593,9 @@ pub fn parse_gui_session_spec(
         "s3_request_payer",
         "s3_multipart_threshold",
         "s3_min_part_size",
+        "s3_token_refresh",
+        "s3_token_refresh_duration_secs",
+        "s3_sts_endpoint",
         "ftp_pasv_mode",
         "ftp_account",
         "ftp_use_mlsd",
@@ -592,6 +621,7 @@ pub fn parse_gui_session_spec(
         "tunnel_prior_hops",
         "rdp_domain",
         "rdp_security",
+        "rdp_app",
         "rdp_color_depth",
         "rdp_width",
         "rdp_height",
@@ -622,6 +652,27 @@ pub fn parse_gui_session_spec(
                 }
                 _ => {}
             }
+        }
+    }
+    // Write-only per-hop credentials in the typed jump list are extracted
+    // into their own session fields before anything is stored or dialed;
+    // the list itself only keeps the `has_*` markers. A hop that declares a
+    // stored credential keeps the stored site's value (the page never
+    // receives it); when this parse has no stored base (a fresh save), a
+    // keep marker is left for the save handler to resolve from the store.
+    if session.get("tunnel_prior_hops").is_some() {
+        let typed = spec.raw_fields.get("tunnel_prior_hops").cloned().unwrap_or_default();
+        let (sanitized, extracted) = sshboss_engine::jump_keys::extract_prior_hop_secrets(&typed)?;
+        let stored_fields = stored_base.as_ref().map(|base| &base.extra_fields);
+        sshboss_engine::jump_keys::apply_extracted_hop_secrets(
+            &mut spec.raw_fields,
+            &extracted,
+            &|field| stored_fields.and_then(|fields| fields.get(field)).cloned(),
+        );
+        if sanitized.trim().is_empty() {
+            spec.raw_fields.remove("tunnel_prior_hops");
+        } else {
+            spec.raw_fields.insert("tunnel_prior_hops".to_string(), sanitized);
         }
     }
     if protocol != ProtocolScheme::Local {
@@ -824,6 +875,7 @@ pub fn parse_gui_session_spec(
     for desktop_opt in [
         "rdp_domain",
         "rdp_security",
+        "rdp_app",
         "x2go_session_type",
         "x2go_command",
         "x2go_link",
@@ -947,7 +999,17 @@ pub fn parse_gui_session_spec(
     if protocol != ProtocolScheme::Local {
         validate_session_settings(&spec)?;
         // Keep tunnel and saved jump-chain validation aligned with dialing.
-        validate_ssh_connection_policy(&spec)?;
+        // A declared hop credential that could not be resolved from a
+        // stored base is left as a keep marker for the save handler, which
+        // resolves it from the site being replaced and validates then;
+        // dialing a marker-bearing spec still fails the strict check.
+        let hop_credentials_pending = spec
+            .raw_fields
+            .keys()
+            .any(|k| sshboss_engine::jump_keys::is_hop_keep_marker(k));
+        if !hop_credentials_pending {
+            validate_ssh_connection_policy(&spec)?;
+        }
     }
 
     let mut clean_view = session.clone();
@@ -962,7 +1024,7 @@ pub fn parse_gui_session_spec(
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
             for key in [
-                "rdp_domain", "rdp_security", "rdp_color_depth", "rdp_width", "rdp_height",
+                "rdp_domain", "rdp_security", "rdp_app", "rdp_color_depth", "rdp_width", "rdp_height",
                 "rdp_fullscreen", "rdp_drive_redirection", "rdp_audio_mode", "rdp_clipboard",
                 "rdp_audio_capture", "rdp_drives", "rdp_compression",
             ] {
@@ -987,6 +1049,17 @@ pub fn parse_gui_session_spec(
             "has_password".into(),
             json!(spec.session.password.as_ref().is_some_and(|p| !p.is_empty())),
         );
+        // The sanitized jump list: write-only hop secrets were extracted
+        // into session fields during parsing and must not echo back here
+        // inside the typed JSON string.
+        match spec.raw_fields.get("tunnel_prior_hops") {
+            Some(list) => {
+                obj.insert("tunnel_prior_hops".into(), json!(list));
+            }
+            None => {
+                obj.remove("tunnel_prior_hops");
+            }
+        }
         obj.insert(
             "mosh".into(),
             json!(spec.raw_fields.get("mosh").is_some_and(|v| v == "1")),
@@ -1397,12 +1470,66 @@ mod tests {
             "tunnel_host":"last.example", "tunnel_prior_hops":hops});
         let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         let stored = stored_site_from_spec("jump test", &spec);
-        assert_eq!(stored_site_to_gui_json(&stored)["tunnel_prior_hops"], hops);
+        // Secret extraction re-serializes the list, so compare values, not key order.
+        let gui_hops = stored_site_to_gui_json(&stored)["tunnel_prior_hops"].as_str().unwrap().to_string();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&gui_hops).unwrap(),
+            serde_json::from_str::<serde_json::Value>(hops).unwrap()
+        );
         session["tunnel_prior_hops"] = json!([]);
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err(), "a non-string chain must not be ignored");
         session["tunnel_prior_hops"] = json!(hops);
         session["tunnel"] = json!(false);
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gui_jump_hop_password_is_extracted_never_echoed_and_kept_by_marker() {
+        let dir = test_config_dir("jump-hop-secret");
+        let vault = sshboss_test_support::UnlockedVault;
+        let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","password":"hop-secret-value"}]"#;
+        let session = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
+            "tunnel_host":"last.example", "tunnel_prior_hops":hops});
+        let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+        // The write-only password is extracted into its own session field;
+        // the stored list only declares `has_password`, and neither the
+        // sanitized list nor the page-facing JSON carries the secret.
+        let stored_list = spec.raw_fields.get("tunnel_prior_hops").cloned().expect("sanitized hop list");
+        assert!(!stored_list.contains("hop-secret-value"), "{stored_list}");
+        assert!(stored_list.contains("\"has_password\":true"), "{stored_list}");
+        assert!(!clean.to_string().contains("hop-secret-value"));
+        let field = sshboss_engine::jump_keys::hop_password_field("first.example", 22, "alice");
+        assert_eq!(spec.raw_fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        let stored = stored_site_from_spec("jump secret", &spec);
+        assert_eq!(stored.extra_fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        let gui = stored_site_to_gui_json(&stored);
+        assert!(gui.get(&field).is_none(), "the page must never receive the hop password");
+        assert!(!gui["tunnel_prior_hops"].as_str().unwrap_or_default().contains("hop-secret-value"));
+
+        // Re-parsing the stored form without a stored base (a fresh save)
+        // leaves a keep marker for the save handler; resolution fails
+        // closed when no stored credential exists.
+        let again = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
+            "tunnel_host":"last.example", "tunnel_prior_hops": stored_list});
+        let (spec2, _) = parse_gui_session_spec(&again, None, &dir, &vault).unwrap();
+        let marker = format!(
+            "{}{}",
+            sshboss_engine::jump_keys::HOP_KEEP_PASSWORD_PREFIX,
+            sshboss_engine::jump_keys::hop_secret_id("first.example", 22, "alice")
+        );
+        assert_eq!(spec2.raw_fields.get(&marker).map(String::as_str), Some("1"));
+        let mut fields = spec2.raw_fields.clone();
+        assert!(sshboss_engine::jump_keys::resolve_hop_keep_markers(&mut fields, &|_| None).is_err());
+        // The failed resolution consumed the marker from that clone; retry fresh.
+        let mut fields = spec2.raw_fields.clone();
+        sshboss_engine::jump_keys::resolve_hop_keep_markers(
+            &mut fields,
+            &|f| (f == field).then(|| "hop-secret-value".to_string()),
+        )
+        .unwrap();
+        assert_eq!(fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        assert!(!fields.keys().any(|k| sshboss_engine::jump_keys::is_hop_keep_marker(k)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1473,6 +1600,7 @@ mod tests {
             "note": "Primary jump workstation",
             "rdp_domain": "CORP",
             "rdp_security": "nla",
+            "rdp_app": "C:\\Apps\\Example.exe",
             "rdp_color_depth": "32",
             "rdp_width": 1920,
             "rdp_height": 1080,
@@ -1484,12 +1612,14 @@ mod tests {
         let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         assert_eq!(clean["rdp_domain"], "CORP");
         assert_eq!(clean["rdp_security"], "nla");
+        assert_eq!(clean["rdp_app"], "C:\\Apps\\Example.exe");
         assert_eq!(clean["rdp_width"], "1920");
         assert_eq!(clean["rdp_height"], "1080");
         assert!(clean.get("password").is_none());
         let opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&spec.raw_fields);
         assert_eq!(opts.domain.as_deref(), Some("CORP"));
         assert_eq!(opts.security.as_deref(), Some("nla"));
+        assert_eq!(opts.remote_app.as_deref(), Some("C:\\Apps\\Example.exe"));
         assert_eq!(opts.color_depth, Some(32));
         assert_eq!(opts.width, Some(1920));
         assert_eq!(opts.height, Some(1080));
@@ -1514,6 +1644,7 @@ mod tests {
         let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
         assert_eq!(saved_view["rdp_domain"], "CORP");
         assert_eq!(saved_view["rdp_security"], "nla");
+        assert_eq!(saved_view["rdp_app"], "C:\\Apps\\Example.exe");
         assert_eq!(saved_view["rdp_width"], "1920");
         assert_eq!(saved_view["rdp_height"], "1080");
         assert!(saved_view.get("password").is_none());

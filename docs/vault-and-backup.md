@@ -115,5 +115,4 @@ Linux needs `fprintd` running, a fingerprint enrolled with the OS, and D-Bus acc
 Without them, SSHBoss offers password unlock only. Windows uses your existing Windows Hello enrollment.
 
 CI tests wrong passwords, tampering, locking, permissions, Linux↔Windows backup moves and
-biometric-file exclusion and preservation. Power loss on every filesystem, physical biometric
-devices and physical Android devices are not verified.
+biometric-file exclusion and preservation.

@@ -61,7 +61,8 @@ export class RdpServiceViewer implements RdpViewerTransport {
   constructor(container: HTMLElement, private readonly api: RdpServiceApi, private readonly tab: number,
               private readonly onError?: (error: Error) => void,
               private readonly onFrame?: () => void,
-              viewerOptions?: RdpViewerOptions) {
+              viewerOptions?: RdpViewerOptions,
+              private readonly onWarning?: (message: string) => void) {
     if (!Number.isSafeInteger(tab) || tab < 1) throw new Error('Invalid RDP tab.');
     this.viewer = new RdpViewerSession(container, this, error => this.reportError(error), viewerOptions);
   }
@@ -81,6 +82,12 @@ export class RdpServiceViewer implements RdpViewerTransport {
       if (typeof opened.generation !== 'string' || !/^[1-9][0-9]*$/.test(opened.generation)) throw new Error('Invalid RDP generation.');
       this.generation = opened.generation;
       this.unicodeInput = opened.unicode_input === true;
+      for (const warningKey of ['security_warning', 'route_warning'] as const) {
+        const warning = opened[warningKey];
+        if (typeof warning === 'string' && warning) {
+          try { this.onWarning?.(warning); } catch { /* UI callbacks cannot stop connection setup */ }
+        }
+      }
       if (this.closed) { this.closeRemote(); return; }
       void this.poll();
     } catch (error) {

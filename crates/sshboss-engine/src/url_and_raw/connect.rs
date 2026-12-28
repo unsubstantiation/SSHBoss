@@ -12,7 +12,10 @@ use sshboss_proto::proxy::{ProxyConfig, ProxyKind};
 use sshboss_proto::remote_desktop::{
     DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession,
 };
-use sshboss_proto::s3::{ConditionalCleanup, MultipartResumeStore, S3ConnectConfig, S3Session};
+use sshboss_proto::s3::{
+    ConditionalCleanup, MultipartResumeStore, S3ConnectConfig, S3RefreshedCredentials, S3Session,
+    S3TokenRefresh, S3TokenRefreshMode,
+};
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::sftp::SftpClientSession;
 use sshboss_proto::ssh::{
@@ -28,8 +31,11 @@ use crate::hostkeys::HostKeyCache;
 
 use super::*;
 
-/// Additional hops use an SSH agent, with explicit SHA-256 host-key pins.
-/// The JSON contains no passwords or private material.
+/// Additional hops use an SSH agent, an explicit key file, or their own
+/// stored password/passphrase, with explicit SHA-256 host-key pins. The
+/// JSON contains no passwords or private material: `has_password` /
+/// `has_key_passphrase` only declare that the credential lives in the
+/// matching `tunnel_hop_*` session field (see `jump_keys`).
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PriorJump {
@@ -41,6 +47,10 @@ struct PriorJump {
     keyfile: Option<String>,
     #[serde(default)]
     use_tunnel_passphrase: bool,
+    #[serde(default)]
+    has_password: bool,
+    #[serde(default)]
+    has_key_passphrase: bool,
 }
 
 fn prior_jumps(spec: &ParsedSiteSpec) -> Result<Vec<PriorJump>, String> {
@@ -73,6 +83,20 @@ fn prior_jumps(spec: &ParsedSiteSpec) -> Result<Vec<PriorJump>, String> {
         }
         if hop.use_tunnel_passphrase && (hop.keyfile.is_none() || spec.raw_fields.get("tunnel_passphrase").is_none_or(|value| value.is_empty())) {
             return Err(format!("Additional SSH jump {} requested the tunnel key passphrase, but its keyfile or passphrase is missing.", index + 1));
+        }
+        if hop.use_tunnel_passphrase && hop.has_key_passphrase {
+            return Err(format!("Additional SSH jump {} ({}) cannot have its own key passphrase and use_tunnel_passphrase at the same time.", index + 1, hop.host));
+        }
+        // A declared credential must actually be stored. Silently falling
+        // back to the agent or to no authentication would change which
+        // identity the hop authenticates as.
+        let password_field = crate::jump_keys::hop_password_field(&hop.host, hop.port, &hop.username);
+        if hop.has_password && spec.raw_fields.get(&password_field).is_none_or(|value| value.is_empty()) {
+            return Err(format!("Additional SSH jump {} ({}) is marked as having a stored password, but none is stored for it; re-enter it in Site Manager before connecting.", index + 1, hop.host));
+        }
+        let passphrase_field = crate::jump_keys::hop_passphrase_field(&hop.host, hop.port, &hop.username);
+        if hop.has_key_passphrase && spec.raw_fields.get(&passphrase_field).is_none_or(|value| value.is_empty()) {
+            return Err(format!("Additional SSH jump {} ({}) is marked as having a stored key passphrase, but none is stored for it; re-enter it in Site Manager before connecting.", index + 1, hop.host));
         }
     }
     Ok(hops)
@@ -359,14 +383,21 @@ fn build_ssh_configs(
                 event_logger: event_logger.clone(),
                 proxy,
                 prior_hops: prior_jumps(spec).expect("validated before constructing SSH configs").into_iter().map(|hop| {
-                    let use_agent = hop.keyfile.is_none();
+                    let password_field = crate::jump_keys::hop_password_field(&hop.host, hop.port, &hop.username);
+                    let password = if hop.has_password {
+                        spec.raw_fields.get(&password_field).cloned().map(Zeroizing::new)
+                    } else { None };
+                    let use_agent = hop.keyfile.is_none() && password.is_none();
                     let keyfile = hop.keyfile.map(|path| sshboss_platform::terminal::expand_tilde(&path));
-                    let key_passphrase = if hop.use_tunnel_passphrase {
+                    let passphrase_field = crate::jump_keys::hop_passphrase_field(&hop.host, hop.port, &hop.username);
+                    let key_passphrase = if hop.has_key_passphrase {
+                        spec.raw_fields.get(&passphrase_field).cloned().map(Zeroizing::new)
+                    } else if hop.use_tunnel_passphrase {
                         spec.raw_fields.get("tunnel_passphrase").cloned().map(Zeroizing::new)
                     } else { None };
                     SshConnectConfig {
                         role: "tunnel".to_string(), host: hop.host, port: hop.port, username: hop.username,
-                        pinned_host_key: Some(hop.hostkey), private_key_path: keyfile, key_passphrase, try_agent: use_agent,
+                        password, pinned_host_key: Some(hop.hostkey), private_key_path: keyfile, key_passphrase, try_agent: use_agent,
                         event_logger: event_logger.clone(), connect_timeout: Duration::from_secs(spec.timeout_secs.max(1)),
                         ..Default::default()
                     }
@@ -532,6 +563,64 @@ async fn connect_site_spec_inner(
             } else {
                 None
             };
+            // A token stored with the site (not one inherited from the
+            // environment) may be renewed through STS when the site opts
+            // in. The minted pair from a previous refresh signs S3
+            // requests; STS itself is always called with the site's
+            // long-term base credentials above.
+            let stored_token = session_token.is_some()
+                && spec.raw_fields.get("s3_session_token").is_some_and(|s| !s.is_empty());
+            let token_refresh = S3TokenRefresh {
+                mode: if spec
+                    .raw_fields
+                    .get("s3_token_refresh")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("sts"))
+                {
+                    S3TokenRefreshMode::Sts
+                } else {
+                    S3TokenRefreshMode::Off
+                },
+                duration_secs: spec
+                    .raw_fields
+                    .get("s3_token_refresh_duration_secs")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(43_200),
+                endpoint: spec
+                    .raw_fields
+                    .get("s3_sts_endpoint")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            };
+            let (effective_access_key_id, effective_secret_access_key) = if stored_token {
+                (
+                    spec.raw_fields
+                        .get("s3_sts_access_key_id")
+                        .cloned()
+                        .filter(|s| !s.is_empty()),
+                    spec.raw_fields
+                        .get("s3_sts_secret_access_key")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .map(Zeroizing::new),
+                )
+            } else {
+                (None, None)
+            };
+            let on_credentials_refreshed = if token_refresh.mode == S3TokenRefreshMode::Sts && stored_token {
+                let persist_dir = config_dir.to_path_buf();
+                let persist_vault = vault.clone();
+                let persist_name = spec.session.name.clone();
+                Some(Arc::new(move |cred: &S3RefreshedCredentials| {
+                    let _ = persist_refreshed_s3_credentials(
+                        &persist_dir,
+                        persist_vault.as_ref(),
+                        &persist_name,
+                        cred,
+                    );
+                }) as Arc<dyn Fn(&S3RefreshedCredentials) + Send + Sync>)
+            } else {
+                None
+            };
             let mut extra_signed_headers = BTreeMap::new();
             if spec
                 .raw_fields
@@ -555,6 +644,10 @@ async fn connect_site_spec_inner(
                 ),
                 session_token,
                 session_token_expires_at_ms,
+                effective_access_key_id,
+                effective_secret_access_key,
+                token_refresh,
+                on_credentials_refreshed,
                 default_bucket: spec
                     .session
                     .initial_dir
@@ -853,6 +946,42 @@ pub async fn connect_ssh(
     connect_ssh_with_optional_jump(&dest, tunnel.as_ref(), local_port).await.map_err(|e| e.to_string())
 }
 
+/// Writes an STS-minted credential set back into the stored site so the
+/// next connection reuses it instead of refreshing again. The site's
+/// long-term base credentials (`username` / password) are untouched; the
+/// minted pair lives in the `s3_sts_*` fields beside the session token,
+/// encrypted at rest like every other stored secret.
+fn persist_refreshed_s3_credentials(
+    config_dir: &Path,
+    vault: &dyn SecretVault,
+    site_name: &str,
+    cred: &S3RefreshedCredentials,
+) -> Result<(), String> {
+    let mut store = crate::session_store::SessionStore::load_from_dir(config_dir, vault)?;
+    let Some(existing) = store.find(site_name) else {
+        return Err(format!("Stored site '{site_name}' not found; refreshed S3 credentials not persisted"));
+    };
+    let mut site = existing.clone();
+    site.extra_fields.insert(
+        "s3_session_token".to_string(),
+        cred.session_token.as_str().to_string(),
+    );
+    site.extra_fields.insert(
+        "s3_session_token_expires_at".to_string(),
+        cred.expires_at_ms.to_string(),
+    );
+    site.extra_fields.insert(
+        "s3_sts_access_key_id".to_string(),
+        cred.access_key_id.clone(),
+    );
+    site.extra_fields.insert(
+        "s3_sts_secret_access_key".to_string(),
+        cred.secret_access_key.as_str().to_string(),
+    );
+    store.upsert(site);
+    store.save_to_dir(config_dir, vault)
+}
+
 pub fn collect_s3_object_write_headers(
     raw_fields: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
@@ -957,7 +1086,10 @@ mod jump_chain_tests {
         validate_ssh_connection_policy(&spec).unwrap();
         let site = stored_site_from_spec("chain", &spec);
         let restored = site_spec_from_stored(&site).unwrap();
-        assert_eq!(restored.raw_fields.get("tunnel_prior_hops").map(String::as_str), Some(hops));
+        // Secret extraction re-serializes the list, so compare values, not key order.
+        let restored_hops: serde_json::Value = serde_json::from_str(restored.raw_fields.get("tunnel_prior_hops").expect("kept hop list")).unwrap();
+        let expected_hops: serde_json::Value = serde_json::from_str(hops).unwrap();
+        assert_eq!(restored_hops, expected_hops);
         assert_eq!(prior_jumps(&restored).unwrap().len(), 1);
     }
 

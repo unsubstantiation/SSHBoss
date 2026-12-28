@@ -231,6 +231,100 @@ fn saved_s3_session_token_expiry_round_trips_and_follows_the_token() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// STS refresh settings validate strictly; the minted pair (written by a
+/// completed refresh, never by the page) is carried beside its token on
+/// re-saves, never returned to the page, and invalidated by a manually
+/// pasted token or by clearing the token.
+#[test]
+fn s3_sts_refresh_settings_validate_and_minted_pair_follows_the_token() {
+    let root = std::env::temp_dir().join(format!("sshboss-s3-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let svc = container_service(root.clone(), Arc::new(NativeLocalFs::new()));
+    unlock_for_test(&svc);
+    let save = |session: Value| {
+        svc.dispatch(ApiEnvelope { method: "POST".into(), path: "/api/sessions/save".into(),
+            body: json!({"name": "s3-refresh", "session": session}) })
+    };
+    let stored = |key: &str| SessionStore::load_from_dir(&root, svc.secret_vault.as_ref())
+        .unwrap()
+        .find("s3-refresh")
+        .and_then(|site| site.extra_fields.get(key).cloned());
+    let base = || json!({"protocol": "s3", "host": "example.test",
+        "username": "access", "password": "secret", "s3_session_token": "sts-token-value",
+        "s3_session_token_expires_at": 1_900_000_000_000u64});
+    let mint_pair = || {
+        let mut store = SessionStore::load_from_dir(&root, svc.secret_vault.as_ref()).unwrap();
+        let mut site = store.find("s3-refresh").cloned().expect("saved site");
+        site.extra_fields.insert("s3_sts_access_key_id".into(), "ASIAEXAMPLE".into());
+        site.extra_fields.insert("s3_sts_secret_access_key".into(), "minted-secret".into());
+        store.upsert(site);
+        store.save_to_dir(&root, svc.secret_vault.as_ref()).unwrap();
+    };
+
+    // Valid refresh settings persist as plain fields.
+    let mut session = base();
+    session["s3_token_refresh"] = json!("sts");
+    session["s3_token_refresh_duration_secs"] = json!(3600);
+    session["s3_sts_endpoint"] = json!("https://sts.example.test");
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_token_refresh").as_deref(), Some("sts"));
+    assert_eq!(stored("s3_token_refresh_duration_secs").as_deref(), Some("3600"));
+    assert_eq!(stored("s3_sts_endpoint").as_deref(), Some("https://sts.example.test"));
+
+    // Invalid shapes are refused before anything is stored.
+    let mut session = base();
+    session["s3_token_refresh"] = json!("bogus");
+    assert_eq!(save(session).status, 400);
+    let mut session = base();
+    session["s3_token_refresh_duration_secs"] = json!(60);
+    assert_eq!(save(session).status, 400);
+    let mut session = base();
+    session["s3_sts_endpoint"] = json!("http://sts.example.test");
+    assert_eq!(save(session).status, 400);
+
+    // A completed refresh stores the minted pair; the page sees only the
+    // marker (and the plain refresh settings).
+    mint_pair();
+    let site = SessionStore::load_from_dir(&root, svc.secret_vault.as_ref())
+        .unwrap().find("s3-refresh").cloned().expect("saved site");
+    let view = tabs::stored_site_to_gui_json(&site);
+    assert!(view.get("s3_sts_access_key_id").is_none(), "the page must never receive the minted pair");
+    assert!(view.get("s3_sts_secret_access_key").is_none());
+    assert_eq!(view.get("has_s3_sts_credentials").and_then(Value::as_bool), Some(true));
+    assert_eq!(view.get("s3_token_refresh").and_then(Value::as_str), Some("sts"));
+
+    // A re-save that touches neither the token nor the minted pair (the
+    // page sends neither) keeps the minted credentials beside the token.
+    // The plain refresh mode round-trips through the form like every
+    // other non-secret field.
+    let bare = json!({"protocol": "s3", "host": "example.test",
+        "username": "access", "password": "secret", "s3_token_refresh": "sts"});
+    let reply = save(bare);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_sts_secret_access_key").as_deref(), Some("minted-secret"));
+    assert_eq!(stored("s3_token_refresh").as_deref(), Some("sts"));
+
+    // Pasting a fresh token invalidates the pair minted for the old one.
+    let mut session = base();
+    session["s3_session_token"] = json!("pasted-token");
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_sts_secret_access_key"), None);
+    assert_eq!(stored("s3_sts_access_key_id"), None);
+
+    // Clearing the token drops the pair with it.
+    mint_pair();
+    let mut session = base();
+    session["s3_session_token"] = json!("");
+    let reply = save(session);
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(stored("s3_sts_secret_access_key"), None);
+    assert_eq!(stored("s3_session_token"), None);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn invalid_s3_session_tokens_are_refused_before_anything_is_stored() {
     let root = std::env::temp_dir().join(format!("sshboss-s3-token-bad-{}", std::process::id()));

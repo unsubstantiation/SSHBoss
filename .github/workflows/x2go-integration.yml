@@ -73,3 +73,9 @@ jobs:
             if [ "$attempt" = 2 ]; then exit 1; fi
             echo "::notice::retried after Exercise KDrive startup, frames, input and recovery refused on attempt $attempt"
           done
+      # The complete viewer path at the service level (the HTTP routes the
+      # WebView drives), against the same fixture.
+      - name: Exercise the service X2Go viewer against the fixture
+        env:
+          SSHBOSS_LIVE_X2GO: '1'
+        run: cargo test --locked -p sshboss-service live_x2go_service_viewer -- --nocapture

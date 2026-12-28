@@ -235,13 +235,14 @@ fn desktop_kind_recognizes_supported_protocols() {
 }
 
 #[tokio::test]
-async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
+async fn desktop_requested_tunnels_warn_instead_of_refusing_direct_probes() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    for path in ["/api/desktop/check"] {
-        let reply = svc.dispatch_async(post(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
-        assert_eq!(reply.status, 400, "{}", reply.payload);
-    }
+    // A requested SSH route no longer refuses a direct probe; it warns.
+    let reply = svc.dispatch_async(post("/api/desktop/check", json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(reply.payload["available"], false);
+    assert!(reply.payload["route_warning"].as_str().unwrap_or_default().contains("bypassing the configured SSH route"), "{}", reply.payload);
     for kind in ["x11", "x", "waypipe"] {
         for path in ["/api/desktop/check"] {
             let reply = svc.dispatch_async(post(path, json!({"kind":kind, "host":"example.test"}))).await;
@@ -3631,4 +3632,125 @@ async fn commander_logic_endpoints_round_trip() {
     assert_eq!(adhoc.status, 200, "{}", adhoc.payload);
     assert_eq!(adhoc.payload["session"]["keyfile"], "vaultkey://00112233");
     assert!(adhoc.payload["session"].get("password").is_none());
+}
+
+/// Drive the same X2Go routes used by the WebView against the disposable
+/// KDrive fixture: open, first frame, keyboard input, suspend, resume and
+/// close, asserting server-side session state at each step. The SSH tab is
+/// established exactly as a saved site connection would be.
+#[tokio::test]
+async fn live_x2go_service_viewer() {
+    if std::env::var_os("SSHBOSS_LIVE_X2GO").is_none() { return; }
+    use sshboss_proto::remote_desktop::{DesktopOptions, RemoteDesktopConnectConfig, RemoteDesktopKind, RemoteDesktopSession};
+    use sshboss_proto::ssh::SshConnectConfig;
+    use sshboss_proto::RemoteSession as _;
+    use sshboss_types::ProtocolScheme;
+    let temp = tempfile::tempdir().unwrap();
+    let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+    // Only the local disposable runner is used; real connections pin host keys.
+    let ssh_cfg = SshConnectConfig {
+        tab_id: 7, role: "destination".into(), host: "127.0.0.1".into(), port: 22222,
+        username: "x2gotest".into(), password: Some(zeroize::Zeroizing::new("fixture-password".into())),
+        danger_accept_any_host_key: true, connect_timeout: std::time::Duration::from_secs(10),
+        ..Default::default()
+    };
+    let config = RemoteDesktopConnectConfig {
+        scheme: ProtocolScheme::X2Go, kind: RemoteDesktopKind::X2Go,
+        host: "127.0.0.1".into(), port: 22222, username: Some("x2gotest".into()),
+        password: Some(zeroize::Zeroizing::new("fixture-password".into())),
+        domain: None, desktop_opts: DesktopOptions::default(), tls: Default::default(),
+        proxy: None, timeout: std::time::Duration::from_secs(10),
+    };
+    let session = RemoteDesktopSession::connect_with_ssh_config(config, Some(&ssh_cfg), None, 0)
+        .await.expect("connect SSH to the KDrive fixture");
+    let ssh = session.ssh_connection().cloned().expect("the tab's SSH connection");
+    let tab = TabRuntime {
+        id: 7, name: "test".into(), site_name: None, is_local: false, connected: true,
+        local_dir: String::new(), remote_dir: "/home/x2gotest".into(), other_local_dir: String::new(),
+        observed_hostkey: String::new(), hostkey_role: "destination".into(), hostkey_changed: false,
+        error: String::new(), spec: None, session_json: json!({}), remote: Some(Arc::new(session)),
+    };
+    service.state.lock().expect("state mutex").tabs.insert(7, tab);
+
+    async fn wait_for_main_frame(service: &CommanderService, generation: &str) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        while tokio::time::Instant::now() < deadline {
+            let reply = service.dispatch(request("GET", &format!("/api/x2go/poll?tab=7&generation={generation}"), json!({})));
+            if reply.status == 200 {
+                let message = &reply.payload["message"];
+                if message["type"] == "frame" && message["frame"]["width"] == 800 && message["frame"]["height"] == 600 {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err("timed out waiting for a KDrive main frame through the service".into())
+    }
+
+    let opened = service.dispatch_async(request("POST", "/api/x2go/open", json!({
+        "tab": 7, "width": 800, "height": 600, "desktop": "xfce"
+    }))).await;
+    assert_eq!(opened.status, 200, "{}", opened.payload);
+    assert!(!opened.payload.to_string().contains("fixture-password"));
+    let generation = opened.payload["generation"].as_str().unwrap().to_owned();
+    let session_id = opened.payload["session_id"].as_str().unwrap().to_owned();
+    wait_for_main_frame(&service, &generation).await.expect("main frame after open");
+
+    // Keyboard input through the real KDrive channel lands in an xterm on
+    // the session display, focused the same way the proto fixture does it.
+    let listed = sshboss_proto::x2go_control::list_sessions(&ssh, std::time::Duration::from_secs(15))
+        .await.expect("list fixture sessions");
+    let display = listed.iter().find(|item| item.session_id == session_id)
+        .map(|item| item.display).expect("opened session is listed");
+    let launch = format!("rm -f ~/x2go-input-result; DISPLAY=:{display} nohup xterm -title SSHBossInputFixture -e sh -c 'IFS= read -r line; printf %s \"$line\" > \"$HOME/x2go-input-result\"; sleep 120' </dev/null >~/x2go-xterm.log 2>&1 &");
+    let launched = ssh.exec_command_bounded(&launch, std::time::Duration::from_secs(10), 8192)
+        .await.expect("launch input fixture");
+    assert_eq!(launched.exit_code, Some(0));
+    let focus = format!("export DISPLAY=:{display}; timeout 8s xdotool search --sync --onlyvisible --name '^SSHBossInputFixture$' windowfocus --sync || {{ cat ~/x2go-xterm.log >&2; xdotool search --name . >&2 || true; exit 1; }}");
+    let focused = ssh.exec_command_bounded(&focus, std::time::Duration::from_secs(20), 8192)
+        .await.expect("focus input fixture");
+    assert_eq!(focused.exit_code, Some(0), "could not focus fixture window: {}", String::from_utf8_lossy(&focused.stderr));
+    for (kind, keycode) in [(2u32, 38u32), (3, 38), (2, 36), (3, 36)] {
+        let mut packet = [0u8; sshboss_proto::kdrive_wire::CLIENT_EVENT_SIZE];
+        packet[..4].copy_from_slice(&kind.to_le_bytes());
+        packet[8..12].copy_from_slice(&keycode.to_le_bytes());
+        let reply = service.dispatch_async(request("POST", "/api/x2go/input", json!({
+            "tab": 7, "generation": generation, "data": BASE64_STD.encode(packet)
+        }))).await;
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+    }
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        let check = ssh.exec_command_bounded("cat ~/x2go-input-result 2>/dev/null",
+            std::time::Duration::from_secs(10), 8192).await.expect("read input result");
+        if !check.stdout.is_empty() { received = check.stdout; break; }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(received, b"a", "input fixture did not receive the expected key");
+
+    let suspended = service.dispatch_async(request("POST", "/api/x2go/suspend", json!({
+        "tab": 7, "generation": generation
+    }))).await;
+    assert_eq!(suspended.status, 200, "{}", suspended.payload);
+    let listed = sshboss_proto::x2go_control::list_sessions(&ssh, std::time::Duration::from_secs(15))
+        .await.expect("list sessions after suspend");
+    assert!(listed.iter().any(|item| item.session_id == session_id && item.status == "S"),
+        "suspended session not listed as suspended");
+
+    let resumed = service.dispatch_async(request("POST", "/api/x2go/open", json!({
+        "tab": 7, "width": 800, "height": 600, "resume_session_id": session_id
+    }))).await;
+    assert_eq!(resumed.status, 200, "{}", resumed.payload);
+    let generation = resumed.payload["generation"].as_str().unwrap().to_owned();
+    wait_for_main_frame(&service, &generation).await.expect("main frame after resume");
+
+    let closed = service.dispatch_async(request("POST", "/api/x2go/close", json!({
+        "tab": 7, "generation": generation
+    }))).await;
+    assert_eq!(closed.status, 200, "{}", closed.payload);
+    let listed = sshboss_proto::x2go_control::list_sessions(&ssh, std::time::Duration::from_secs(15))
+        .await.expect("list sessions after close");
+    assert!(!listed.iter().any(|item| item.session_id == session_id),
+        "closed viewer's session is still listed on the server");
 }

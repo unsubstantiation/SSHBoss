@@ -31,6 +31,33 @@ fn workspace_exists(name: &str) -> ApiReply {
     }
 }
 
+/// An STS endpoint must be HTTPS; plain HTTP is accepted only for
+/// localhost endpoints (local STS test doubles). Mirrors the engine's
+/// raw-settings validation and the protocol's own refresh-time check.
+fn sts_endpoint_acceptable(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if let Some(rest) = v.strip_prefix("https://") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = v.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let host = if authority.starts_with('[') {
+            match authority.find(']') {
+                Some(end) => &authority[..=end],
+                None => authority,
+            }
+        } else {
+            authority.split(':').next().unwrap_or(authority)
+        };
+        return matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    }
+    false
+}
+
 /// Whether a request names a folder of saved sessions rather than one of them.
 fn folder_flag(body: &Value) -> Result<bool, ApiReply> {
     match body.get("folder") {
@@ -252,6 +279,89 @@ impl CommanderService {
             }
             _ => {
                 spec.raw_fields.remove("s3_session_token_expires_at");
+            }
+        }
+        // The STS-minted pair follows the token it was minted with: carried
+        // from the stored site (the page never receives it), invalidated by
+        // a manually pasted token, and dropped unless a complete pair sits
+        // beside a token on an S3 session.
+        if session_val.get("s3_sts_access_key_id").is_none() {
+            if let Some(v) = store.find(&name).and_then(|old| old.extra_fields.get("s3_sts_access_key_id")) {
+                spec.raw_fields.insert("s3_sts_access_key_id".to_string(), v.clone());
+            }
+        }
+        if session_val.get("s3_sts_secret_access_key").is_none() {
+            if let Some(v) = store.find(&name).and_then(|old| old.extra_fields.get("s3_sts_secret_access_key")) {
+                spec.raw_fields.insert("s3_sts_secret_access_key".to_string(), v.clone());
+            }
+        }
+        if typed_s3_token {
+            spec.raw_fields.remove("s3_sts_access_key_id");
+            spec.raw_fields.remove("s3_sts_secret_access_key");
+        }
+        let minted_pair = spec.raw_fields.get("s3_sts_access_key_id").is_some_and(|v| !v.trim().is_empty())
+            && spec.raw_fields.get("s3_sts_secret_access_key").is_some_and(|v| !v.trim().is_empty());
+        if !has_token || spec.session.protocol != sshboss_types::ProtocolScheme::S3 || !minted_pair {
+            spec.raw_fields.remove("s3_sts_access_key_id");
+            spec.raw_fields.remove("s3_sts_secret_access_key");
+        }
+        // Token-refresh settings are plain (non-secret) fields, validated
+        // strictly and dropped when the session is no longer S3.
+        if spec.session.protocol != sshboss_types::ProtocolScheme::S3 {
+            spec.raw_fields.remove("s3_token_refresh");
+            spec.raw_fields.remove("s3_token_refresh_duration_secs");
+            spec.raw_fields.remove("s3_sts_endpoint");
+        } else {
+            if let Some(mode) = spec.raw_fields.get("s3_token_refresh").cloned() {
+                let mode = mode.trim().to_ascii_lowercase();
+                if mode.is_empty() || mode == "off" || mode == "none" || mode == "0" {
+                    spec.raw_fields.remove("s3_token_refresh");
+                } else if mode == "sts" {
+                    spec.raw_fields.insert("s3_token_refresh".to_string(), "sts".to_string());
+                } else {
+                    return api_error(400, "Invalid S3 token refresh mode (expected sts or off).");
+                }
+            }
+            if let Some(dur) = spec.raw_fields.get("s3_token_refresh_duration_secs").cloned() {
+                if dur.trim().is_empty() {
+                    spec.raw_fields.remove("s3_token_refresh_duration_secs");
+                } else {
+                    match dur.trim().parse::<u32>() {
+                        Ok(secs) if (900..=129_600).contains(&secs) => {
+                            spec.raw_fields.insert("s3_token_refresh_duration_secs".to_string(), secs.to_string());
+                        }
+                        _ => return api_error(400, "Invalid S3 STS refresh duration (expected 900 to 129600 seconds)."),
+                    }
+                }
+            }
+            if let Some(endpoint) = spec.raw_fields.get("s3_sts_endpoint").cloned() {
+                let endpoint = endpoint.trim();
+                if endpoint.is_empty() {
+                    spec.raw_fields.remove("s3_sts_endpoint");
+                } else if sts_endpoint_acceptable(endpoint) {
+                    spec.raw_fields.insert("s3_sts_endpoint".to_string(), endpoint.to_string());
+                } else {
+                    return api_error(400, "Invalid STS endpoint (HTTPS required; plain HTTP is accepted only for localhost).");
+                }
+            }
+        }
+        // Preceding hops that declare a stored credential keep the value
+        // already in the store. `parse_gui_session_spec` runs without a
+        // stored base on this path, so it left keep markers instead; resolve
+        // them from the site being replaced and never persist a marker.
+        {
+            let old_fields = store.find(&name).map(|old| old.extra_fields.clone());
+            let resolve = |field: &str| old_fields.as_ref().and_then(|fields| fields.get(field)).cloned();
+            if let Err(error) = sshboss_engine::jump_keys::resolve_hop_keep_markers(&mut spec.raw_fields, &resolve) {
+                return api_error(400, error);
+            }
+            // Parse deferred jump-chain validation while markers were
+            // pending; run it now that they are resolved (or confirmed
+            // absent), so a malformed chain still fails the save.
+            if spec.session.protocol != sshboss_types::ProtocolScheme::Local {
+                if let Err(error) = sshboss_engine::url_and_raw::validate_ssh_connection_policy(&spec) {
+                    return api_error(400, error);
+                }
             }
         }
         let mut stored = tabs::build_stored_site_for_save(&name, &spec);

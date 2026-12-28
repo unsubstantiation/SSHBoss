@@ -1114,6 +1114,9 @@ mod tests {
             "4k-jpeg-9",
             " [{size} bytes]",
             "[{size} bytes]",
+            // Numeric range hint for the STS duration field: digits and
+            // separators only, identical in every locale by design.
+            "43200 (900–129600)",
         ]);
         let short_token_re = Regex::new(r"^[A-Za-z0-9_./:+-]+$").unwrap();
         let ph_re = Regex::new(r"\{[a-z]+\}").unwrap();

@@ -59,6 +59,7 @@ export interface RemoteDesktopTabLike {
     username?: string;
     rdp_domain?: string;
     rdp_security?: string;
+    rdp_app?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
     rdp_color_depth?: number | string;
@@ -80,6 +81,7 @@ export interface RemoteDesktopCoreGlobals {
     onError?: (error: Error) => void,
     onFrame?: () => void,
     options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
+    onWarning?: (message: string) => void,
   ) => {
     open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
     close(): void;
@@ -862,13 +864,14 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const username = $('rdpUsername'); if (username && typeof saved.username === 'string') username.value = saved.username;
       const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
       // A site saved with TLS security pre-selects TLS-only mode. The viewer
-      // never falls back to it automatically after an NLA failure, and
-      // standard RDP security (`rdp`/`ext`) cannot be offered at all.
+      // never falls back to it automatically after an NLA failure. Standard
+      // RDP security (`rdp`) connects unencrypted and warns at connect time;
+      // external (RDSTLS, `ext`) security cannot be initiated by the viewer.
       if (tlsOnly && typeof saved.rdp_security === 'string') {
         const security = saved.rdp_security.toLowerCase();
         tlsOnly.checked = security === 'tls';
-        if (security === 'rdp' || security === 'ext') {
-          toast(t('This site\'s saved RDP security mode is not supported by the built-in viewer; choose NLA or TLS-only to connect.'), true);
+        if (security === 'ext') {
+          toast(t('This site\'s saved RDP security mode (external) cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.'), true);
         }
       }
       const savedWidth = String(saved.rdp_width || '1024');
@@ -880,7 +883,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (height) height.value = savedHeight;
       }
       const savedColorDepth = Number(saved.rdp_color_depth);
-      if ([15, 16, 24, 32].includes(savedColorDepth)) rdpViewerRun.colorDepth = savedColorDepth;
+      if ([8, 15, 16, 24, 32].includes(savedColorDepth)) rdpViewerRun.colorDepth = savedColorDepth;
       const savedTruthy = (value: unknown): boolean => value === true || value === 1 || value === '1' || value === 'true';
       if (savedTruthy(saved.rdp_compression)) rdpViewerRun.compression = true;
       if (savedTruthy(saved.rdp_fullscreen)) rdpViewerRun.fullscreen = true;
@@ -980,7 +983,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (scroll) scroll.hidden = hostCaps()?.platform !== 'android';
         const rightClick = getDoc().getElementById('rdpRightClickBtn');
         if (rightClick) rightClick.hidden = hostCaps()?.platform !== 'android';
-      }, { canvasAriaLabel: t('Remote desktop'), inputAriaLabel: t('RDP input') });
+      }, { canvasAriaLabel: t('Remote desktop'), inputAriaLabel: t('RDP input') }, message => {
+        if (rdpViewerRun === run) toast(message, true);
+      });
       run.viewer = viewer;
       if (passwordField) passwordField.value = '';
       const form = $('rdpLoginFields'); if (form) form.hidden = true;
@@ -1152,6 +1157,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const height = 768;
     const resumeSessionId = $('x2goSessionSelect')?.value || '';
     const allowClipboard = !!$('x2goClipboardOptIn')?.checked;
+    const wantSound = $('x2goSoundOptIn')?.checked !== false;
+    const shareDirs = (($('x2goShareDirs')?.value || '') as string).split(';').map(part => part.trim()).filter(Boolean);
     const run: X2GoViewerRun = {
       tab: selectedTab,
       opened: false,
@@ -1230,6 +1237,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         height,
         allow_clipboard: allowClipboard,
         backend,
+        sound: wantSound,
+        share_dirs: shareDirs,
       };
       if (resumeSessionId) openPayload.resume_session_id = resumeSessionId;
       const savedX2Go = state.tabs?.find(tb => Number(tb.id) === selectedTab)?.session;

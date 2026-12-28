@@ -101,6 +101,16 @@ impl CommanderService {
             }
             Some(_) => return api_error(400, "Invalid RDP security mode."),
         };
+        let body_remote_app = match body.get("remote_app") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => {
+                match sshboss_proto::remote_desktop::valid_remote_app_program(value) {
+                    Some(program) => Some(program),
+                    None => return api_error(400, "Invalid RDP RemoteApp program."),
+                }
+            }
+            Some(_) => return api_error(400, "Invalid RDP RemoteApp program."),
+        };
         let body_color_depth = match body.get("color_depth") {
             None | Some(Value::Null) => None,
             Some(Value::Number(n)) if n.as_u64().is_some_and(|v| matches!(v, 8 | 15 | 16 | 24 | 32)) => Some(n.as_u64().unwrap() as u8),
@@ -143,7 +153,7 @@ impl CommanderService {
         let body_compression = match body_bool("compression", "Invalid RDP compression setting.") { Ok(v) => v, Err(reply) => return reply };
         let body_fullscreen = match body_bool("fullscreen", "Invalid RDP fullscreen setting.") { Ok(v) => v, Err(reply) => return reply };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
-        let (ssh, raw_fields) = {
+        let (ssh, raw_fields, route_warning) = {
             let mut state = self.state.lock().expect("state mutex");
             state.rdp.retain(|_, entry| !entry.bridge.is_finished());
             if state.rdp.contains_key(&tab_id) || state.rdp_pending.contains_key(&tab_id) {
@@ -156,12 +166,22 @@ impl CommanderService {
             let raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
             let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
                 .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
-            if configured_jump && !via_ssh { return api_error(400, "The configured SSH tunnel must not be bypassed."); }
             let configured_proxy = tab.spec.as_ref().and_then(|spec| spec.raw_fields.get("proxy_method"))
                 .is_some_and(|method| !matches!(method.trim().to_ascii_lowercase().as_str(), "" | "none" | "0"));
-            if configured_proxy && !via_ssh {
-                return api_error(400, "Direct RDP cannot use the configured proxy. Use an SSH-routed connection instead.");
-            }
+            // A direct connection bypasses any configured jump host/proxy.
+            // That is allowed on explicit request, but never silently: the
+            // bypass is logged at error level and returned to the viewer.
+            let route_warning = if via_ssh {
+                None
+            } else if configured_jump && configured_proxy {
+                Some("This connection bypasses the configured SSH jump host and proxy, and connects directly.".to_string())
+            } else if configured_jump {
+                Some("This connection bypasses the configured SSH jump host, and connects directly.".to_string())
+            } else if configured_proxy {
+                Some("This connection bypasses the configured proxy, and connects directly.".to_string())
+            } else {
+                None
+            };
             let ssh = if via_ssh {
                 let Some(ssh) = tab.remote.as_ref().filter(|_| tab.connected)
                     .and_then(|remote| remote.rdp_ssh_connection()) else {
@@ -170,7 +190,7 @@ impl CommanderService {
                 Some(ssh)
             } else { None };
             state.rdp_pending.insert(tab_id, RdpPending { cancel: cancel.clone(), request_id });
-            (ssh, raw_fields)
+            (ssh, raw_fields, route_warning)
         };
         let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
         // Channel options: per-open body overrides win over site raw settings.
@@ -202,10 +222,20 @@ impl CommanderService {
             return api_error(400, "Invalid or excessive RDP desktop dimensions.");
         };
         let domain = domain.or_else(|| site_opts.domain.clone());
-        let tls_only = match resolve_rdp_tls_only(body_security.as_deref().or(site_opts.security.as_deref()), tls_only) {
+        let security_mode = match resolve_rdp_security_mode(body_security.as_deref().or(site_opts.security.as_deref()), tls_only) {
             Ok(value) => value,
             Err(error) => return api_error(400, error),
         };
+        if let Some(warning) = security_mode.warning() {
+            // The service log has no warning level; an unencrypted connection
+            // is logged at error level so it is not missed.
+            self.add_log(&format!("RDP open for {host}:{port}: {warning}"), "error");
+        }
+        if let Some(warning) = &route_warning {
+            self.add_log(&format!("RDP open for {host}:{port}: {warning}"), "error");
+        }
+        let remote_app_program = body_remote_app.or_else(|| site_opts.remote_app.clone());
+        let remote_app_requested = remote_app_program.is_some();
         let color_depth = body_color_depth.or(site_opts.color_depth);
         let compression = body_compression.unwrap_or(site_opts.compression);
         let fullscreen = body_fullscreen.unwrap_or(site_opts.fullscreen);
@@ -232,13 +262,25 @@ impl CommanderService {
                     width,
                     height,
                 );
-                if tls_only {
-                    config.enable_tls = true;
-                    config.enable_credssp = false;
-                    config.autologon = true;
+                match security_mode {
+                    RdpSecurityMode::Tls => {
+                        config.enable_tls = true;
+                        config.enable_credssp = false;
+                        config.autologon = true;
+                    }
+                    RdpSecurityMode::Standard => {
+                        config.enable_tls = false;
+                        config.enable_credssp = false;
+                        config.enable_standard_rdp_security = true;
+                        config.autologon = true;
+                    }
+                    RdpSecurityMode::Credssp => {}
                 }
                 channels.apply(&mut config);
                 apply_desktop_options(&mut config, color_depth, compression);
+                if let Some(program) = &remote_app_program {
+                    sshboss_proto::rdp_connector::apply_remote_app(&mut config, program);
+                }
                 match negotiate_with_channels(stream, config, &channels, redirect.as_ref(), ca.as_deref(), NEGOTIATE_TIMEOUT).await {
                     Ok(connection) => return Ok((connection, redirects_followed, current_host)),
                     Err(NegotiateFailure::Redirected(next)) => {
@@ -291,13 +333,14 @@ impl CommanderService {
         );
         self.add_log(
             &format!(
-                "RDP options for {display_host}:{port}: security={}, color_depth={}, compression={}, fullscreen={}, size={}x{}",
-                if tls_only { "tls" } else { "nla" },
+                "RDP options for {display_host}:{port}: security={}, color_depth={}, compression={}, fullscreen={}, size={}x{}, remote_app={}",
+                security_mode.payload_name(),
                 color_depth.map(|depth| depth.to_string()).unwrap_or_else(|| "default".into()),
                 compression,
                 fullscreen,
                 width,
-                height
+                height,
+                remote_app_requested
             ),
             "info",
         );
@@ -335,7 +378,9 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
             "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES,
             "redirects_followed": redirects_followed,
-            "security": if tls_only { "tls" } else { "nla" },
+            "security": security_mode.payload_name(), "security_warning": security_mode.warning(),
+            "route_warning": route_warning.clone(),
+            "remote_app": remote_app_requested,
             "color_depth": color_depth, "compression": compression, "fullscreen": fullscreen,
             "channels": { "clipboard": channel_summary.0, "audio_playback": format!("{:?}", channel_summary.1).to_lowercase(),
                 "audio_capture": channel_summary.2, "drives": channel_summary.3, "egfx": channel_summary.4 } }) }
@@ -464,33 +509,73 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-/// Resolve the effective RDP security mode to TLS-only (`true`) or NLA
-/// (`false`). `security` is the lowercased saved/per-open value; the legacy
-/// per-open `tls_only` flag applies only under auto or no value, and
-/// an explicit flag contradicting a named mode is a refusal, not a guess.
-/// Standard RDP security and RDSTLS initiation are explicit refusals: the
-/// connector's standard-security variant is unencrypted and this viewer's
-/// transport is TLS-bound, so selecting either must never silently degrade
-/// to NLA or TLS-only.
-fn resolve_rdp_tls_only(security: Option<&str>, tls_only: Option<bool>) -> Result<bool, String> {
+/// The RDP security mode a connection actually uses. Selection is always
+/// explicit (saved site mode, or the per-open compatibility flag under
+/// `auto`); modes never fall back to one another after a failed attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RdpSecurityMode {
+    Credssp,
+    Tls,
+    Standard,
+}
+
+impl RdpSecurityMode {
+    fn payload_name(self) -> &'static str {
+        match self {
+            Self::Credssp => "nla",
+            Self::Tls => "tls",
+            Self::Standard => "rdp",
+        }
+    }
+
+    /// User-facing warning for modes that do not encrypt like the enhanced
+    /// security protocols do.
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Standard => Some(
+                "Standard RDP security is unencrypted: credentials and session traffic \
+                 are not protected on this connection.",
+            ),
+            Self::Credssp | Self::Tls => None,
+        }
+    }
+}
+
+/// Resolve the effective RDP security mode. `security` is the lowercased
+/// saved/per-open value; the legacy per-open `tls_only` flag applies only
+/// under auto or no value, and an explicit flag contradicting a named mode
+/// is a refusal, not a guess. RDSTLS (`ext`) initiation remains refused:
+/// the client library supports RDSTLS only for presenting a redirected
+/// connection's password blob, not as an initial connection mode.
+fn resolve_rdp_security_mode(security: Option<&str>, tls_only: Option<bool>) -> Result<RdpSecurityMode, String> {
     match security {
-        None | Some("auto") => Ok(tls_only.unwrap_or(false)),
+        None | Some("auto") => Ok(if tls_only.unwrap_or(false) {
+            RdpSecurityMode::Tls
+        } else {
+            RdpSecurityMode::Credssp
+        }),
         Some("nla") => {
             if tls_only == Some(true) {
                 Err("RDP security 'nla' conflicts with the TLS-only compatibility flag.".into())
             } else {
-                Ok(false)
+                Ok(RdpSecurityMode::Credssp)
             }
         }
         Some("tls") => {
             if tls_only == Some(false) {
                 Err("RDP security 'tls' conflicts with the TLS-only compatibility flag being off.".into())
             } else {
-                Ok(true)
+                Ok(RdpSecurityMode::Tls)
             }
         }
-        Some("rdp") => Err("Standard RDP security is not supported by the built-in viewer; choose NLA or TLS.".into()),
-        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA or TLS.".into()),
+        Some("rdp") => {
+            if tls_only == Some(true) {
+                Err("RDP security 'rdp' (standard) conflicts with the TLS-only compatibility flag.".into())
+            } else {
+                Ok(RdpSecurityMode::Standard)
+            }
+        }
+        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.".into()),
         Some(other) => Err(format!("Invalid RDP security mode '{other}'.")),
     }
 }
@@ -516,18 +601,23 @@ mod tests {
 
     #[test]
     fn rdp_security_resolution_is_explicit() {
-        assert_eq!(resolve_rdp_tls_only(None, None), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("auto"), Some(true)), Ok(true));
-        assert!(resolve_rdp_tls_only(Some("negotiate"), None).is_err());
-        assert_eq!(resolve_rdp_tls_only(Some("nla"), Some(false)), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("nla"), None), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("tls"), None), Ok(true));
-        assert_eq!(resolve_rdp_tls_only(Some("tls"), Some(true)), Ok(true));
-        assert!(resolve_rdp_tls_only(Some("nla"), Some(true)).is_err());
-        assert!(resolve_rdp_tls_only(Some("tls"), Some(false)).is_err());
-        assert!(resolve_rdp_tls_only(Some("rdp"), None).unwrap_err().contains("Standard RDP"));
-        assert!(resolve_rdp_tls_only(Some("ext"), None).unwrap_err().contains("RDSTLS"));
-        assert!(resolve_rdp_tls_only(Some("bogus"), None).is_err());
+        assert_eq!(resolve_rdp_security_mode(None, None), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("auto"), Some(true)), Ok(RdpSecurityMode::Tls));
+        assert_eq!(resolve_rdp_security_mode(Some("auto"), None), Ok(RdpSecurityMode::Credssp));
+        assert!(resolve_rdp_security_mode(Some("negotiate"), None).is_err());
+        assert_eq!(resolve_rdp_security_mode(Some("nla"), Some(false)), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("nla"), None), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("tls"), None), Ok(RdpSecurityMode::Tls));
+        assert_eq!(resolve_rdp_security_mode(Some("tls"), Some(true)), Ok(RdpSecurityMode::Tls));
+        assert!(resolve_rdp_security_mode(Some("nla"), Some(true)).is_err());
+        assert!(resolve_rdp_security_mode(Some("tls"), Some(false)).is_err());
+        assert_eq!(resolve_rdp_security_mode(Some("rdp"), None), Ok(RdpSecurityMode::Standard));
+        assert_eq!(resolve_rdp_security_mode(Some("rdp"), Some(false)), Ok(RdpSecurityMode::Standard));
+        assert!(resolve_rdp_security_mode(Some("rdp"), Some(true)).is_err());
+        assert!(RdpSecurityMode::Standard.warning().unwrap().contains("unencrypted"));
+        assert_eq!(RdpSecurityMode::Standard.payload_name(), "rdp");
+        assert!(resolve_rdp_security_mode(Some("ext"), None).unwrap_err().contains("RDSTLS"));
+        assert!(resolve_rdp_security_mode(Some("bogus"), None).is_err());
     }
 
     /// Drive the same routes used by the WebView against the disposable xrdp fixture.
@@ -569,8 +659,12 @@ mod tests {
                     "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
                     "width":800, "height":600, "tls_only":true, "ca_pem":ca, "via_ssh":false
                 }))).await;
-                assert_eq!(bypass.status, 400);
-                assert_eq!(bypass.payload["error"], "The configured SSH tunnel must not be bypassed.");
+                // Bypassing the jump is allowed on request, with a warning.
+                assert_eq!(bypass.status, 200, "{}", bypass.payload);
+                assert!(bypass.payload["route_warning"].as_str().unwrap_or_default().contains("jump host"), "{}", bypass.payload);
+                let bypass_generation = bypass.payload["generation"].as_str().unwrap().to_owned();
+                let bypass_closed = service.dispatch_async(req("POST", "/api/rdp/close", json!({"tab":7, "generation":bypass_generation}))).await;
+                assert_eq!(bypass_closed.status, 200);
             }
             let opened = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"127.0.0.1", "port":3389, "username":"rdptest", "password":"fixture-password",
@@ -800,9 +894,11 @@ mod tests {
         let request = |via_ssh| json!({"tab":7, "host":"rdp.example.invalid", "port":port,
             "username":"u", "password":"secret", "width":800, "height":600, "via_ssh":via_ssh,
             "request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
-        let refusal = service.dispatch_async(req("POST", "/api/rdp/open", request(false))).await;
-        assert_eq!(refusal.status, 400);
-        assert_eq!(refusal.payload["error"], "The configured SSH tunnel must not be bypassed.");
+        let bypassed = service.dispatch_async(req("POST", "/api/rdp/open", request(false))).await;
+        assert_eq!(bypassed.status, 400);
+        assert!(!bypassed.payload["error"].as_str().unwrap_or_default().contains("must not be bypassed"), "{}", bypassed.payload);
+        let logs = service.state.lock().unwrap().logs.clone();
+        assert!(logs.iter().any(|entry| entry["text"].as_str().unwrap_or_default().contains("bypasses the configured SSH jump host")), "{logs:?}");
         let copy = service.clone();
         let body = request(true);
         let open = tokio::spawn(async move { copy.dispatch_async(req("POST", "/api/rdp/open", body)).await });
@@ -821,9 +917,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_rdp_refuses_to_bypass_the_tab_proxy() {
+    async fn direct_rdp_warns_and_proceeds_past_the_tab_proxy() {
         let temp = tempfile::tempdir().unwrap();
-        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        let service = Arc::new(unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new())));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (spec, _) = tabs::parse_gui_session_spec(&json!({
@@ -833,18 +929,31 @@ mod tests {
         let mut tab = test_tab(7);
         tab.spec = Some(spec);
         service.state.lock().unwrap().tabs.insert(7, tab);
-        let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
-            "tab":7, "host":"127.0.0.1", "port":port, "username":"u", "password":"secret", "width":800, "height":600
-        }))).await;
+        let svc = service.clone();
+        let opening = tokio::spawn(async move {
+            svc.dispatch_async(req("POST", "/api/rdp/open", json!({
+                "tab":7, "host":"127.0.0.1", "port":port, "username":"u", "password":"secret", "width":800, "height":600
+            }))).await
+        });
+        // The direct transport connects to the RDP host despite the proxy;
+        // dropping the peer then fails negotiation fast.
+        let (socket, _) = listener.accept().await.unwrap();
+        drop(socket);
+        let reply = opening.await.unwrap();
         assert_eq!(reply.status, 400);
-        assert_eq!(reply.payload["error"], "Direct RDP cannot use the configured proxy. Use an SSH-routed connection instead.");
+        let error = reply.payload["error"].as_str().unwrap_or_default();
+        assert!(!error.contains("configured proxy"), "{error}");
+        // The bypass was reported in the service log instead of refused.
+        let logs = service.state.lock().unwrap().logs.clone();
+        assert!(logs.iter().any(|entry| entry["text"].as_str().unwrap_or_default().contains("bypasses the configured proxy")), "{logs:?}");
+        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+        // The probe also proceeds directly and reports the bypass.
         let check = service.dispatch_async(req("POST", "/api/desktop/check", json!({
             "tab":7, "kind":"rdp", "host":"127.0.0.1", "port":port
         }))).await;
-        assert_eq!(check.status, 400);
-        assert_eq!(check.payload["error"], "Cannot probe the desktop directly when a proxy is configured. Connect an SSH session first.");
-        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
-        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        assert_eq!(check.status, 200);
+        assert_eq!(check.payload["available"], true);
+        assert!(check.payload["route_warning"].as_str().unwrap_or_default().contains("proxy"), "{}", check.payload);
     }
 
     #[tokio::test]

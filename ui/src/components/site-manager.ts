@@ -66,6 +66,10 @@ export interface SiteRecord {
   has_proxy_password?: boolean;
   has_s3_session_token?: boolean;
   s3_session_token_expires_at?: number | null;
+  has_s3_sts_credentials?: boolean;
+  s3_token_refresh?: string;
+  s3_token_refresh_duration_secs?: string;
+  s3_sts_endpoint?: string;
   tunnel?: boolean;
   tunnel_host?: string;
   tunnel_port?: number | string;
@@ -117,6 +121,7 @@ export interface SiteRecord {
   note?: string;
   rdp_domain?: string;
   rdp_security?: string;
+  rdp_app?: string;
   rdp_color_depth?: string | number;
   rdp_width?: string | number;
   rdp_height?: string | number;
@@ -760,6 +765,19 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
         }
       }
     }
+    if ($('siteS3TokenRefresh')) $('siteS3TokenRefresh')!.value = site.s3_token_refresh || '';
+    if ($('siteS3TokenRefreshDuration')) $('siteS3TokenRefreshDuration')!.value = site.s3_token_refresh_duration_secs || '';
+    if ($('siteS3StsEndpoint')) $('siteS3StsEndpoint')!.value = site.s3_sts_endpoint || '';
+    const stsHint = $('siteS3StsCredentialsHint');
+    if (stsHint) {
+      if (site.has_s3_sts_credentials) {
+        stsHint.textContent = t('STS-minted credentials are stored beside the session token and sign requests with it.');
+        stsHint.style.display = '';
+      } else {
+        stsHint.textContent = '';
+        stsHint.style.display = 'none';
+      }
+    }
     if ($('siteS3StorageClass')) $('siteS3StorageClass')!.value = site.s3_storage_class || '';
     if ($('siteS3Acl')) $('siteS3Acl')!.value = site.s3_acl || '';
     if ($('siteS3Sse')) $('siteS3Sse')!.value = site.s3_sse_algorithm || '';
@@ -775,6 +793,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if ($('siteNote')) $('siteNote')!.value = site.note || '';
     if ($('siteRdpDomain')) $('siteRdpDomain')!.value = site.rdp_domain || '';
     if ($('siteRdpSecurity')) $('siteRdpSecurity')!.value = (site.rdp_security || '').toLowerCase();
+    if ($('siteRdpApp')) $('siteRdpApp')!.value = site.rdp_app || '';
     if ($('siteRdpColorDepth')) $('siteRdpColorDepth')!.value = String(site.rdp_color_depth || '');
     if ($('siteRdpWidth')) $('siteRdpWidth')!.value = String(site.rdp_width || '');
     if ($('siteRdpHeight')) $('siteRdpHeight')!.value = String(site.rdp_height || '');
@@ -927,11 +946,15 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       s3_metadata: valOf('siteS3Metadata').trim(),
       s3_multipart_threshold: valOf('siteS3MultipartThreshold').trim(),
       s3_min_part_size: valOf('siteS3MinPartSize').trim(),
+      s3_token_refresh: valOf('siteS3TokenRefresh'),
+      s3_token_refresh_duration_secs: valOf('siteS3TokenRefreshDuration').trim(),
+      s3_sts_endpoint: valOf('siteS3StsEndpoint').trim(),
       s3_request_payer: checkedOf('siteS3RequestPayer'),
       color: valOf('siteColor').trim(),
       note: valOf('siteNote').trim(),
       rdp_domain: valOf('siteRdpDomain').trim(),
       rdp_security: valOf('siteRdpSecurity'),
+      rdp_app: valOf('siteRdpApp').trim(),
       rdp_color_depth: valOf('siteRdpColorDepth'),
       rdp_width: valOf('siteRdpWidth').trim(),
       rdp_height: valOf('siteRdpHeight').trim(),

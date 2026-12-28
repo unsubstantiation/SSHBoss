@@ -13,10 +13,9 @@ use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel};
 use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use tokio::sync::mpsc;
-use tokio_rustls::client::TlsStream;
 use tracing::{debug, info, warn};
 
-use crate::rdp_transport::RdpStream;
+use crate::rdp_transport::{RdpSessionStream, RdpStream};
 use crate::{rdp_tls, ProtoError};
 
 /// Bound negotiated framebuffer allocations and service frame transfers.
@@ -274,9 +273,9 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
 /// Apply the saved/per-open desktop display options to a connector config:
 /// the requested bitmap color depth and bulk-compression advertisement.
 ///
-/// A color depth of `8` can still appear in older saved sites; the connector
-/// supports only 15/16/24/32, so [`negotiate_with_channels`] refuses `8`
-/// (and any other unsupported depth) before any byte is sent. Compression
+/// Supported depths are 8, 15, 16, 24 and 32 (8-bit sessions are decoded
+/// through the session palette); [`negotiate_with_channels`] refuses any
+/// other depth before any byte is sent. Compression
 /// advertises RDP 6.1 bulk compression; the negotiated type comes back on
 /// the connection result and the session stage decompresses with it.
 pub fn apply_desktop_options(config: &mut Config, color_depth: Option<u8>, compression: bool) {
@@ -293,11 +292,25 @@ pub fn apply_desktop_options(config: &mut Config, color_depth: Option<u8>, compr
     }
 }
 
+/// Request a RemoteApp session launching `program` on the server. The
+/// server must advertise the Rail and Window List capability sets for
+/// negotiation to engage RemoteApp mode; the session layer then composites
+/// server windows into the viewer surface.
+pub fn apply_remote_app(config: &mut Config, program: &str) {
+    config.remote_application_mode = true;
+    config.rail_support_level = RailSupportLevel::SUPPORTED;
+    config.alternate_shell = program.to_owned();
+}
+
 /// A successfully negotiated session; the owner must drive its active stage
 /// and close the stream when the viewer or owning tab closes.
 pub struct RdpConnection {
     pub result: ConnectionResult,
-    pub framed: MovableTokioFramed<TlsStream<RdpStream>>,
+    pub framed: MovableTokioFramed<RdpSessionStream>,
+    /// Whether RemoteApp mode was requested and the server negotiated
+    /// Window List support, so windowing orders and window surfaces are
+    /// composited into the viewer surface by the session layer.
+    pub remote_app: bool,
     /// Local OS clipboard events waiting to be applied to the stage.
     clipboard_messages: Option<mpsc::Receiver<ClipboardMessage>>,
     /// Dynamic-channel messages produced outside the packet loop (microphone capture).
@@ -366,8 +379,8 @@ impl NetworkClient for NoAuxiliaryNetwork {
 /// Negotiate RDP with verified TLS and an explicitly selected security mode, then return the
 /// authenticated stream. The caller must provide an already-connected stream
 /// and keep the associated SSH/tab lifecycle under its control. No automatic
-/// security downgrade, insecure RDP security or auxiliary network
-/// traffic is allowed. Requested channels (clipboard, audio, drives, EGFX)
+/// security downgrade or auxiliary network traffic is allowed; standard RDP
+/// security runs only when explicitly selected (and is warned about). Requested channels (clipboard, audio, drives, EGFX)
 /// are attached and attempted; a server refusing one is logged and the
 /// session continues without it. A server redirection completes as
 /// [`NegotiateFailure::Redirected`] so the caller can redial the target
@@ -386,32 +399,49 @@ pub async fn negotiate_with_channels(
     timeout: Duration,
 ) -> Result<RdpConnection, NegotiateFailure> {
     let size = config.desktop_size;
-    // Exactly one enhanced security mode must be selected. TLS-only is an
-    // explicit compatibility choice, never an automatic fallback from NLA.
-    // Insecure standard RDP security stays refused before any byte is sent;
-    // multitransport and RemoteApp are not advertised by this connector, so
-    // a configuration asking for them is logged and refused rather than
-    // silently renegotiated.
+    let remote_app_requested = config.remote_application_mode;
+    // Exactly one security mode must be selected: one enhanced mode (NLA or
+    // TLS-only), or standard RDP security on its own. TLS-only is an explicit
+    // compatibility choice, never an automatic fallback from NLA, and no mode
+    // ever falls back to another after a failed attempt. Standard RDP
+    // security is unencrypted (the client library supports only the
+    // no-encryption variant), so it is attempted only when explicitly
+    // selected and always with a warning. Multitransport is not advertised
+    // by this connector, so a configuration asking for it is refused rather
+    // than silently renegotiated. RemoteApp mode is advertised when a
+    // program is configured; the session composites server windows into
+    // the viewer surface.
+    let standard = config.enable_standard_rdp_security;
+    if standard && (config.enable_credssp || config.enable_tls) {
+        return Err(NegotiateFailure::Failed(ProtoError::Transport(
+            "Standard RDP security cannot be combined with TLS or CredSSP.".into())));
+    }
+    if standard {
+        warn!("RDP connection uses standard RDP security (PROTOCOL_RDP): no TLS and no CredSSP — credentials and session traffic are unencrypted on this transport. Use only on a trusted network");
+    }
     if config.remote_application_mode {
-        warn!("RDP RemoteApp mode requested but no RAIL processor is attached; refusing the attempt");
+        info!("RDP RemoteApp mode requested; server windows will be composited into the viewer surface");
     }
     if config.multitransport_flags.is_some() {
         warn!("RDP multitransport requested but no UDP sideband transport is attached; refusing the attempt");
     }
+    if remote_app_requested && config.alternate_shell.trim().is_empty() {
+        return Err(NegotiateFailure::Failed(ProtoError::Transport(
+            "RemoteApp mode requires a program to launch.".into())));
+    }
     if let Some(bitmap) = &config.bitmap {
-        if !matches!(bitmap.color_depth, 15 | 16 | 24 | 32) {
+        if !matches!(bitmap.color_depth, 8 | 15 | 16 | 24 | 32) {
             return Err(NegotiateFailure::Failed(ProtoError::Transport(format!(
-                "Unsupported RDP color depth {} (supported: 15, 16, 24, 32).",
+                "Unsupported RDP color depth {} (supported: 8, 15, 16, 24, 32).",
                 bitmap.color_depth
             ))));
         }
     }
-    if config.enable_credssp == config.enable_tls || config.enable_standard_rdp_security ||
+    if (!standard && config.enable_credssp == config.enable_tls) ||
         !matches!(&config.credentials, Credentials::UsernamePassword { .. }) ||
         size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
         u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS ||
-        config.multitransport_flags.is_some() ||
-        config.remote_application_mode
+        config.multitransport_flags.is_some()
     {
         return Err(NegotiateFailure::Failed(ProtoError::Transport("Unsupported or unsafe RDP configuration.".into())));
     }
@@ -514,11 +544,18 @@ pub async fn negotiate_with_channels(
             .map_err(|_| NegotiateFailure::Failed(ProtoError::Transport("RDP security negotiation failed or the selected security mode is unsupported.".into())))?;
         let (stream, leftover) = framed.into_inner();
         if !leftover.is_empty() {
-            return Err(NegotiateFailure::Failed(ProtoError::Transport("Unexpected data before RDP TLS handshake.".into())));
+            return Err(NegotiateFailure::Failed(ProtoError::Transport("Unexpected data before the RDP security upgrade.".into())));
         }
-        let (tls, public_key) = rdp_tls::upgrade_rdp(stream, additional_ca).await.map_err(NegotiateFailure::Failed)?;
         let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
-        let mut framed = MovableTokioFramed::new(tls);
+        let (session_stream, public_key) = if standard {
+            // Standard RDP security has no TLS upgrade step; the negotiated
+            // stream continues unencrypted (warned about above).
+            (RdpSessionStream::Plain(stream), Vec::new())
+        } else {
+            let (tls, public_key) = rdp_tls::upgrade_rdp(stream, additional_ca).await.map_err(NegotiateFailure::Failed)?;
+            (RdpSessionStream::Tls(Box::new(tls)), public_key)
+        };
+        let mut framed = MovableTokioFramed::new(session_stream);
         let mut network = NoAuxiliaryNetwork;
         let outcome = ironrdp_tokio::connect_finalize(
             upgraded, connector, &mut framed, &mut network, destination.into(), public_key, None,
@@ -543,9 +580,14 @@ pub async fn negotiate_with_channels(
             u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS {
             return Err(NegotiateFailure::Failed(ProtoError::Transport("RDP server returned an invalid desktop size.".into())));
         }
+        let remote_app = remote_app_requested && result.window_support_level.is_some();
+        if remote_app_requested && !remote_app {
+            warn!("RDP server did not negotiate Window List support; RemoteApp windows are unavailable in this session");
+        }
         Ok(RdpConnection {
             result,
             framed,
+            remote_app,
             clipboard_messages: Some(clipboard_rx),
             dvc_messages: Some(dvc_rx),
             _clipboard_keepalive: clipboard_keepalive,
@@ -653,6 +695,8 @@ mod tests {
         apply_desktop_options(&mut config, Some(24), true);
         assert_eq!(config.bitmap.as_ref().map(|bitmap| bitmap.color_depth), Some(24));
         assert_eq!(config.compression_type, Some(CompressionType::Rdp61));
+        apply_desktop_options(&mut config, Some(8), false);
+        assert_eq!(config.bitmap.as_ref().map(|bitmap| bitmap.color_depth), Some(8));
     }
 
     #[tokio::test]
@@ -662,12 +706,102 @@ mod tests {
         let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
-        apply_desktop_options(&mut config, Some(8), false);
+        apply_desktop_options(&mut config, Some(4), false);
         let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
             Ok(_) => panic!("unsupported color depth must be refused before sending data"),
             Err(error) => error.to_string(),
         };
         assert!(error.contains("color depth"), "{error}");
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn standard_security_is_attempted_when_explicitly_selected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        config.enable_credssp = false;
+        config.enable_tls = false;
+        config.enable_standard_rdp_security = true;
+        config.autologon = true;
+        let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("a silent server cannot complete negotiation"),
+            Err(error) => error.to_string(),
+        };
+        assert!(!error.contains("Unsupported or unsafe RDP configuration"), "{error}");
+        assert!(!error.contains("cannot be combined"), "{error}");
+        // Negotiation was attempted (the initiation went out), unlike the
+        // up-front refusals above, which send nothing.
+        let mut data = [0; 256];
+        let received = socket.read(&mut data).await.unwrap();
+        assert!(received > 0, "standard-security negotiation sent no bytes");
+    }
+
+    #[test]
+    fn apply_remote_app_sets_rail_configuration() {
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        apply_remote_app(&mut config, "C:\\Apps\\Example.exe");
+        assert!(config.remote_application_mode);
+        assert_eq!(config.alternate_shell, "C:\\Apps\\Example.exe");
+        assert!(config.rail_support_level.contains(RailSupportLevel::SUPPORTED));
+    }
+
+    #[tokio::test]
+    async fn remote_app_without_program_is_refused_before_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        config.remote_application_mode = true;
+        config.rail_support_level = RailSupportLevel::SUPPORTED;
+        let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("RemoteApp without a program must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("requires a program"), "{error}");
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn remote_app_with_program_is_attempted() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        apply_remote_app(&mut config, "C:\\Apps\\Example.exe");
+        let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("a silent server cannot complete negotiation"),
+            Err(error) => error.to_string(),
+        };
+        assert!(!error.contains("requires a program"), "{error}");
+        assert!(!error.contains("Unsupported or unsafe RDP configuration"), "{error}");
+        // Negotiation was attempted (the initiation went out), unlike the
+        // up-front refusal above, which sends nothing.
+        let mut data = [0; 256];
+        let received = socket.read(&mut data).await.unwrap();
+        assert!(received > 0, "RemoteApp negotiation sent no bytes");
+    }
+
+    #[tokio::test]
+    async fn standard_security_combined_with_tls_is_refused_before_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        config.enable_tls = true;
+        config.enable_standard_rdp_security = true;
+        let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("mixed security modes must be refused before sending data"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("cannot be combined"), "{error}");
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }

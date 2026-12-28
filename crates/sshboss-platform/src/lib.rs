@@ -55,6 +55,8 @@ pub mod watcher;
 pub mod nx_backends;
 #[cfg(feature = "rdp-backends")]
 pub mod rdp_backends;
+pub mod audio_sink;
+pub mod fs_attrs;
 
 #[cfg(any(not(windows), test))]
 fn is_executable_file(path: &Path) -> bool {
