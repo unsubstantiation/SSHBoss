@@ -495,7 +495,7 @@ impl NetworkClient for NoAuxiliaryNetwork {
 /// providers may retain internal copies until their state is dropped.
 pub async fn negotiate_with_channels(
     stream: RdpStream,
-    config: Config,
+    mut config: Config,
     channels: &RdpChannelOptions,
     redirect: Option<&RdpRedirect>,
     rdstls_initiate: bool,
