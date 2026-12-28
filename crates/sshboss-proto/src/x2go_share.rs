@@ -882,7 +882,7 @@ impl FsSftp {
 
     fn open(&mut self, filename: &str, pflags: u32) -> Result<String, SftpStatusCode> {
         let (local, _) = self.resolve(filename)?;
-        let mut options = open_options_from_pflags(pflags);
+        let options = open_options_from_pflags(pflags);
         let file = options.open(&local).map_err(|e| io_status_code(&e))?;
         let handle = self.fresh_handle();
         self.files.insert(handle.clone(), file);
@@ -2103,28 +2103,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn embedded_auth_accepts_only_the_generated_key() {
-        use russh::server::Handler as _;
-        let mine = generate_ed25519_keypair().unwrap();
+    async fn embedded_server_accepts_only_the_generated_key() {
+        struct AcceptAnyHostKey;
+
+        impl russh::client::Handler for AcceptAnyHostKey {
+            type Error = russh::Error;
+
+            async fn check_server_key(
+                &mut self,
+                _server_public_key: &russh::keys::PublicKeyOrCertificate,
+            ) -> Result<bool, Self::Error> {
+                Ok(true)
+            }
+        }
+
+        let host_keypair = generate_ed25519_keypair().unwrap();
+        let authorized = generate_ed25519_keypair().unwrap();
         let other = generate_ed25519_keypair().unwrap();
-        let mut session = FsSession {
-            channels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            roots: Vec::new(),
-            authorized: mine.public_key.clone(),
-        };
-        let algo = Algorithm::Ed25519;
-        let offered = VerifiedPublicKey {
-            public_key: &mine.public_key,
-            algorithm: &algo,
-        };
-        assert!(matches!(session.auth_publickey("u", offered).await.unwrap(), Auth::Accept));
-        let offered = VerifiedPublicKey {
-            public_key: &other.public_key,
-            algorithm: &algo,
-        };
-        assert!(matches!(session.auth_publickey("u", offered).await.unwrap(), Auth::Reject));
+        let dir = tempfile::tempdir().unwrap();
+        let remote_root = root_remote_string(&dir.path().to_path_buf());
+        let server = EmbeddedSftpServer::start(
+            vec![(dir.path().to_path_buf(), remote_root)],
+            authorized.public_key.clone(),
+            host_keypair.private_key,
+        )
+        .await
+        .unwrap();
+        let port = server.port();
+
+        async fn connect(port: u16) -> russh::client::Handle<AcceptAnyHostKey> {
+            russh::client::connect(
+                Arc::new(russh::client::Config::default()),
+                ("127.0.0.1", port),
+                AcceptAnyHostKey,
+            )
+            .await
+            .unwrap()
+        }
+
+        // The generated client key authenticates.
+        let mut session = connect(port).await;
+        let result = session
+            .authenticate_publickey(
+                "x2gouser",
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(authorized.private_key), None),
+            )
+            .await
+            .unwrap();
+        assert!(result.success());
+
+        // Any other key is refused.
+        let mut session = connect(port).await;
+        let result = session
+            .authenticate_publickey(
+                "x2gouser",
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(other.private_key), None),
+            )
+            .await
+            .unwrap();
+        assert!(!result.success());
+
         // Password auth is never accepted by the embedded server.
-        assert!(matches!(session.auth_password("u", "x").await.unwrap(), Auth::Reject));
+        let mut session = connect(port).await;
+        let result = session
+            .authenticate_password("x2gouser", "secret")
+            .await
+            .unwrap();
+        assert!(!result.success());
     }
 
     #[test]
