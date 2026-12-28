@@ -621,6 +621,7 @@ pub fn parse_gui_session_spec(
         "tunnel_prior_hops",
         "rdp_domain",
         "rdp_security",
+        "rdp_app",
         "rdp_color_depth",
         "rdp_width",
         "rdp_height",
@@ -1023,7 +1024,7 @@ pub fn parse_gui_session_spec(
             // The GUI may open a stored site with an otherwise empty session
             // object. Surface only the non-secret RDP defaults it can apply.
             for key in [
-                "rdp_domain", "rdp_security", "rdp_color_depth", "rdp_width", "rdp_height",
+                "rdp_domain", "rdp_security", "rdp_app", "rdp_color_depth", "rdp_width", "rdp_height",
                 "rdp_fullscreen", "rdp_drive_redirection", "rdp_audio_mode", "rdp_clipboard",
                 "rdp_audio_capture", "rdp_drives", "rdp_compression",
             ] {

@@ -580,6 +580,15 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
                 spec.raw_fields.insert("rdp_security".to_string(), sec);
             }
+            "rdpapp" | "rdp_app" => {
+                require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
+                match sshboss_proto::remote_desktop::valid_remote_app_program(val) {
+                    Some(program) => {
+                        spec.raw_fields.insert("rdp_app".to_string(), program);
+                    }
+                    None => return Err(format!("Invalid RdpApp '{val}'.")),
+                }
+            }
             "rdpcolortdepth" | "rdp_color_depth" | "colortdepth" | "color_depth" => {
                 require_setting(is_desktop_scheme(proto), key_trimmed, "is supported only for RDP sessions")?;
                 store_checked::<u8>(spec, "rdp_color_depth", val, "RdpColorDepth", "8, 15, 16, 24 or 32", |&n| matches!(n, 8 | 15 | 16 | 24 | 32))?;

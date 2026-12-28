@@ -235,13 +235,14 @@ fn desktop_kind_recognizes_supported_protocols() {
 }
 
 #[tokio::test]
-async fn desktop_requested_tunnels_do_not_fall_back_to_direct_connections() {
+async fn desktop_requested_tunnels_warn_instead_of_refusing_direct_probes() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
-    for path in ["/api/desktop/check"] {
-        let reply = svc.dispatch_async(post(path, json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
-        assert_eq!(reply.status, 400, "{}", reply.payload);
-    }
+    // A requested SSH route no longer refuses a direct probe; it warns.
+    let reply = svc.dispatch_async(post("/api/desktop/check", json!({"kind":"rdp", "host":"192.0.2.1", "tunnel_via_ssh":true}))).await;
+    assert_eq!(reply.status, 200, "{}", reply.payload);
+    assert_eq!(reply.payload["available"], false);
+    assert!(reply.payload["route_warning"].as_str().unwrap_or_default().contains("bypassing the configured SSH route"), "{}", reply.payload);
     for kind in ["x11", "x", "waypipe"] {
         for path in ["/api/desktop/check"] {
             let reply = svc.dispatch_async(post(path, json!({"kind":kind, "host":"example.test"}))).await;
