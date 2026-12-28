@@ -162,11 +162,11 @@ pub struct RdpAudioCaptureListener {
     // Read only by the capture listener impl, which is compiled out on
     // Android (capture is unavailable there).
     #[allow(dead_code)]
-    dvc_tx: mpsc::Sender<Vec<SvcMessage>>,
+    dvc_tx: mpsc::Sender<(ironrdp_dvc::DynamicChannelId, Vec<SvcMessage>)>,
 }
 
 impl RdpAudioCaptureListener {
-    pub fn new(dvc_tx: mpsc::Sender<Vec<SvcMessage>>) -> Self {
+    pub fn new(dvc_tx: mpsc::Sender<(ironrdp_dvc::DynamicChannelId, Vec<SvcMessage>)>) -> Self {
         Self { dvc_tx }
     }
 }
@@ -188,8 +188,8 @@ impl ironrdp_dvc::DvcChannelListener for RdpAudioCaptureListener {
                     device: ironrdp_rdpsnd_native::DeviceSelector::Default,
                 },
             )),
-            Box::new(move |_channel_id, messages| {
-                if tx.try_send(messages).is_err() {
+            Box::new(move |channel_id, messages| {
+                if tx.try_send((channel_id, messages)).is_err() {
                     warn!("RDP capture packet dropped: the session queue is full or closed");
                 }
                 Ok(())

@@ -50,8 +50,9 @@ of a desktop session: the server's windows are composited into the viewer surfac
 positions and stacking order, with the usual keyboard and mouse input. Windows have no client-drawn
 title bars; showing, hiding and ordering are driven by the server.
 
-**Limits:** the desktop is capped at 2,097,152 pixels, a bound shared by the service pipe and the
-viewer, so a server cannot force a huge allocation. The reliable-UDP multitransport sideband
+**Limits:** the desktop is capped at 16,777,216 pixels (the same bound KDrive and the viewer use;
+16.7 megapixels of RGBA is a 64 MiB frame), shared by the service pipe and the viewer, so a server
+cannot force an unbounded allocation. At most two RDP viewers may be open at once. The reliable-UDP multitransport sideband
 (RDPEUDP2 + TLS over MS-RDPEMT, with Soft-Sync) is advertised only on direct routes with a
 TLS-protected primary connection and an attached dynamic-channel container: the sideband dials
 the primary connection's exact TCP peer, is bound to the session by the server's security

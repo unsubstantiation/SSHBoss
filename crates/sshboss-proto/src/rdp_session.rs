@@ -590,19 +590,46 @@ impl RdpSession {
     }
 
     /// Flush dynamic-channel messages produced outside the packet loop
-    /// (microphone capture packets). Failures are logged and dropped.
-    pub async fn apply_dvc_messages(&mut self, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+    /// (microphone capture packets) for one channel. When the server
+    /// Soft-Sync'd that channel onto the reliable-UDP tunnel, messages go
+    /// out as unframed tunnel PDUs (the same routing inbound batches
+    /// use); otherwise they take the TCP-framed path. Failures are
+    /// logged and dropped.
+    pub async fn apply_dvc_messages(&mut self, channel_id: u32, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
         if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if messages.is_empty() { return Ok(RdpUpdate::NoFrame); }
+        if self.stage.dvc_tunnel_for_channel(channel_id) == Some(SoftSyncTunnelType::RELIABLE_UDP) {
+            let Some(transport) = self.udp_transport.as_ref() else {
+                warn!("outbound dynamic-channel messages dropped: channel {channel_id} is tunneled but the UDP transport is unavailable");
+                return Ok(RdpUpdate::NoFrame);
+            };
+            for message in &messages {
+                let payload = match message.encode_unframed_pdu() {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        warn!("outbound dynamic-channel message could not be encoded for the tunnel: {err}");
+                        return Ok(RdpUpdate::NoFrame);
+                    }
+                };
+                match tokio::time::timeout(WRITE_TIMEOUT, transport.send(payload)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        warn!("outbound dynamic-channel messages dropped: reliable UDP tunnel closed while writing");
+                        return Ok(RdpUpdate::NoFrame);
+                    }
+                    Err(_) => {
+                        warn!("outbound dynamic-channel messages dropped: reliable UDP tunnel write timed out");
+                        return Ok(RdpUpdate::NoFrame);
+                    }
+                }
+            }
+            return Ok(RdpUpdate::NoFrame);
+        }
         let bytes = match self.stage.encode_dvc_messages(messages) {
             Ok(bytes) => bytes,
             Err(err) => {
-                if self.stage.reliable_udp_dvc_tunnel_in_use() {
-                    warn!("outbound dynamic-channel messages dropped: their channel may be routed through the multitransport tunnel, which this path cannot use ({err})");
-                } else {
-                    warn!("outbound dynamic-channel messages could not be encoded: {err}");
-                }
+                warn!("outbound dynamic-channel messages could not be encoded: {err}");
                 return Ok(RdpUpdate::NoFrame);
             }
         };

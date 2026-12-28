@@ -15,6 +15,7 @@ import {
   requestInstallerScriptSave,
 } from '../platform/installer-script.js';
 import { copyTextThroughCore } from '../platform/clipboard.js';
+import { DESKTOP_MAX_PIXELS } from '../platform/frame-limits.js';
 import { actionHandler, delegateEvent } from '../platform/delegated-events.js';
 import {
   hostConfirm,
@@ -912,7 +913,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const savedHeight = String(saved.rdp_height || '768');
       const w = Number(savedWidth), h = Number(savedHeight);
       if (/^[0-9]+$/.test(savedWidth) && /^[0-9]+$/.test(savedHeight) &&
-          Number.isSafeInteger(w) && Number.isSafeInteger(h) && w >= 1 && h >= 1 && w <= 8192 && h <= 8192 && w * h <= 2_097_152) {
+          Number.isSafeInteger(w) && Number.isSafeInteger(h) && w >= 1 && h >= 1 && w <= 8192 && h <= 8192 && w * h <= DESKTOP_MAX_PIXELS) {
         if (width) width.value = savedWidth;
         if (height) height.value = savedHeight;
       }

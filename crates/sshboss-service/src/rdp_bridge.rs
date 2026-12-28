@@ -38,7 +38,7 @@ trait SessionDriver: Send + 'static {
     fn release(&mut self, translator: &mut RdpInputTranslator) -> impl Future<Output = Result<(), ProtoError>> + Send;
     fn resize(&mut self, width: u32, height: u32) -> impl Future<Output = Result<bool, ProtoError>> + Send;
     fn apply_clipboard(&mut self, event: ClipboardMessage) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
-    fn apply_dvc(&mut self, messages: Vec<SvcMessage>) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
+    fn apply_dvc(&mut self, channel_id: u32, messages: Vec<SvcMessage>) -> impl Future<Output = Result<RdpUpdate, ProtoError>> + Send;
 }
 
 impl SessionDriver for RdpSession {
@@ -62,8 +62,8 @@ impl SessionDriver for RdpSession {
     async fn apply_clipboard(&mut self, event: ClipboardMessage) -> Result<RdpUpdate, ProtoError> {
         self.apply_clipboard(event).await
     }
-    async fn apply_dvc(&mut self, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
-        self.apply_dvc_messages(messages).await
+    async fn apply_dvc(&mut self, channel_id: u32, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+        self.apply_dvc_messages(channel_id, messages).await
     }
 }
 
@@ -71,7 +71,7 @@ impl SessionDriver for RdpSession {
 /// events and microphone-capture dynamic-channel packets.
 pub struct RdpOutbound {
     pub clipboard: Option<mpsc::Receiver<ClipboardMessage>>,
-    pub dvc: Option<mpsc::Receiver<Vec<SvcMessage>>>,
+    pub dvc: Option<mpsc::Receiver<(u32, Vec<SvcMessage>)>>,
 }
 
 impl RdpOutbound {
@@ -255,7 +255,7 @@ async fn run<S: SessionDriver>(mut session: S, outbound: RdpOutbound, mut comman
                     None => clipboard_rx = None,
                 },
                 messages = async { match &mut dvc_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match messages {
-                    Some(messages) => match session.apply_dvc(messages).await {
+                    Some((channel_id, messages)) => match session.apply_dvc(channel_id, messages).await {
                         Ok(update) => if !consume_update(update, &mut pending) { break; },
                         Err(_) => break,
                     },
@@ -289,7 +289,7 @@ async fn run<S: SessionDriver>(mut session: S, outbound: RdpOutbound, mut comman
                     None => clipboard_rx = None,
                 },
                 messages = async { match &mut dvc_rx { Some(rx) => rx.recv().await, None => std::future::pending().await } } => match messages {
-                    Some(messages) => match session.apply_dvc(messages).await {
+                    Some((channel_id, messages)) => match session.apply_dvc(channel_id, messages).await {
                         Ok(update) => if !consume_update(update, &mut pending) { break; },
                         Err(_) => break,
                     },
@@ -346,7 +346,7 @@ mod tests {
             let _ = self.activity.send("clipboard");
             Ok(RdpUpdate::NoFrame)
         }
-        async fn apply_dvc(&mut self, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
+        async fn apply_dvc(&mut self, _: u32, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
             let _ = self.activity.send("dvc");
             Ok(RdpUpdate::NoFrame)
         }
@@ -433,7 +433,7 @@ pub(crate) fn test_bridge(frame: RdpFrame) -> RdpBridge {
         async fn release(&mut self, _: &mut RdpInputTranslator) -> Result<(), ProtoError> { Ok(()) }
         async fn resize(&mut self, _: u32, _: u32) -> Result<bool, ProtoError> { Ok(true) }
         async fn apply_clipboard(&mut self, _: ClipboardMessage) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
-        async fn apply_dvc(&mut self, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
+        async fn apply_dvc(&mut self, _: u32, _: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> { Ok(RdpUpdate::NoFrame) }
     }
     let (keep_open, wait) = tokio::sync::watch::channel(false);
     RdpBridge::spawn(FrameFixture { frame: Some(frame), keep_open, wait }, RdpOutbound::empty(), Duration::from_secs(60))

@@ -23,7 +23,10 @@ use crate::rdp_transport::{RdpSessionStream, RdpStream};
 use crate::{rdp_tls, ProtoError};
 
 /// Bound negotiated framebuffer allocations and service frame transfers.
-pub const MAX_RDP_PIXELS: u32 = 2_097_152;
+/// Aligned with the KDrive wire bound and the UI desktop limit
+/// (`DESKTOP_MAX_PIXELS`): large enough for 4K desktops, still a hard cap
+/// a server cannot use to force unbounded allocation.
+pub const MAX_RDP_PIXELS: u32 = 16_777_216;
 
 /// One redirected local directory, announced to the server as a drive.
 #[derive(Debug, Clone)]
@@ -397,7 +400,7 @@ pub struct RdpConnection {
     /// Local OS clipboard events waiting to be applied to the stage.
     clipboard_messages: Option<mpsc::Receiver<ClipboardMessage>>,
     /// Dynamic-channel messages produced outside the packet loop (microphone capture).
-    dvc_messages: Option<mpsc::Receiver<Vec<ironrdp_svc::SvcMessage>>>,
+    dvc_messages: Option<mpsc::Receiver<(u32, Vec<ironrdp_svc::SvcMessage>)>>,
     /// Owns the native clipboard integration; must outlive the session.
     _clipboard_keepalive: Option<sshboss_platform::rdp_backends::RdpClipboardKeepalive>,
     /// Established reliable-UDP multitransport transport, when the server
@@ -422,7 +425,7 @@ impl RdpConnection {
     }
 
     /// Detach the outbound dynamic-channel message receiver (one consumer only).
-    pub fn take_dvc_messages(&mut self) -> Option<mpsc::Receiver<Vec<ironrdp_svc::SvcMessage>>> {
+    pub fn take_dvc_messages(&mut self) -> Option<mpsc::Receiver<(u32, Vec<ironrdp_svc::SvcMessage>)>> {
         self.dvc_messages.take()
     }
 }
