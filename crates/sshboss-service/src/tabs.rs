@@ -124,6 +124,8 @@ const SECRET_SESSION_FIELDS: &[&str] = &[
     "tunnel_password",
     "tunnel_passphrase",
     "s3_session_token",
+    "s3_sts_access_key_id",
+    "s3_sts_secret_access_key",
     "clear_password",
     "clear_key_passphrase",
     "clear_proxy_password",
@@ -137,6 +139,19 @@ const SECRET_SESSION_FIELDS: &[&str] = &[
 pub fn strip_secret_fields(session: &mut serde_json::Map<String, Value>) {
     for key in SECRET_SESSION_FIELDS {
         session.remove(*key);
+    }
+    // Per-hop credentials are keyed by hop identity, so they cannot be
+    // listed above; neither may an unresolved keep marker reach the page.
+    let internal: Vec<String> = session
+        .keys()
+        .filter(|key| {
+            sshboss_engine::jump_keys::is_hop_secret_field(key)
+                || sshboss_engine::jump_keys::is_hop_keep_marker(key)
+        })
+        .cloned()
+        .collect();
+    for key in internal {
+        session.remove(&key);
     }
 }
 
@@ -246,6 +261,13 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
         "has_s3_session_token".into(),
         json!(site.extra_fields.get("s3_session_token").is_some_and(|t| !t.is_empty())),
     );
+    // The STS-minted pair that signs beside the token is likewise never
+    // sent to the page; the marker only says a previous refresh is stored.
+    obj.insert(
+        "has_s3_sts_credentials".into(),
+        json!(site.extra_fields.get("s3_sts_access_key_id").is_some_and(|t| !t.is_empty())
+            && site.extra_fields.get("s3_sts_secret_access_key").is_some_and(|t| !t.is_empty())),
+    );
     // Expiry is not a secret: the page needs it as a number to warn before
     // the provider starts rejecting the token (the generic extra_fields
     // copy below would otherwise surface it as a string).
@@ -258,7 +280,11 @@ pub fn stored_site_to_gui_json(site: &StoredSite) -> Value {
             .filter(|v| *v > 0)),
     );
     for (k, v) in &site.extra_fields {
-        if SECRET_SESSION_FIELDS.contains(&k.as_str()) { continue; }
+        if SECRET_SESSION_FIELDS.contains(&k.as_str())
+            || sshboss_engine::jump_keys::is_hop_secret_field(k)
+            || sshboss_engine::jump_keys::is_hop_keep_marker(k)
+            || k.strip_suffix("_raw").is_some_and(|base| SECRET_SESSION_FIELDS.contains(&base))
+        { continue; }
         obj.entry(k.clone()).or_insert_with(|| json!(v));
     }
     crate::commander_logic::enrich_gui_session_export_summary(Value::Object(obj))
@@ -406,10 +432,7 @@ pub fn parse_gui_session_spec(
                 stored_base.as_ref().and_then(|b| b.password.clone())
             }
         }
-        None => stored_base.as_ref().and_then(|b| b.password.clone()),
-    };
-
-    let keyfile = {
+        None => stored_base.as_ref().and_then  let keyfile = {
         let k = text_field(session, "keyfile").to_string();
         if !k.trim().is_empty() {
             Some(k.trim().to_string())
@@ -567,6 +590,9 @@ pub fn parse_gui_session_spec(
         "s3_request_payer",
         "s3_multipart_threshold",
         "s3_min_part_size",
+        "s3_token_refresh",
+        "s3_token_refresh_duration_secs",
+        "s3_sts_endpoint",
         "ftp_pasv_mode",
         "ftp_account",
         "ftp_use_mlsd",
@@ -622,6 +648,27 @@ pub fn parse_gui_session_spec(
                 }
                 _ => {}
             }
+        }
+    }
+    // Write-only per-hop credentials in the typed jump list are extracted
+    // into their own session fields before anything is stored or dialed;
+    // the list itself only keeps the `has_*` markers. A hop that declares a
+    // stored credential keeps the stored site's value (the page never
+    // receives it); when this parse has no stored base (a fresh save), a
+    // keep marker is left for the save handler to resolve from the store.
+    if session.get("tunnel_prior_hops").is_some() {
+        let typed = spec.raw_fields.get("tunnel_prior_hops").cloned().unwrap_or_default();
+        let (sanitized, extracted) = sshboss_engine::jump_keys::extract_prior_hop_secrets(&typed)?;
+        let stored_fields = stored_base.as_ref().map(|base| &base.extra_fields);
+        sshboss_engine::jump_keys::apply_extracted_hop_secrets(
+            &mut spec.raw_fields,
+            &extracted,
+            &|field| stored_fields.and_then(|fields| fields.get(field)).cloned(),
+        );
+        if sanitized.trim().is_empty() {
+            spec.raw_fields.remove("tunnel_prior_hops");
+        } else {
+            spec.raw_fields.insert("tunnel_prior_hops".to_string(), sanitized);
         }
     }
     if protocol != ProtocolScheme::Local {
@@ -1407,6 +1454,53 @@ mod tests {
     }
 
     #[test]
+    fn gui_jump_hop_password_is_extracted_never_echoed_and_kept_by_marker() {
+        let dir = test_config_dir("jump-hop-secret");
+        let vault = sshboss_test_support::UnlockedVault;
+        let hops = r#"[{"host":"first.example","port":22,"username":"alice","hostkey":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","password":"hop-secret-value"}]"#;
+        let session = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
+            "tunnel_host":"last.example", "tunnel_prior_hops":hops});
+        let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
+        // The write-only password is extracted into its own session field;
+        // the stored list only declares `has_password`, and neither the
+        // sanitized list nor the page-facing JSON carries the secret.
+        let stored_list = spec.raw_fields.get("tunnel_prior_hops").cloned().expect("sanitized hop list");
+        assert!(!stored_list.contains("hop-secret-value"), "{stored_list}");
+        assert!(stored_list.contains("\"has_password\":true"), "{stored_list}");
+        assert!(!clean.to_string().contains("hop-secret-value"));
+        let field = sshboss_engine::jump_keys::hop_password_field("first.example", 22, "alice");
+        assert_eq!(spec.raw_fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        let stored = stored_site_from_spec("jump secret", &spec);
+        assert_eq!(stored.extra_fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        let gui = stored_site_to_gui_json(&stored);
+        assert!(gui.get(&field).is_none(), "the page must never receive the hop password");
+        assert!(!gui["tunnel_prior_hops"].as_str().unwrap_or_default().contains("hop-secret-value"));
+
+        // Re-parsing the stored form without a stored base (a fresh save)
+        // leaves a keep marker for the save handler; resolution fails
+        // closed when no stored credential exists.
+        let again = json!({"protocol":"sftp", "host":"target.example", "tunnel":true,
+            "tunnel_host":"last.example", "tunnel_prior_hops": stored_list});
+        let (spec2, _) = parse_gui_session_spec(&again, None, &dir, &vault).unwrap();
+        let marker = format!(
+            "{}{}",
+            sshboss_engine::jump_keys::HOP_KEEP_PASSWORD_PREFIX,
+            sshboss_engine::jump_keys::hop_secret_id("first.example", 22, "alice")
+        );
+        assert_eq!(spec2.raw_fields.get(&marker).map(String::as_str), Some("1"));
+        let mut fields = spec2.raw_fields.clone();
+        assert!(sshboss_engine::jump_keys::resolve_hop_keep_markers(&mut fields, &|_| None).is_err());
+        sshboss_engine::jump_keys::resolve_hop_keep_markers(
+            &mut fields,
+            &|f| (f == field).then(|| "hop-secret-value".to_string()),
+        )
+        .unwrap();
+        assert_eq!(fields.get(&field).map(String::as_str), Some("hop-secret-value"));
+        assert!(!fields.keys().any(|k| sshboss_engine::jump_keys::is_hop_keep_marker(k)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn gui_s3_advanced_options_and_preset_round_trip() {
         let dir = test_config_dir("s3-options");
         let vault = sshboss_test_support::UnlockedVault;
@@ -1542,5 +1636,8 @@ mod tests {
         assert_eq!(gui["password"], "secret word");
         assert_eq!(gui["has_password"], true);
         assert_eq!(gui["initial_dir"], "/var/www/app");
+    }
+}
+ial_dir"], "/var/www/app");
     }
 }

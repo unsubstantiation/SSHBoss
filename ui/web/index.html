@@ -1497,6 +1497,14 @@
               </div>
               <div class="field-stack"><label for="siteS3SessionToken">Session token:</label><input type="password" id="siteS3SessionToken" class="input-field" placeholder="(not stored by default)" autocomplete="new-password"></div>
               <div class="field-stack"><label for="siteS3TokenExpiry">Session token expiry:</label><input type="datetime-local" id="siteS3TokenExpiry" class="input-field" step="1"><p class="hint" id="siteS3TokenExpiryHint" style="display:none"></p></div>
+              <div class="field-stack"><label for="siteS3TokenRefresh">Auto-refresh token (STS):</label>
+                <select id="siteS3TokenRefresh" class="select-field">
+                  <option value="">Off — paste a renewed token when it expires</option>
+                  <option value="sts">On — renew via STS GetSessionToken</option>
+                </select><p class="hint" id="siteS3StsCredentialsHint" style="display:none"></p>
+              </div>
+              <div class="field-stack"><label for="siteS3TokenRefreshDuration">STS session duration (seconds):</label><input type="text" id="siteS3TokenRefreshDuration" class="input-field" placeholder="43200 (900–129600)"></div>
+              <div class="field-stack"><label for="siteS3StsEndpoint">STS endpoint:</label><input type="text" id="siteS3StsEndpoint" class="input-field" placeholder="Default for the region (AWS hosts)"></div>
               <div class="field-stack"><label for="siteS3StorageClass">Storage class:</label>
                 <select id="siteS3StorageClass" class="select-field">
                   <option value="">Default</option>

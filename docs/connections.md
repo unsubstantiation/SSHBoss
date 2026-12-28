@@ -25,10 +25,25 @@ The tunnel settings accept a JSON list of earlier hops, in connection order:
 | --- | --- |
 | `hostkey` | Required. The hop's SHA-256 fingerprint, obtained independently |
 | `keyfile` | Private key for this hop. Without it, the SSH agent is used |
+| `password` | This hop's own password (write-only; see below) |
+| `key_passphrase` | This hop's own passphrase for `keyfile` (write-only) |
 | `use_tunnel_passphrase` | Unlock `keyfile` with the final tunnel's key passphrase |
 
-Earlier hops cannot use passwords or their own passphrases. Full backups include their vault
-keys; the session interchange format cannot, so it refuses to export such a site.
+Each earlier hop may authenticate with its own password or its own key passphrase instead of a
+key or the agent. A hop cannot combine its own passphrase with `use_tunnel_passphrase`.
+
+The stored list never contains a secret. Typing `password` or `key_passphrase` into the JSON
+stores the value in a separate encrypted vault field for that hop and rewrites the list to
+`has_password: true` / `has_key_passphrase: true`. The settings page never receives the
+values back; an unchanged form keeps them. The credential is bound to the hop's host, port
+and username: editing any of them makes the old secret unreachable, and connecting then
+fails closed, asking you to re-enter it, rather than applying it to a different hop. A hop
+that declares a stored credential the vault no longer holds (for example after restoring
+into a different vault) likewise refuses to connect until it is re-entered.
+
+Full encrypted backups include these credentials with their vault keys. The plaintext
+session interchange format cannot carry them: importing a record that declares or contains
+them is refused, and a plaintext export drops the declarations instead.
 
 ## Importing OpenSSH configuration
 
@@ -39,9 +54,12 @@ and proxy settings before connecting.
   for each hop.
 - Global, wildcard `Host` and evaluable `Match` settings apply with OpenSSH's first-obtained-value
   rule (`Match host`, `originalhost`, `user` and `localuser`, including negations). A `Match` block
-  that cannot be evaluated here (`exec`, `canonical`, …) contributes nothing. The exception: if such
-  a block sets a proxy route, the whole import is refused rather than silently dropping or applying
-  that route.
+  with criteria SSHBoss cannot evaluate (`exec`, `canonical`, …) never applies, and `exec` commands
+  are never run at import time. When such a block could still match an alias — its evaluable
+  criteria pass — and it sets a setting SSHBoss carries (host, user, port, identity file, proxy),
+  that alias is skipped with a reason naming the setting, instead of importing possibly-wrong
+  values. Aliases the block provably cannot match, and aliases whose settings an earlier block
+  already fully supplied, import normally.
 - Cycles, ambiguous aliases and proxy commands on a jump host are rejected.
 - An uploaded configuration whose hops name key files is refused. Import it on the computer that
   has the keys.

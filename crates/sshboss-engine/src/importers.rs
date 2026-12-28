@@ -260,8 +260,11 @@ fn parse_proxy_jump_spec(raw: &str) -> Option<(Option<String>, String, Option<u1
 /// first-obtained-value rule, so `Host *` defaults and `Match host …`
 /// overrides apply to the aliases they match. A `Match` block whose
 /// criteria cannot be evaluated here (`exec`, `canonical`, `final`, …)
-/// and which sets a proxy route still refuses the whole import, because
-/// applying or dropping that route could silently differ from OpenSSH.
+/// is never executed or applied: when its evaluable criteria could match
+/// an alias and it sets a directive this importer carries, that alias is
+/// skipped with an explicit reason instead of silently importing with
+/// the wrong settings. `exec` commands from an imported file are never
+/// run, so an uploaded configuration cannot execute code at import time.
 pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport {
     #[derive(Clone, Default)]
     struct MatchCriteria {
@@ -269,8 +272,9 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         /// `originalhost`, `user` and `localuser`.
         checks: Vec<(String, bool, Vec<String>)>,
         /// A criterion this importer cannot evaluate (`exec`, `canonical`,
-        /// `final`, …): the block is treated as not matching, and a proxy
-        /// route inside it refuses the import (see above).
+        /// `final`, …): the block never applies, and an alias it could
+        /// still match is skipped when it sets a carried directive (see
+        /// the resolution loop below).
         unknown: bool,
     }
 
@@ -339,23 +343,32 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                     index += 2;
                 }
                 _ => {
+                    // Unevaluable, but keep collecting the evaluable checks
+                    // that follow: criteria are ANDed, so a later check
+                    // that does not match proves the block cannot apply.
+                    // Known one-argument criteria skip their argument;
+                    // anything else is treated as argument-less (missing a
+                    // check can only over-block, never under-block).
                     criteria.unknown = true;
-                    break;
+                    index += match key.as_str() {
+                        "exec" | "localnetwork" | "tagged" | "command" => 2,
+                        _ => 1,
+                    };
                 }
             }
         }
         criteria
     }
 
-    fn match_criteria_matches(
+    /// The evaluable checks only, ignoring any unevaluable criterion.
+    /// `Match` criteria are ANDed, so when this is false the block cannot
+    /// apply to the alias no matter what the unevaluable part would say.
+    fn evaluable_part_matches(
         criteria: &MatchCriteria,
         alias: &str,
         user: &str,
         local_user: &str,
     ) -> bool {
-        if criteria.unknown {
-            return false;
-        }
         criteria.checks.iter().all(|(key, negated, patterns)| {
             let result = match key.as_str() {
                 "host" | "originalhost" => ssh_pattern_list_matches(patterns, alias),
@@ -365,6 +378,15 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
             };
             result != *negated
         })
+    }
+
+    fn match_criteria_matches(
+        criteria: &MatchCriteria,
+        alias: &str,
+        user: &str,
+        local_user: &str,
+    ) -> bool {
+        !criteria.unknown && evaluable_part_matches(criteria, alias, user, local_user)
     }
 
     fn block_applies(block: &PendingBlock, alias: &str, user: &str, local_user: &str) -> bool {
@@ -392,11 +414,16 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         declared: &std::collections::HashSet<String>,
         routed: &std::collections::HashSet<String>,
         nested_jumps: &std::collections::HashMap<String, Option<String>>,
+        blocked_aliases: &std::collections::HashMap<String, String>,
     ) {
         let Some(block) = blk else { return };
         for alias in block.aliases {
             if out.imported.len() >= MAX_IMPORT_ENTRIES {
                 return;
+            }
+            if let Some(reason) = blocked_aliases.get(&alias.to_ascii_lowercase()) {
+                out.skip(alias, reason.clone());
+                continue;
             }
             let raw_host = block
                 .hostname
@@ -673,32 +700,19 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         &mut report,
     );
     if let Some(block) = current { blocks.push(block); }
-    // A proxy route inside a Match block whose criteria cannot be
-    // evaluated here might apply to some aliases; neither applying nor
-    // dropping it is safe, so the whole import is refused. Evaluable
-    // global, wildcard and Match routes are applied per alias below.
-    let set_route = |value: &Option<String>| {
-        value.as_deref().is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("none"))
-    };
-    let unknown_route = blocks.iter().any(|block| {
-        block.match_criteria.as_ref().is_some_and(|criteria| criteria.unknown)
-            && (set_route(&block.proxy_jump) || set_route(&block.proxy_command))
-    });
-    if unknown_route {
-        report.skip(
-            "OpenSSH configuration".to_string(),
-            "A Match block with unevaluable criteria sets a proxy route; no sites imported".to_string(),
-        );
-        return report;
-    }
 
     // Resolve each declared alias against every block in order, keeping
     // the first value obtained for each directive (OpenSSH's rule). The
     // scan is single-pass like OpenSSH's: a `Match user …` criterion
     // tests the login name obtained from the blocks before it, or the
-    // local user name while no User directive has applied yet.
+    // local user name while no User directive has applied yet. A block
+    // with unevaluable criteria (`exec`, `canonical`, …) never applies:
+    // when its evaluable part could still match the alias and it carries
+    // a directive not already obtained, the alias is blocked below and
+    // skipped with a reason instead of importing possibly-wrong settings.
     let local_user = sshboss_platform::terminal::current_username();
     let mut effective_blocks: Vec<PendingBlock> = Vec::new();
+    let mut blocked_aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut seen_aliases = std::collections::HashSet::new();
     for block in &blocks {
         for alias in &block.aliases {
@@ -709,8 +723,29 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 aliases: vec![alias.clone()],
                 ..PendingBlock::default()
             };
+            let mut blocked_directives: Vec<&'static str> = Vec::new();
             for candidate in &blocks {
                 let criteria_user = effective.user.clone().unwrap_or_else(|| local_user.clone());
+                if let Some(criteria) = &candidate.match_criteria {
+                    if criteria.unknown {
+                        if evaluable_part_matches(criteria, alias, &criteria_user, &local_user) {
+                            let carried: [(&'static str, &Option<String>, &Option<String>); 6] = [
+                                ("HostName", &candidate.hostname, &effective.hostname),
+                                ("User", &candidate.user, &effective.user),
+                                ("Port", &candidate.port, &effective.port),
+                                ("IdentityFile", &candidate.identity_file, &effective.identity_file),
+                                ("ProxyJump", &candidate.proxy_jump, &effective.proxy_jump),
+                                ("ProxyCommand", &candidate.proxy_command, &effective.proxy_command),
+                            ];
+                            for (name, value, obtained) in carried {
+                                if value.is_some() && obtained.is_none() && !blocked_directives.contains(&name) {
+                                    blocked_directives.push(name);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if !block_applies(candidate, alias, &criteria_user, &local_user) {
                     continue;
                 }
@@ -720,6 +755,15 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
                 if effective.identity_file.is_none() { effective.identity_file = candidate.identity_file.clone(); }
                 if effective.proxy_jump.is_none() { effective.proxy_jump = candidate.proxy_jump.clone(); }
                 if effective.proxy_command.is_none() { effective.proxy_command = candidate.proxy_command.clone(); }
+            }
+            if !blocked_directives.is_empty() {
+                blocked_aliases.insert(
+                    alias.to_ascii_lowercase(),
+                    format!(
+                        "A Match block with criteria this importer cannot evaluate (such as exec or canonical) may set {}; resolve it manually before importing this site",
+                        blocked_directives.join(", ")
+                    ),
+                );
             }
             effective_blocks.push(effective);
         }
@@ -749,10 +793,10 @@ pub fn parse_openssh_config(text: &str, home_dir: Option<&Path>) -> ImportReport
         let mut base = block.clone();
         base.proxy_jump = None;
         base.proxy_command = None;
-        flush_block(Some(base), home_dir, &mut index, &[], &declared, &routed, &nested_jumps);
+        flush_block(Some(base), home_dir, &mut index, &[], &declared, &routed, &nested_jumps, &blocked_aliases);
     }
     for block in effective_blocks {
-        flush_block(Some(block), home_dir, &mut report, &index.imported, &declared, &routed, &nested_jumps);
+        flush_block(Some(block), home_dir, &mut report, &index.imported, &declared, &routed, &nested_jumps, &blocked_aliases);
     }
     report
 }
@@ -2024,11 +2068,31 @@ mod tests {
         let app = parse_openssh_config(harmless, None).imported.iter().find(|site| site.name == "app").unwrap().clone();
         assert_eq!(app.tunnel_host, None);
         // But a proxy inside a Match block whose criteria cannot be
-        // evaluated here (exec) still refuses the whole import.
+        // evaluated here (exec) is never applied or executed: the alias it
+        // could match is skipped with a reason, not silently imported
+        // without the route OpenSSH would have used.
         let config = "Match exec \"test -f ~/.ssh/flag\"\n ProxyJump gateway\n Host app\n HostName private.example\n";
         let report = parse_openssh_config(&config, None);
-        assert!(report.imported.is_empty());
-        assert!(report.skipped.iter().any(|entry| entry.reason.contains("no sites imported")));
+        assert!(report.imported.is_empty(), "{:?}", report.skipped);
+        assert!(report.skipped.iter().any(|entry| entry.label == "app" && entry.reason.contains("ProxyJump")), "{:?}", report.skipped);
+        // An unevaluable block whose evaluable criteria name a different
+        // host cannot match this alias (criteria are ANDed), so the alias
+        // imports normally; so does an alias when an earlier block already
+        // supplied every directive the unevaluable block carries.
+        let config = "Match exec \"test -f ~/.ssh/flag\" host other\n User someone\n Host app\n HostName private.example\n";
+        let report = parse_openssh_config(&config, None);
+        assert_eq!(report.imported.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.imported[0].username, "");
+        let config = "Host app\n HostName private.example\n User fixed\nMatch exec \"true\"\n User someone\n HostName other.example\n";
+        let report = parse_openssh_config(&config, None);
+        assert_eq!(report.imported.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.imported[0].username, "fixed");
+        assert_eq!(report.imported[0].host, "private.example");
+        // An unevaluable block setting only directives this importer does
+        // not carry cannot change the imported site and does not block it.
+        let config = "Match canonical host app\n Compression yes\n Host app\n HostName private.example\n";
+        let report = parse_openssh_config(&config, None);
+        assert_eq!(report.imported.len(), 1, "{:?}", report.skipped);
     }
 
     #[test]

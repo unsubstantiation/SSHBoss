@@ -17,7 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rand::{Rng, RngExt};
 use sshboss_crypto::digests::sha256_hex;
-use sshboss_crypto::sigv4::{region_from_s3_host, sign_s3_request, S3SignParams};
+use sshboss_crypto::sigv4::{region_from_s3_host, sign_generic_request, sign_s3_request, GenericSignParams, S3SignParams};
 use sshboss_types::{FileEntry, ProtocolScheme};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -292,6 +292,47 @@ impl ConditionalUploadJournal {
     }
 }
 
+/// How an expired S3 session token is renewed. Refresh is opt-in because
+/// it needs long-term base credentials that AWS STS will exchange for a
+/// temporary session; a site whose access key is already temporary must
+/// keep renewing its token out of band.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum S3TokenRefreshMode {
+    Off,
+    /// Call STS `GetSessionToken` with the site's base credentials when
+    /// the stored token is expired or within five minutes of expiring.
+    Sts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct S3TokenRefresh {
+    pub mode: S3TokenRefreshMode,
+    /// Requested STS session duration in seconds (clamped to the
+    /// 900..=129600 range STS accepts for `GetSessionToken`).
+    pub duration_secs: u32,
+    /// STS endpoint base URL (for example a regional or S3-compatible
+    /// endpoint). `None` derives `https://sts.<region>.amazonaws.com`
+    /// for AWS hosts and refuses custom endpoints.
+    pub endpoint: Option<String>,
+}
+
+impl Default for S3TokenRefresh {
+    fn default() -> Self {
+        Self { mode: S3TokenRefreshMode::Off, duration_secs: 43_200, endpoint: None }
+    }
+}
+
+/// One STS-minted credential set, handed to the persistence callback in
+/// `S3ConnectConfig` so the caller can store it in the vault beside the
+/// site's long-term base credentials (which are never replaced).
+#[derive(Clone)]
+pub struct S3RefreshedCredentials {
+    pub access_key_id: String,
+    pub secret_access_key: Zeroizing<String>,
+    pub session_token: Zeroizing<String>,
+    pub expires_at_ms: u64,
+}
+
 #[derive(Clone)]
 pub struct S3ConnectConfig {
     pub use_https: bool,
@@ -305,6 +346,20 @@ pub struct S3ConnectConfig {
     /// refuses an expired token with an explicit error instead of sending a
     /// request the provider will reject with an opaque 403.
     pub session_token_expires_at_ms: Option<u64>,
+    /// STS-minted credentials paired with `session_token`, when a previous
+    /// refresh was persisted. They are used for S3 signing only; STS
+    /// refresh requests are always signed with the base
+    /// `access_key_id` / `secret_access_key` above, so an expired minted
+    /// set can never brick the site's ability to refresh again.
+    pub effective_access_key_id: Option<String>,
+    pub effective_secret_access_key: Option<Zeroizing<String>>,
+    /// Opt-in STS renewal of an expired or nearly expired session token.
+    pub token_refresh: S3TokenRefresh,
+    /// Called once per successful refresh with the minted credentials so
+    /// the caller can persist them next to the site. Callback failures
+    /// must not fail the connection: the minted set is used in memory for
+    /// this session and refreshed again at the next connect.
+    pub on_credentials_refreshed: Option<Arc<dyn Fn(&S3RefreshedCredentials) + Send + Sync>>,
     /// Default bucket if `remote_path` does not begin with `/<bucket>/`.
     pub default_bucket: Option<String>,
     /// Use path-style `https://host:port/bucket/key` URLs (default `true` for
@@ -336,6 +391,10 @@ impl Default for S3ConnectConfig {
             secret_access_key: Zeroizing::new(String::new()),
             session_token: None,
             session_token_expires_at_ms: None,
+            effective_access_key_id: None,
+            effective_secret_access_key: None,
+            token_refresh: S3TokenRefresh::default(),
+            on_credentials_refreshed: None,
             default_bucket: None,
             path_style: true,
             multipart_threshold: DEFAULT_MULTIPART_THRESHOLD,
@@ -349,6 +408,91 @@ impl Default for S3ConnectConfig {
             proxy: None,
             timeout: Duration::from_secs(30),
         }
+    }
+}
+
+/// Parses an STS `Expiration` timestamp (`2026-01-15T10:30:00Z`, with
+/// optional fractional seconds or a numeric offset) to Unix milliseconds.
+/// Returns `None` for anything else so refresh fails closed.
+fn parse_sts_expiration(value: &str) -> Option<u64> {
+    let s = value.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 19
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(&b'T') | Some(&b't') | Some(&b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let num = |start: usize, len: usize| -> Option<i64> {
+        let digits = s.get(start..start + len)?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<i64>().ok()
+    };
+    let year = num(0, 4)? as i32;
+    let month = num(5, 2)?;
+    let day = num(8, 2)?;
+    let hour = num(11, 2)?;
+    let minute = num(14, 2)?;
+    let second = num(17, 2)?;
+    if !(1..=12).contains(&month) || hour >= 24 || minute >= 60 || second > 60 {
+        return None;
+    }
+    let month_dim = sshboss_types::date::days_in_month(year, month as u32)?;
+    if day < 1 || day > month_dim as i64 {
+        return None;
+    }
+    let days = sshboss_types::date::days_from_civil(year, month as u32, day as u32)?;
+    let local_secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour.checked_mul(3_600)?)?
+        .checked_add(minute.checked_mul(60)?)?
+        .checked_add(second)?;
+    let mut rest = &s[19..];
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let digits: usize = stripped.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &stripped[digits..];
+    }
+    let offset_secs: i64 = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.bytes().next() {
+                Some(b'+') => 1i64,
+                Some(b'-') => -1i64,
+                _ => return None,
+            };
+            let tail = &rest[1..];
+            let (hh, mm) = match parse_utc_offset_tail(tail) {
+                Some(pair) => pair,
+                None => return None,
+            };
+            if hh >= 24 || mm >= 60 {
+                return None;
+            }
+            sign * (hh * 3_600 + mm * 60)
+        }
+    };
+    let epoch_secs = local_secs.checked_sub(offset_secs)?;
+    if epoch_secs < 0 {
+        return None;
+    }
+    u64::try_from(epoch_secs).ok()?.checked_mul(1_000)
+}
+
+fn parse_utc_offset_tail(tail: &str) -> Option<(i64, i64)> {
+    // Accepts `hh:mm`, `hhmm` and `hh` offset forms.
+    let cleaned: String = tail.chars().filter(|c| *c != ':').collect();
+    match cleaned.len() {
+        2 => Some((cleaned.parse::<i64>().ok()?, 0)),
+        4 => Some((cleaned[..2].parse::<i64>().ok()?, cleaned[2..].parse::<i64>().ok()?)),
+        _ => None,
     }
 }
 
@@ -466,13 +610,14 @@ impl S3Session {
             .build()
             .map_err(|e| ProtoError::Transport(format!("Failed to build S3 HTTP client: {e}")))?;
 
-        let session = Self {
+        let mut session = Self {
             cfg,
             region,
             client,
             jump_tunnel,
             socks_relay: Mutex::new(socks_relay),
         };
+        session.refresh_if_needed().await?;
         session.retry_abandoned_conditional_uploads().await?;
         Ok(session)
     }
@@ -622,6 +767,9 @@ impl S3Session {
                 }
             }
         }
+        // Even a token with no recorded expiry can be rejected mid-flight
+        // by the provider; only an expiry the client can see ahead of time
+        // needs the explicit opt-in refresh here.
         let (host_header, canonical_uri, base_url) = self.endpoint_for(bucket, key);
         let qs = query_params
             .iter()
@@ -653,6 +801,7 @@ impl S3Session {
             custom_headers.push((hk.clone(), hv.clone()));
         }
 
+        let (sign_access_key, sign_secret) = self.signing_credentials();
         let sig = sign_s3_request(&S3SignParams {
             method: method.as_str(),
             uri: &canonical_uri,
@@ -662,8 +811,8 @@ impl S3Session {
             payload_hash: &payload_sha256,
             epoch_seconds: sshboss_types::date::unix_now(),
             region: &self.region,
-            access_key: &self.cfg.access_key_id,
-            secret_access_key: self.cfg.secret_access_key.as_str(),
+            access_key: &sign_access_key,
+            secret_access_key: sign_secret.as_str(),
         });
 
         let mut req = self.client.request(method, url);
@@ -678,6 +827,179 @@ impl S3Session {
         req.send()
             .await
             .map_err(|e| ProtoError::Transport(format!("S3 HTTP request failed: {e}")))
+    }
+
+    /// Credentials used to sign S3 requests: the STS-minted pair when one
+    /// rides with the session token, otherwise the site's base pair.
+    fn signing_credentials(&self) -> (String, Zeroizing<String>) {
+        match (&self.cfg.effective_access_key_id, &self.cfg.effective_secret_access_key) {
+            (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => {
+                (id.clone(), Zeroizing::new(secret.as_str().to_string()))
+            }
+            _ => (self.cfg.access_key_id.clone(), Zeroizing::new(self.cfg.secret_access_key.as_str().to_string())),
+        }
+    }
+
+    /// Whether the configured session token needs renewing: it carries a
+    /// known expiry that has passed or falls inside the five-minute
+    /// refresh window. Tokens without a recorded expiry are never
+    /// refreshed implicitly (an opaque provider 403 stays untouched).
+    fn token_needs_refresh(&self) -> bool {
+        if self.cfg.token_refresh.mode != S3TokenRefreshMode::Sts {
+            return false;
+        }
+        if !self.cfg.session_token.as_deref().is_some_and(|t| !t.is_empty()) {
+            return false;
+        }
+        match self.cfg.session_token_expires_at_ms {
+            Some(expires_at) => sshboss_types::date::unix_now_ms() + 300_000 >= expires_at,
+            None => false,
+        }
+    }
+
+    async fn refresh_token_via_sts(&self) -> Result<S3RefreshedCredentials, ProtoError> {
+        const MAX_STS_XML_BYTES: usize = 64 * 1024;
+        let duration = self.cfg.token_refresh.duration_secs.clamp(900, 129_600);
+        let base = match &self.cfg.token_refresh.endpoint {
+            Some(endpoint) => endpoint.trim_end_matches('/').to_string(),
+            None => {
+                if self.cfg.use_https
+                    && (self.cfg.host.ends_with("amazonaws.com") || self.cfg.host == "amazonaws.com")
+                {
+                    format!("https://sts.{}.amazonaws.com", self.region)
+                } else {
+                    return Err(ProtoError::Transport(
+                        "S3 token refresh needs an STS endpoint for non-AWS S3 hosts; set one in the site settings".to_string(),
+                    ));
+                }
+            }
+        };
+        let parsed: reqwest::Url = reqwest::Url::parse(&base)
+            .map_err(|e| ProtoError::Transport(format!("Invalid STS endpoint: {e}")))?;
+        if parsed.scheme() != "https" && !matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1")) {
+            return Err(ProtoError::Transport(
+                "STS endpoint must use HTTPS (plain HTTP is accepted only for localhost tests)".to_string(),
+            ));
+        }
+        let host_only = parsed.host_str().unwrap_or_default();
+        let host_only = if host_only.contains(':') && !host_only.starts_with('[') {
+            format!("[{host_only}]")
+        } else {
+            host_only.to_string()
+        };
+        let host_header = match parsed.port() {
+            Some(port) => format!("{host_only}:{port}"),
+            None => host_only,
+        };
+        let path = if parsed.path().is_empty() || parsed.path() == "/" {
+            "/".to_string()
+        } else {
+            parsed.path().to_string()
+        };
+        let body = format!("Action=GetSessionToken&DurationSeconds={duration}&Version=2011-06-15");
+        let payload_hash = sha256_hex(body.as_bytes());
+        let extra_headers = vec![(
+            "content-type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        )];
+        let signed = sign_generic_request(&GenericSignParams {
+            method: "POST",
+            uri: &path,
+            query: "",
+            host: &host_header,
+            extra_headers: &extra_headers,
+            payload_hash: &payload_hash,
+            epoch_seconds: sshboss_types::date::unix_now(),
+            region: &self.region,
+            access_key: &self.cfg.access_key_id,
+            secret_access_key: self.cfg.secret_access_key.as_str(),
+            service: "sts",
+            include_content_sha256: false,
+        });
+        let mut request = self.client.post(parsed.to_string());
+        for (name, value) in &signed.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        request = request.header("Authorization", signed.authorization);
+        request = request.body(body);
+        let response = request
+            .send()
+            .await
+            .map_err(|e| ProtoError::Transport(format!("STS token refresh request failed: {e}")))?;
+        let status = response.status();
+        let xml = response
+            .text()
+            .await
+            .map_err(|e| ProtoError::Transport(format!("Reading the STS response failed: {e}")))?;
+        if xml.len() > MAX_STS_XML_BYTES {
+            return Err(ProtoError::Transport(
+                "STS response exceeded the size limit; refusing to use it".to_string(),
+            ));
+        }
+        if !status.is_success() {
+            return Err(parse_s3_error_xml(status, &xml));
+        }
+        reject_xxe_declarations(&xml)?;
+        let doc = roxmltree::Document::parse(&xml)
+            .map_err(|e| ProtoError::Transport(format!("Malformed STS response XML: {e}")))?;
+        let field = |name: &str| -> Option<String> {
+            doc.descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == name)
+                .and_then(|n| n.text())
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        };
+        let access_key_id = field("AccessKeyId").ok_or_else(|| {
+            ProtoError::Transport("STS response did not include an access key".to_string())
+        })?;
+        let secret_access_key = field("SecretAccessKey").ok_or_else(|| {
+            ProtoError::Transport("STS response did not include a secret access key".to_string())
+        })?;
+        let session_token = field("SessionToken").ok_or_else(|| {
+            ProtoError::Transport("STS response did not include a session token".to_string())
+        })?;
+        let expiration = field("Expiration").ok_or_else(|| {
+            ProtoError::Transport(
+                "STS response did not include an expiration; refusing credentials of unknown lifetime".to_string(),
+            )
+        })?;
+        let expires_at_ms = parse_sts_expiration(&expiration).ok_or_else(|| {
+            ProtoError::Transport(
+                "STS response expiration could not be parsed; refusing the minted credentials".to_string(),
+            )
+        })?;
+        if expires_at_ms <= sshboss_types::date::unix_now_ms() {
+            return Err(ProtoError::Transport(
+                "STS returned credentials that are already expired".to_string(),
+            ));
+        }
+        Ok(S3RefreshedCredentials {
+            access_key_id,
+            secret_access_key: Zeroizing::new(secret_access_key),
+            session_token: Zeroizing::new(session_token),
+            expires_at_ms,
+        })
+    }
+
+    /// Renews the session token through STS when refresh is configured and
+    /// the stored token is expired (or inside the refresh window), then
+    /// hands the minted set to the persistence callback. Fail-closed: a
+    /// failed refresh refuses the connection with the refresh error rather
+    /// than falling back to the expired token.
+    async fn refresh_if_needed(&mut self) -> Result<(), ProtoError> {
+        if !self.token_needs_refresh() {
+            return Ok(());
+        }
+        let refreshed = self.refresh_token_via_sts().await?;
+        self.cfg.effective_access_key_id = Some(refreshed.access_key_id.clone());
+        self.cfg.effective_secret_access_key =
+            Some(Zeroizing::new(refreshed.secret_access_key.as_str().to_string()));
+        self.cfg.session_token = Some(refreshed.session_token.as_str().to_string());
+        self.cfg.session_token_expires_at_ms = Some(refreshed.expires_at_ms);
+        if let Some(callback) = self.cfg.on_credentials_refreshed.as_ref() {
+            callback(&refreshed);
+        }
+        Ok(())
     }
 
     async fn list_buckets(&self) -> Result<Vec<FileEntry>, ProtoError> {
@@ -2572,6 +2894,111 @@ mod session_token_expiry_tests {
             assert!(!error.is_empty(), "the closed port must still fail the request");
             assert!(!error.contains("session token expired"), "{error}");
         }
+    }
+
+    #[test]
+    fn sts_expiration_parsing_is_strict() {
+        // 2026-01-15T10:30:00Z (see the SigV4 vector for the same instant).
+        let epoch_ms = 1_768_473_000_000u64;
+        assert_eq!(super::parse_sts_expiration("2026-01-15T10:30:00Z"), Some(epoch_ms));
+        assert_eq!(super::parse_sts_expiration("2026-01-15T10:30:00.500Z"), Some(epoch_ms));
+        assert_eq!(super::parse_sts_expiration("2026-01-15T12:30:00+02:00"), Some(epoch_ms));
+        assert_eq!(super::parse_sts_expiration("2026-01-15T05:30:00-05:00"), Some(epoch_ms));
+        for bad in [
+            "",
+            "2026-13-15T10:30:00Z",
+            "2026-01-32T10:30:00Z",
+            "2026-01-15 10:30:00",
+            "15 Jan 2026",
+            "2026-01-15T25:30:00Z",
+            "2026-01-15T10:30:00+24:00",
+            "2026-01-15T10:30:00Zjunk",
+        ] {
+            assert_eq!(super::parse_sts_expiration(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_token_refreshes_via_sts_and_invokes_callback() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expires = sshboss_types::date::unix_now() + 3600;
+        let (y, mo, d, h, mi, s) = sshboss_types::date::utc_ymdhms(expires as i64);
+        let xml = format!(
+            "<GetSessionTokenResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><GetSessionTokenResult><Credentials><AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>minted-secret</SecretAccessKey><SessionToken>minted-token</SessionToken><Expiration>{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z</Expiration></Credentials></GetSessionTokenResult></GetSessionTokenResponse>"
+        );
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                if request.contains("Version=2011-06-15") || request.len() > 65_536 {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                xml.len(),
+                xml
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+
+        let seen: Arc<Mutex<Vec<(String, String, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_cb = seen.clone();
+        let mut cfg = config(Some(1)); // long expired
+        cfg.token_refresh = super::S3TokenRefresh {
+            mode: super::S3TokenRefreshMode::Sts,
+            duration_secs: 3600,
+            endpoint: Some(format!("http://127.0.0.1:{port}")),
+        };
+        cfg.on_credentials_refreshed = Some(Arc::new(move |cred: &super::S3RefreshedCredentials| {
+            seen_cb.lock().unwrap().push((
+                cred.access_key_id.clone(),
+                cred.session_token.as_str().to_string(),
+                cred.expires_at_ms,
+            ));
+        }));
+        let session = super::S3Session::connect(cfg, None, 0).await.unwrap();
+        assert_eq!(session.cfg.session_token.as_deref().map(|t| t.as_str()), Some("minted-token"));
+        assert_eq!(session.cfg.effective_access_key_id.as_deref(), Some("ASIAEXAMPLE"));
+
+        let request = server.await.unwrap();
+        assert!(request.contains("Action=GetSessionToken"), "{request}");
+        // The STS call is signed with the site's long-term base credentials
+        // and scoped to the sts service, never the minted pair.
+        assert!(request.contains("Credential=fixture-access-id/"), "{request}");
+        assert!(request.contains("/sts/aws4_request"), "{request}");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "ASIAEXAMPLE");
+        assert_eq!(seen[0].1, "minted-token");
+        assert!(seen[0].2 > sshboss_types::date::unix_now_ms());
+    }
+
+    #[tokio::test]
+    async fn failed_sts_refresh_refuses_connection_instead_of_using_expired_token() {
+        let mut cfg = config(Some(1)); // long expired
+        cfg.token_refresh = super::S3TokenRefresh {
+            mode: super::S3TokenRefreshMode::Sts,
+            duration_secs: 3600,
+            endpoint: Some("http://127.0.0.1:1".to_string()), // closed port
+        };
+        let error = match super::S3Session::connect(cfg, None, 0).await {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("STS"), "{error}");
     }
 }
 

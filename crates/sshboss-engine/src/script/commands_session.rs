@@ -860,6 +860,31 @@ impl ScriptInterpreter {
                 copy.tunnel_password_raw = None;
                 copy.tunnel_passphrase = None;
                 copy.tunnel_passphrase_raw = None;
+                copy.key_passphrase = None;
+                copy.key_passphrase_raw = None;
+                // The export is plaintext INI: credentials that live in
+                // extra_fields (the S3 session token and minted STS
+                // credentials, per-hop jump passwords/passphrases) must not
+                // ride along, and hop lists lose their stored-credential
+                // declarations to match.
+                {
+                    use zeroize::Zeroize;
+                    let secret_keys: Vec<String> = copy.extra_fields.keys().filter(|key| {
+                        key.as_str() == "s3_session_token"
+                            || key.as_str() == "s3_sts_access_key_id"
+                            || key.as_str() == "s3_sts_secret_access_key"
+                            || crate::jump_keys::is_hop_secret_field(key)
+                            || crate::jump_keys::is_hop_keep_marker(key)
+                    }).cloned().collect();
+                    for key in secret_keys {
+                        if let Some(mut secret) = copy.extra_fields.remove(&key) { secret.zeroize(); }
+                    }
+                    if let Some(hops) = copy.extra_fields.get("tunnel_prior_hops").cloned() {
+                        if let Ok(stripped) = crate::jump_keys::strip_hop_credential_markers(&hops) {
+                            copy.extra_fields.insert("tunnel_prior_hops".to_string(), stripped);
+                        }
+                    }
+                }
                 portable.upsert(copy);
             }
             let text = portable.serialize_ini(None)?;

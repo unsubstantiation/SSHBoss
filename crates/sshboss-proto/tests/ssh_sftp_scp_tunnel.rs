@@ -1771,3 +1771,32 @@ async fn jump_chain_authenticates_each_hop_and_refuses_changed_keys() {
     peer.await.unwrap();
     retained.disconnect().await.unwrap();
 }
+
+/// A preceding hop may authenticate with its own stored password instead
+/// of a key or the agent; a wrong hop password refuses the whole chain.
+#[tokio::test]
+async fn jump_chain_supports_password_authenticated_hops() {
+    let second_key = common::generate_ed25519_ssh_key(0x66, "chain-second-pw");
+    let (first_port, first_fp, _, _) = start_mock_ssh_server(0x67, second_key.private_key.public_key().clone(), true).await;
+    let (second_port, second_fp, _, _) = start_mock_ssh_server(0x68, second_key.private_key.public_key().clone(), true).await;
+    let first_pw = SshConnectConfig {
+        host: "127.0.0.1".into(), port: first_port, username: "tester".into(),
+        password: Some(Zeroizing::new("correct-horse-battery".to_string())),
+        pinned_host_key: Some(first_fp),
+        ..Default::default()
+    };
+    let second = SshConnectConfig {
+        host: "127.0.0.1".into(), port: second_port, username: "tester".into(),
+        private_key_pem: Some(Zeroizing::new(second_key.openssh_pem)),
+        pinned_host_key: Some(second_fp),
+        ..Default::default()
+    };
+    let mut wrong = first_pw.clone();
+    wrong.password = Some(Zeroizing::new("definitely-not-the-password".to_string()));
+    assert!(
+        sshboss_proto::tunnel::SshJumpTunnel::connect_chain(vec![wrong, second.clone()]).await.is_err(),
+        "a refused hop password must fail the chain closed"
+    );
+    let jump = sshboss_proto::tunnel::SshJumpTunnel::connect_chain(vec![first_pw, second]).await.unwrap();
+    jump.connection().disconnect().await.unwrap();
+}

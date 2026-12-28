@@ -88,6 +88,37 @@ pub fn validate_imported_site(
         if !allow_jump_keys && !keys.is_empty() {
             return Err("Imported interchange sessions cannot carry preceding-jump key paths; configure them locally after import.".to_string());
         }
+        // A hop that declares a stored credential is meaningless in an
+        // interchange record: the credential fields below are refused, and
+        // the marker alone would fail closed at connect time. Trusted
+        // local/encrypted-backup validation (`allow_jump_keys`) keeps them:
+        // a restored backup must round-trip its vault-held hop credentials.
+        if !allow_jump_keys && !raw.trim().is_empty() {
+            let hops: serde_json::Value = serde_json::from_str(raw).map_err(|_| "Invalid SSH jump list in imported session.".to_string())?;
+            if let Some(hops) = hops.as_array() {
+                let declares_credential = hops.iter().any(|hop| {
+                    hop.get("has_password").and_then(serde_json::Value::as_bool).unwrap_or(false)
+                        || hop.get("has_key_passphrase").and_then(serde_json::Value::as_bool).unwrap_or(false)
+                });
+                if declares_credential {
+                    return Err("Imported interchange sessions cannot carry preceding-jump passwords or passphrases; configure them locally after import.".to_string());
+                }
+            }
+        }
+    }
+    if !allow_jump_keys && site.extra_fields.keys().any(|key| crate::jump_keys::is_hop_secret_field(key) || crate::jump_keys::is_hop_keep_marker(key)) {
+        return Err("Imported interchange sessions cannot carry preceding-jump passwords or passphrases; configure them locally after import.".to_string());
+    }
+    // Same rule for S3 temporary credentials: the token and any
+    // STS-minted pair are local secrets. Encrypted backups (which pass
+    // `allow_jump_keys`) round-trip them; plaintext interchange does not.
+    if !allow_jump_keys && site.extra_fields.keys().any(|key| {
+        matches!(
+            key.strip_suffix("_raw").unwrap_or(key.as_str()),
+            "s3_session_token" | "s3_sts_access_key_id" | "s3_sts_secret_access_key"
+        )
+    }) {
+        return Err("Imported interchange sessions cannot carry S3 session tokens or STS credentials; configure them locally after import.".to_string());
     }
     if site.hostkey.as_deref().is_some_and(|hk| hk.trim() == "*")
         || site.tunnel.hostkey.trim() == "*"
@@ -384,6 +415,19 @@ mod tests {
         );
         assert!(validate_imported_site(&site, false).is_err());
         assert!(validate_imported_site(&site, true).is_ok());
+        // S3 temporary credentials follow the same interchange rule.
+        site.extra_fields.remove("tunnel_prior_hops");
+        site.extra_fields.insert("s3_sts_secret_access_key".into(), "minted-secret".into());
+        assert!(validate_imported_site(&site, false).is_err());
+        assert!(validate_imported_site(&site, true).is_ok());
+        site.extra_fields.remove("s3_sts_secret_access_key");
+        site.extra_fields.insert("s3_session_token_raw".into(), "sshboss1$AAAA".into());
+        assert!(validate_imported_site(&site, false).is_err());
+        site.extra_fields.remove("s3_session_token_raw");
+        site.extra_fields.insert(
+            "tunnel_prior_hops".into(),
+            r#"[{"host":"jump","keyfile":"vaultkey://11111111111111111111111111111111"}]"#.into(),
+        );
         let value = serde_json::to_value(&site).unwrap();
         assert!(validate_normalized_site(&value).is_ok());
         let mut unexpected = value.clone();

@@ -22,6 +22,34 @@ fn store_field(spec: &mut ParsedSiteSpec, field: &str, value: String) {
     spec.raw_fields.insert(field.to_string(), value);
 }
 
+/// An STS endpoint must be HTTPS; plain HTTP is accepted only for
+/// localhost endpoints (local STS test doubles). The service layer
+/// repeats this check for GUI saves and the protocol enforces it again
+/// at refresh time.
+pub(crate) fn sts_endpoint_acceptable(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if let Some(rest) = v.strip_prefix("https://") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = v.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let host = if authority.starts_with('[') {
+            match authority.find(']') {
+                Some(end) => &authority[..=end],
+                None => authority,
+            }
+        } else {
+            authority.split(':').next().unwrap_or(authority)
+        };
+        return matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    }
+    false
+}
+
 /// A `0`/`1` setting stored as `"0"`/`"1"`; `expected` selects whether the
 /// rejection names the accepted tokens (`(expected 0 or 1)`).
 fn store_zero_one(
@@ -277,9 +305,19 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             }
 
             // Jump-host authentication is independent of the destination and
-            // works for any protocol that can use an SSH tunnel.
+            // works for any protocol that can use an SSH tunnel. Write-only
+            // per-hop `password` / `key_passphrase` fields in the JSON are
+            // extracted into their own session fields; the stored list only
+            // ever carries the `has_*` markers.
             "tunnelpriorhops" => {
-                store_field(spec, "tunnel_prior_hops", val.to_string());
+                if val.is_empty() {
+                    spec.raw_fields.remove("tunnel_prior_hops");
+                    crate::jump_keys::apply_extracted_hop_secrets(&mut spec.raw_fields, &[], &|_| None);
+                } else {
+                    let (sanitized, extracted) = crate::jump_keys::extract_prior_hop_secrets(val)?;
+                    crate::jump_keys::apply_extracted_hop_secrets(&mut spec.raw_fields, &extracted, &|_| None);
+                    store_field(spec, "tunnel_prior_hops", sanitized);
+                }
             }
             // FTP settings
             "ftppasvmode" => {
@@ -434,6 +472,48 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
             "s3sessiontoken" => {
                 require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
                 store_field(spec, "s3_session_token", raw_v.to_string());
+            }
+            "s3tokenrefresh" => {
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                let mode = match val.to_ascii_lowercase().as_str() {
+                    "sts" => "sts",
+                    "" | "off" | "none" | "0" => "off",
+                    _ => {
+                        return Err(format!(
+                            "Invalid S3TokenRefresh '{val}' (expected sts or off)."
+                        ));
+                    }
+                };
+                store_field(spec, "s3_token_refresh", mode.to_string());
+            }
+            "s3tokenrefreshdurationsecs" => {
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                let secs: u32 = val
+                    .parse()
+                    .map_err(|_| format!("Invalid S3TokenRefreshDurationSecs '{val}'."))?;
+                if !(900..=129_600).contains(&secs) {
+                    return Err(format!(
+                        "Invalid S3TokenRefreshDurationSecs '{val}' (expected 900 to 129600)."
+                    ));
+                }
+                store_field(spec, "s3_token_refresh_duration_secs", secs.to_string());
+            }
+            "s3stsendpoint" => {
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                if !sts_endpoint_acceptable(val) {
+                    return Err(format!(
+                        "Invalid S3StsEndpoint '{val}' (HTTPS required; plain HTTP only for localhost)."
+                    ));
+                }
+                store_field(spec, "s3_sts_endpoint", val.to_string());
+            }
+            "s3stsaccesskeyid" => {
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_sts_access_key_id", raw_v.to_string());
+            }
+            "s3stssecretaccesskey" => {
+                require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;
+                store_field(spec, "s3_sts_secret_access_key", raw_v.to_string());
             }
             "s3storageclass" => {
                 require_setting(is_s3, key_trimmed, "is supported only for S3 sessions")?;

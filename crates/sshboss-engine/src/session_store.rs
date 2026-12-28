@@ -244,6 +244,21 @@ fn decode_secret_field(
     }
 }
 
+/// Extra-field keys whose values are credentials (the S3 session token and
+/// minted STS pair, per-hop jump passwords/passphrases, and their transient
+/// keep markers). `serialize_ini` encrypts these like the typed secret
+/// fields; a `<key>_raw` sibling holds ciphertext that could not be decoded
+/// with the available key, mirroring the typed `*_raw` fields.
+pub(crate) fn is_secret_extra_field(key: &str) -> bool {
+    let base = key.strip_suffix("_raw").unwrap_or(key);
+    matches!(
+        base,
+        "s3_session_token" | "s3_sts_access_key_id" | "s3_sts_secret_access_key"
+    ) || base.starts_with("tunnel_hop_password_")
+        || base.starts_with("tunnel_hop_passphrase_")
+        || base.starts_with("tunnel_hop_keep_")
+}
+
 fn encode_secret_field(
     plaintext: Option<&str>,
     preserved_raw: Option<&str>,
@@ -486,6 +501,44 @@ impl SessionStore {
                 }
             }
 
+            // Secret extra fields are stored encrypted; decode those that
+            // are, preserve undecodable ciphertext under a `_raw` sibling
+            // key (never as a usable plaintext secret), and leave legacy
+            // plaintext values untouched (re-encryption happens on save).
+            let secret_keys: Vec<String> = map
+                .keys()
+                .filter(|k| is_secret_extra_field(k))
+                .cloned()
+                .collect();
+            for key in secret_keys {
+                let Some(value) = map.remove(&key) else { continue };
+                if !is_encrypted_password(&value) {
+                    map.insert(key, value);
+                    continue;
+                }
+                match decode_secret_field(&value, master_key) {
+                    (Some(plain), _, _) => {
+                        // Decoded secrets live under the base key even when
+                        // the file held them under a `_raw` sibling.
+                        let base_key = key.strip_suffix("_raw").unwrap_or(&key).to_string();
+                        map.insert(base_key, plain);
+                    }
+                    (_, raw, _) => {
+                        let raw_key = if key.ends_with("_raw") {
+                            key
+                        } else {
+                            format!("{key}_raw")
+                        };
+                        map.insert(raw_key, raw.unwrap_or(value));
+                        if site.setting_error.is_none() {
+                            site.setting_error = Some(
+                                "A saved credential field could not be decrypted with the vault key and was preserved unreadable; re-enter it in the site settings"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+            }
             site.extra_fields = map;
             if let Some(existing) = out.iter_mut().find(|s| s.name == site.name) {
                 *existing = site;
@@ -656,7 +709,25 @@ impl SessionStore {
             }
 
             for (extra_k, extra_v) in &site.extra_fields {
-                push_ini_field(&mut out, extra_k, extra_v);
+                // Credential-bearing extra fields are encrypted at rest
+                // exactly like the typed secret fields. Ciphertext being
+                // preserved verbatim (undecodable `_raw` siblings) passes
+                // through; serializing a plaintext secret without a master
+                // key is refused rather than written to disk in the clear.
+                let rendered = if is_secret_extra_field(extra_k)
+                    && !extra_v.is_empty()
+                    && !is_encrypted_password(extra_v)
+                {
+                    let key = master_key.ok_or_else(|| {
+                        format!(
+                            "Refusing to serialize secret field `{extra_k}` without the vault master key"
+                        )
+                    })?;
+                    encrypt_password(extra_v, key).map_err(|e| e.to_string())?
+                } else {
+                    extra_v.clone()
+                };
+                push_ini_field(&mut out, extra_k, &rendered);
             }
             out.push('\n');
         }
@@ -825,6 +896,61 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn secret_extra_fields_encrypt_at_rest_and_preserve_ciphertext_under_wrong_key() {
+        let key_a = SessionMasterKey::from_array([0x44; 32]);
+        let key_b = SessionMasterKey::from_array([0x55; 32]);
+
+        let mut store = SessionStore::new();
+        let mut site = StoredSite::new("bucket/main", ProtocolScheme::S3, "s3.example.com");
+        site.username = "AKIDEXAMPLE".to_string();
+        site.extra_fields.insert("s3_session_token".to_string(), "sts-token-value".to_string());
+        site.extra_fields.insert(
+            "tunnel_hop_password_0123456789abcdef0123456789abcdef".to_string(),
+            "hop-secret".to_string(),
+        );
+        site.extra_fields.insert("s3_region".to_string(), "eu-west-1".to_string());
+        store.upsert(site);
+
+        // Plaintext secrets never reach the serialized text; the
+        // non-secret extra field stays readable.
+        let ini_text = store.serialize_ini(Some(&key_a)).unwrap();
+        assert!(!ini_text.contains("sts-token-value"), "{ini_text}");
+        assert!(!ini_text.contains("hop-secret"), "{ini_text}");
+        assert!(ini_text.contains("s3_region=eu-west-1"), "{ini_text}");
+        // Serializing without a master key refuses instead of leaking.
+        assert!(store.serialize_ini(None).is_err());
+
+        // Under the wrong key the ciphertext is preserved under `_raw`
+        // siblings, never surfaced as a usable plaintext secret.
+        let loaded_wrong = SessionStore::parse_ini(&ini_text, Some(&key_b)).unwrap();
+        let wrong = loaded_wrong.find("bucket/main").unwrap();
+        assert!(!wrong.extra_fields.contains_key("s3_session_token"));
+        assert!(wrong.extra_fields.contains_key("s3_session_token_raw"));
+        assert!(!wrong.extra_fields.contains_key("tunnel_hop_password_0123456789abcdef0123456789abcdef"));
+        assert!(wrong.setting_error.is_some());
+
+        // Re-saving under the wrong key keeps the original ciphertext
+        // decryptable under the right key.
+        let resaved = loaded_wrong.serialize_ini(Some(&key_b)).unwrap();
+        let recovered = SessionStore::parse_ini(&resaved, Some(&key_a)).unwrap();
+        let site = recovered.find("bucket/main").unwrap();
+        assert_eq!(site.extra_fields.get("s3_session_token").map(String::as_str), Some("sts-token-value"));
+        assert_eq!(
+            site.extra_fields.get("tunnel_hop_password_0123456789abcdef0123456789abcdef").map(String::as_str),
+            Some("hop-secret")
+        );
+        assert!(!site.extra_fields.contains_key("s3_session_token_raw"));
+
+        // Legacy plaintext files still load and are encrypted on save.
+        let legacy = "[bucket]\nprotocol=s3\nhost=s3.example.com\nusername=AKIDEXAMPLE\ns3_session_token=plain-token\n";
+        let loaded = SessionStore::parse_ini(legacy, Some(&key_a)).unwrap();
+        let mut legacy_store = SessionStore::new();
+        legacy_store.upsert(loaded.find("bucket").unwrap().clone());
+        let rewritten = legacy_store.serialize_ini(Some(&key_a)).unwrap();
+        assert!(!rewritten.contains("plain-token"), "{rewritten}");
+    }
 
     #[test]
     fn ini_escaping_and_unreadable_secret_preservation_match_cpp_store() {

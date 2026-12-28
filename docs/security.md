@@ -60,8 +60,25 @@ malware. Android uses its Keystore and a private `no_backup` directory
 ([Android](android.md#biometric-unlock)). For recovery after a password change or restore, see
 [vault and backup](vault-and-backup.md#biometric-unlock-and-recovery).
 
-Hardware security keys are not supported as a password alternative. The password stays the
-portable way in on every platform.
+### Hardware security keys
+
+Hardware security keys are not a vault-unlock alternative on desktop. The password stays the
+portable way in on every platform. Precisely:
+
+- **SSH authentication with a security key works.** A `sk-` credential held by your SSH
+  agent (or a key file the agent controls) authenticates to servers like any other agent
+  key, including on jump hops. That protects the server login; it does not unlock the
+  local vault.
+- **Android unlock is hardware-bound.** There the wrapping key lives in the hardware-backed
+  Android Keystore and a biometric match releases it (see
+  [Android](android.md#biometric-unlock)).
+- **Desktop unlock is not.** Windows Hello and fprintd only gate the application prompt, as
+  described above; same-user code can bypass them. There is no FIDO2/WebAuthn unlock on
+  desktop: releasing the vault key from a roaming authenticator needs the WebAuthn PRF (or
+  CTAP2 `hmac-secret`) extension to derive a wrapping key from the authenticator, per-vault
+  credential enrollment and recovery rules, and platform verification on each OS. That has
+  deliberately not been shipped unverified; until it exists, treat desktop biometric unlock
+  as a convenience gate inside your user account, not as hardware protection.
 
 ## Application interface
 
@@ -82,6 +99,10 @@ portable way in on every platform.
 - **TLS** is verified for FTPS, WebDAV, S3 and RDP.
 - **Jump hosts** are mandatory when configured. The jump never gets the destination's
   credentials, but it sees traffic metadata and the content of unencrypted protocols.
+  Each preceding hop may have its own password or key passphrase; those are stored
+  encrypted in the vault record like the destination's own secrets, are bound to the
+  hop's host, port and username, and never appear in the stored jump list, the settings
+  page, exports, or logs.
 - **Proxy exclusions** and local proxy rules can allow direct connections. Review them.
 
 | Risk | What limits it | What remains |
@@ -96,14 +117,26 @@ portable way in on every platform.
 - A token is saved only if you keep it on a site. It is then in the vault and in full backups.
   The session interchange export refuses it.
 - If you record the token's expiry, SSHBoss refuses S3 operations with a clear error after
-  that moment, instead of failing with provider 403s. It does not renew the token. Paste a
-  renewed token and its expiry to continue. Without a recorded expiry, the token is used until
-  the provider rejects it.
+  that moment, instead of failing with provider 403s. Without a recorded expiry, the token is
+  used until the provider rejects it.
+- A site can opt in to automatic renewal (**Auto-refresh token (STS)** in the Site Manager).
+  With the site's long-term access key and secret, SSHBoss then calls the provider's STS
+  `GetSessionToken` when the stored token is expired or within five minutes of expiring,
+  stores the minted credentials beside the token (encrypted like every other stored secret),
+  and uses that pair — never the long-term pair — to sign S3 requests. Renewal requests are
+  always signed with the long-term credentials, so an expired minted pair cannot lock the
+  site out of refreshing again. If renewal fails, the connection is refused rather than
+  falling back to the expired token. The minted pair is bound to its token: pasting a new
+  token, clearing the token, or converting the site away from S3 discards it. Renewal is
+  available only against AWS endpoints by default; a custom STS endpoint must use HTTPS
+  (plain HTTP is accepted only for localhost test doubles). Providers whose STS differs, and
+  sites whose access key is itself temporary, should keep pasting renewed tokens instead.
 - A running transfer or pending conflict can still hold the token after you close its tab.
   Finish or cancel those, or revoke the token at the provider.
 
 ## Not verified
 
 - No independent review of credential handling or log redaction.
-- S3 tokens are not tested against a live token service.
+- S3 tokens and STS renewal are not tested against a live token service; local test
+  doubles only.
 - Physical Android devices, Android share providers and most third-party servers.

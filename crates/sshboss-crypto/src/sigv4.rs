@@ -200,14 +200,34 @@ pub fn region_from_s3_host(host: &str) -> Option<String> {
     None
 }
 
-pub fn sign_s3_request(params: &S3SignParams<'_>) -> SignedRequest {
+/// Signing inputs for any AWS service. `service` selects the credential
+/// scope (for example `s3` or `sts`); `include_content_sha256` adds the
+/// `x-amz-content-sha256` header S3 requires but STS does not use.
+pub struct GenericSignParams<'a> {
+    pub method: &'a str,
+    pub uri: &'a str,
+    pub query: &'a str,
+    pub host: &'a str,
+    pub extra_headers: &'a [(String, String)],
+    pub payload_hash: &'a str,
+    pub epoch_seconds: u64,
+    pub region: &'a str,
+    pub access_key: &'a str,
+    pub secret_access_key: &'a str,
+    pub service: &'a str,
+    pub include_content_sha256: bool,
+}
+
+pub fn sign_generic_request(params: &GenericSignParams<'_>) -> SignedRequest {
     let amz = amz_date(params.epoch_seconds);
     let stamp = date_stamp(params.epoch_seconds);
-    let scope = credential_scope(&stamp, params.region, "s3");
+    let scope = credential_scope(&stamp, params.region, params.service);
 
-    let mut headers = Vec::with_capacity(3 + params.extra_headers.len());
+    let mut headers = Vec::with_capacity(2 + params.extra_headers.len());
     headers.push(("host".to_string(), params.host.to_string()));
-    headers.push(("x-amz-content-sha256".to_string(), params.payload_hash.to_string()));
+    if params.include_content_sha256 {
+        headers.push(("x-amz-content-sha256".to_string(), params.payload_hash.to_string()));
+    }
     headers.push(("x-amz-date".to_string(), amz.clone()));
     headers.extend_from_slice(params.extra_headers);
 
@@ -219,7 +239,7 @@ pub fn sign_s3_request(params: &S3SignParams<'_>) -> SignedRequest {
         params.payload_hash,
     );
     let to_sign = string_to_sign(&amz, &scope, &canonical);
-    let key = signing_key(params.secret_access_key, &stamp, params.region, "s3");
+    let key = signing_key(params.secret_access_key, &stamp, params.region, params.service);
     let sig = signature_hex(&to_sign, &key);
 
     let mut names: Vec<String> = headers.iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
@@ -234,6 +254,23 @@ pub fn sign_s3_request(params: &S3SignParams<'_>) -> SignedRequest {
         canonical_request: canonical,
         authorization,
     }
+}
+
+pub fn sign_s3_request(params: &S3SignParams<'_>) -> SignedRequest {
+    sign_generic_request(&GenericSignParams {
+        method: params.method,
+        uri: params.uri,
+        query: params.query,
+        host: params.host,
+        extra_headers: params.extra_headers,
+        payload_hash: params.payload_hash,
+        epoch_seconds: params.epoch_seconds,
+        region: params.region,
+        access_key: params.access_key,
+        secret_access_key: params.secret_access_key,
+        service: "s3",
+        include_content_sha256: true,
+    })
 }
 
 #[cfg(test)]
@@ -273,6 +310,26 @@ mod tests {
              SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
              Signature=7d151aa653d4a54778780085f0edbe6d135ed056a28e85bada65053d6e2e35ba"
         );
+
+        // The generic signer scopes STS requests to the sts service and
+        // omits S3's content-sha256 header.
+        let sts = sign_generic_request(&GenericSignParams {
+            method: "POST",
+            uri: "/",
+            query: "",
+            host: "sts.us-east-1.amazonaws.com",
+            extra_headers: &[("content-type".to_string(), "application/x-www-form-urlencoded".to_string())],
+            payload_hash: &sha256_hex(b"Action=GetSessionToken"),
+            epoch_seconds: 1_768_473_000,
+            region: "us-east-1",
+            access_key: "AKIDEXAMPLE",
+            secret_access_key: secret,
+            service: "sts",
+            include_content_sha256: false,
+        });
+        assert_eq!(sts.signed_headers, "content-type;host;x-amz-date");
+        assert!(sts.authorization.contains("Credential=AKIDEXAMPLE/20260115/us-east-1/sts/aws4_request"), "{}", sts.authorization);
+        assert!(!sts.headers.iter().any(|(name, _)| name == "x-amz-content-sha256"));
     }
 
     #[test]
