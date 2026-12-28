@@ -42,6 +42,7 @@ mod uri;
 pub mod webdav;
 pub mod xml;
 pub mod x2go_control;
+pub mod x2go_share;
 pub mod x2go_transport;
 
 /// The value of response header `name`, unless it is missing or not text.

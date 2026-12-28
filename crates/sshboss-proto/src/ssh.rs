@@ -5,6 +5,7 @@
 //!   keyboard-interactive authentication
 //! - Exec channels, SFTP subsystem channels, and `direct-tcpip` jump channels
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -290,6 +291,13 @@ pub fn extract_openssh_public_key_line(
 
 type ObservedSshFingerprint = Arc<Mutex<Option<(String, String)>>>;
 
+/// Reverse-forward (`tcpip-forward`) listeners keyed by the server-side
+/// bound port. A forwarded channel for a port with no registered sender is
+/// refused by the handler, so the server can never push unsolicited streams
+/// at a connection that did not ask for them (X2Go sound/folder sharing).
+type ForwardedListeners =
+    Arc<Mutex<HashMap<u32, tokio::sync::mpsc::UnboundedSender<ChannelStream<client::Msg>>>>>;
+
 struct SshClientHandler {
     tab_id: u64,
     role: String,
@@ -302,6 +310,7 @@ struct SshClientHandler {
     rejection: Arc<Mutex<Option<ProtoError>>>,
     observed_fingerprint: ObservedSshFingerprint,
     event_logger: Option<SshEventLogger>,
+    forwarded_listeners: ForwardedListeners,
 }
 
 impl client::Handler for SshClientHandler {
@@ -317,6 +326,43 @@ impl client::Handler for SshClientHandler {
             log(&format!("SSH negotiated key exchange: {}.", names.kex.as_ref()));
         }
         Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // Deliver only to a listener this connection registered for the exact
+        // port; anything else is refused so unsolicited forwarded channels
+        // cannot reach the application.
+        let sender = self
+            .forwarded_listeners
+            .lock()
+            .ok()
+            .and_then(|listeners| listeners.get(&connected_port).cloned());
+        match sender {
+            Some(sender) => {
+                reply.accept().await;
+                let stream = channel.into_stream();
+                if sender.send(stream).is_err() {
+                    // The listener task is gone; dropping the stream closes
+                    // the channel on the peer.
+                }
+                Ok(())
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+                Ok(())
+            }
+        }
     }
 
     async fn check_server_key(
@@ -425,6 +471,7 @@ pub struct SshConnection {
     timeout: Duration,
     direct_peer_ip: Option<std::net::IpAddr>,
     jump_parents: Vec<SshConnection>,
+    forwarded_listeners: ForwardedListeners,
 }
 
 impl SshConnection {
@@ -498,6 +545,7 @@ impl SshConnection {
 
         let rejection: Arc<Mutex<Option<ProtoError>>> = Arc::new(Mutex::new(None));
         let observed: ObservedSshFingerprint = Arc::new(Mutex::new(None));
+        let forwarded_listeners: ForwardedListeners = Arc::new(Mutex::new(HashMap::new()));
 
         let handler = SshClientHandler {
             tab_id: cfg.tab_id,
@@ -511,6 +559,7 @@ impl SshConnection {
             rejection: Arc::clone(&rejection),
             observed_fingerprint: Arc::clone(&observed),
             event_logger: cfg.event_logger.clone(),
+            forwarded_listeners: Arc::clone(&forwarded_listeners),
         };
 
         let mut handle = match tokio::time::timeout(
@@ -567,6 +616,7 @@ impl SshConnection {
             timeout: cfg.connect_timeout.max(Duration::from_secs(1)),
             direct_peer_ip: None,
             jump_parents: Vec::new(),
+            forwarded_listeners,
         })
     }
 
@@ -771,6 +821,49 @@ impl SshConnection {
             .map_err(|e| ProtoError::Transport(format!("Failed to open SSH session channel: {e}")))
     }
 
+    /// Registers a receiver for reverse-forwarded (`tcpip-forward`) streams
+    /// arriving on `port` (the server-side bound port). Register before
+    /// requesting the forward when the port is known up front; a stream that
+    /// arrives with no listener registered is refused by the handler.
+    pub fn register_forwarded_listener(
+        &self,
+        port: u32,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<ChannelStream<client::Msg>> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        if let Ok(mut listeners) = self.forwarded_listeners.lock() {
+            listeners.insert(port, sender);
+        }
+        receiver
+    }
+
+    /// Drops the reverse-forward listener for `port`, if any. Streams that
+    /// arrive afterwards are refused again.
+    pub fn unregister_forwarded_listener(&self, port: u32) {
+        if let Ok(mut listeners) = self.forwarded_listeners.lock() {
+            listeners.remove(&port);
+        }
+    }
+
+    /// Asks the server to listen on `bind_address`:`port` and forward
+    /// connections back over this connection (`tcpip-forward`). Port 0 lets
+    /// the server choose; the bound port is returned either way.
+    pub async fn tcpip_forward(&self, bind_address: &str, port: u32) -> Result<u32, ProtoError> {
+        let guard = self.handle.lock().await;
+        tokio::time::timeout(self.timeout, guard.tcpip_forward(bind_address.to_string(), port))
+            .await
+            .map_err(|_| ProtoError::Transport("Timed out requesting SSH remote forward.".to_string()))?
+            .map_err(|e| ProtoError::Transport(format!("SSH remote forward request failed: {e}")))
+    }
+
+    /// Cancels a previously requested remote forward (`cancel-tcpip-forward`).
+    pub async fn cancel_tcpip_forward(&self, bind_address: &str, port: u32) -> Result<(), ProtoError> {
+        let guard = self.handle.lock().await;
+        tokio::time::timeout(self.timeout, guard.cancel_tcpip_forward(bind_address.to_string(), port))
+            .await
+            .map_err(|_| ProtoError::Transport("Timed out cancelling SSH remote forward.".to_string()))?
+            .map_err(|e| ProtoError::Transport(format!("SSH remote forward cancel failed: {e}")))
+    }
+
     /// Opens an SFTP subsystem channel and returns its bidirectional byte stream.
     pub async fn open_sftp_stream(&self) -> Result<ChannelStream<client::Msg>, ProtoError> {
         let mut channel = self.open_session_channel().await?;
@@ -911,6 +1004,74 @@ impl SshConnection {
                 if stdout.len().saturating_add(stderr.len()) > max_output_bytes {
                     return Err(ProtoError::Transport(format!(
                         "Monitoring output exceeded the {max_output_bytes}-byte limit."
+                    )));
+                }
+            }
+            Ok(ExecOutput { exit_code, stdout, stderr })
+        }.await;
+        if result.is_err() {
+            let _ = tokio::time::timeout(Duration::from_millis(250), channel.close()).await;
+        }
+        result
+    }
+
+    /// Runs a command feeding `stdin` to it, with a total deadline and a
+    /// combined output cap. Used to upload small files (for example the
+    /// per-session X2Go folder-sharing key) without a separate SFTP round
+    /// trip; the caller composes the command so the receiving side controls
+    /// file permissions (`umask`, `mkdir -p`, ...).
+    pub async fn exec_command_with_stdin(
+        &self,
+        command: &str,
+        stdin: &[u8],
+        limit: Duration,
+        max_output_bytes: usize,
+    ) -> Result<ExecOutput, ProtoError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut channel = tokio::time::timeout_at(deadline, self.open_session_channel())
+            .await
+            .map_err(|_| ProtoError::Transport("Timed out opening the command channel.".into()))??;
+        let result = async {
+            tokio::time::timeout_at(deadline, channel.exec(true, command))
+                .await
+                .map_err(|_| ProtoError::Transport("Timed out starting the command.".into()))?
+                .map_err(|error| ProtoError::Transport(format!("SSH exec '{command}' failed: {error}")))?;
+            if !stdin.is_empty() {
+                let data = bytes::Bytes::copy_from_slice(stdin);
+                tokio::time::timeout_at(deadline, channel.data_bytes(data))
+                    .await
+                    .map_err(|_| ProtoError::Transport("Timed out writing command input.".into()))?
+                    .map_err(|error| ProtoError::Transport(format!("SSH command input failed: {error}")))?;
+            }
+            tokio::time::timeout_at(deadline, channel.eof())
+                .await
+                .map_err(|_| ProtoError::Transport("Timed out closing command input.".into()))?
+                .map_err(|error| ProtoError::Transport(format!("SSH command EOF failed: {error}")))?;
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut exit_code = None;
+            let mut eof = false;
+            loop {
+                let message = tokio::time::timeout_at(deadline, channel.wait())
+                    .await
+                    .map_err(|_| ProtoError::Transport("Timed out reading the command output.".into()))?;
+                match message {
+                    Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+                    Some(ChannelMsg::ExtendedData { data, ext: 1 }) => stderr.extend_from_slice(&data),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        exit_code = Some(exit_status);
+                        if eof { break; }
+                    }
+                    Some(ChannelMsg::Eof) => {
+                        eof = true;
+                        if exit_code.is_some() { break; }
+                    }
+                    Some(ChannelMsg::Close) | None => break,
+                    _ => {}
+                }
+                if stdout.len().saturating_add(stderr.len()) > max_output_bytes {
+                    return Err(ProtoError::Transport(format!(
+                        "Command output exceeded the {max_output_bytes}-byte limit."
                     )));
                 }
             }

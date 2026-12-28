@@ -136,6 +136,9 @@ struct InnerState {
     /// Embedded terminals, one per open terminal window.
     terminals: terminal_bridge::TerminalRegistry,
     x2go: HashMap<u64, X2GoRegistered>,
+    /// Live X2Go sound/folder-sharing sessions keyed by tab, with the SSH
+    /// connection they were started on (unmount and forward-cancel need it).
+    x2go_shares: HashMap<u64, (Arc<sshboss_proto::ssh::SshConnection>, sshboss_proto::x2go_share::X2GoShareSession)>,
     rdp: HashMap<u64, RdpRegistered>,
     rdp_pending: HashMap<u64, RdpPending>,
     rdp_next_generation: u64,
@@ -284,6 +287,64 @@ impl X2GoViewer {
 
 fn x2go_clipboard_opt_in(body: &Value) -> bool {
     flag_field(body, "allow_clipboard")
+}
+
+/// The per-open X2Go folder-sharing list: absolute local directory paths
+/// from the `share_dirs` array. Non-absolute or non-string entries are
+/// dropped; the proto layer further keeps existing directories only.
+fn x2go_share_dirs(body: &Value) -> Vec<std::path::PathBuf> {
+    let Some(items) = body.get("share_dirs").and_then(Value::as_array) else { return Vec::new() };
+    let mut dirs = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else { continue };
+        let text = text.trim();
+        if text.is_empty() { continue; }
+        let path = std::path::PathBuf::from(text);
+        if path.is_absolute() { dirs.push(path); }
+    }
+    dirs
+}
+
+/// Owns a just-started X2Go share session until the viewer registration
+/// commits it to the tab's slot. Dropping an uncommitted guard closes the
+/// shares in the background (unmount/forward-cancel are async); the proto
+/// session's own Drop remains the synchronous backstop.
+struct X2GoSharesGuard {
+    state: Arc<Mutex<InnerState>>,
+    tab: u64,
+    ssh: Arc<sshboss_proto::ssh::SshConnection>,
+    session: Option<sshboss_proto::x2go_share::X2GoShareSession>,
+}
+
+impl X2GoSharesGuard {
+    fn new(state: Arc<Mutex<InnerState>>, tab: u64, ssh: Arc<sshboss_proto::ssh::SshConnection>, session: sshboss_proto::x2go_share::X2GoShareSession) -> Self {
+        Self { state, tab, ssh, session: Some(session) }
+    }
+
+    fn commit(mut self) {
+        if let Some(session) = self.session.take() {
+            match self.state.lock() {
+                Ok(mut state) => {
+                    state.x2go_shares.insert(self.tab, (Arc::clone(&self.ssh), session));
+                }
+                Err(_) => {
+                    // Poisoned state: the session drops here (sync cleanup).
+                }
+            }
+        }
+    }
+}
+
+impl Drop for X2GoSharesGuard {
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else { return };
+        let ssh = Arc::clone(&self.ssh);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { session.close(&ssh).await });
+        }
+        // Without a runtime the session's Drop still aborts its tasks and
+        // stops the embedded server.
+    }
 }
 
 /// Clears a tab's in-progress reservation even if an open request is cancelled.
@@ -442,6 +503,7 @@ impl CommanderService {
                 last_activity_ms: sshboss_types::date::unix_now_ms(),
                 terminals: terminal_bridge::TerminalRegistry::default(),
                 x2go: HashMap::new(),
+                x2go_shares: HashMap::new(),
                 rdp: HashMap::new(),
                 rdp_pending: HashMap::new(),
                 rdp_next_generation: 0,

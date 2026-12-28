@@ -1157,6 +1157,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const height = 768;
     const resumeSessionId = $('x2goSessionSelect')?.value || '';
     const allowClipboard = !!$('x2goClipboardOptIn')?.checked;
+    const wantSound = $('x2goSoundOptIn')?.checked !== false;
+    const shareDirs = (($('x2goShareDirs')?.value || '') as string).split(';').map(part => part.trim()).filter(Boolean);
     const run: X2GoViewerRun = {
       tab: selectedTab,
       opened: false,
@@ -1235,6 +1237,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         height,
         allow_clipboard: allowClipboard,
         backend,
+        sound: wantSound,
+        share_dirs: shareDirs,
       };
       if (resumeSessionId) openPayload.resume_session_id = resumeSessionId;
       const savedX2Go = state.tabs?.find(tb => Number(tb.id) === selectedTab)?.session;

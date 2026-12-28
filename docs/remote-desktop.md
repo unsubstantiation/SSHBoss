@@ -70,7 +70,23 @@ session ID, and SSHBoss refuses to reopen a session with the other backend.
 - **KDrive:** the built-in viewer renders the frames.
 - **NX (NX3):** the classic nxagent backend, rendered by a local `nxproxy` process.
 
-Neither backend shares sound or folders.
+Both backends share sound and folders over the existing SSH connection, as the reverse forwards
+the X2Go server expects from its clients:
+
+**Sound.** When the agent reports a sound port, SSHBoss registers a `tcpip-forward` for it and
+answers as an ESD (EsounD) server: the server's PulseAudio esound sink streams PCM to this
+computer, played through the local audio device. Sound is on by default; untick **Sound** in the
+X2Go options to disable it. On Android there is no native audio path in this build, so sound
+connects but stays silent. Record/monitor streams are answered with silence.
+
+**Folder sharing.** Enter absolute local folder paths (separated by ';') in the X2Go dialog to
+mount them into the session, the way x2goclient does with `x2gomountdirs`. SSHBoss generates a
+per-session key, runs a small embedded SSH/SFTP server on loopback confined to exactly those
+folders, and reverse-forwards it, so the server-side `sshfs` mount only ever sees the folders you
+listed. Up to 8 folders per session. Paths containing ':' cannot be shared (the mount protocol
+cannot represent them), and non-directory or missing paths are skipped with a log note; the
+desktop still opens. Closing or suspending the viewer unmounts them again. Sound and folder
+choices are per-open dialog options, not saved site options.
 
 **NX sessions.** SSHBoss starts an NX desktop session (`D` session type), tunnels the agent's graphics
 port to a local port over the existing SSH connection, and launches your local `nxproxy` in client mode
@@ -88,7 +104,8 @@ does not forward them. The `nx3` capability is reported only on desktop builds w
 The server needs `x2goserver` and `x2goserver-xsession` (Debian and Ubuntu names) for NX,
 `x2goserver-x2gokdrive` for KDrive, and a desktop such as XFCE. SSHBoss can install the packages from
 existing repositories if you ask it to. From a connected SSH tab you can start or resume a session,
-resize it, share the text clipboard (if enabled), and suspend or end it.
+resize it, share the text clipboard (if enabled), play its sound and share folders (if enabled),
+and suspend or end it.
 
 **Saved site options** apply to new and resumed sessions on both backends: desktop (XFCE, MATE, LXDE, KDE
 or GNOME); a custom command (a single program name or path such as `xfce4-session`, run through
@@ -102,7 +119,10 @@ names the setting; they never fall back silently.
   session's state on the server is unknown.
 
 **Covered by CI** on Ubuntu 24.04: at the protocol level, start, frame arrival, input, suspend, resume
-and end; and at the service level, the same flow driven through the viewer's HTTP routes. The
+and end; and at the service level, the same flow driven through the viewer's HTTP routes. Sound and
+folder sharing are covered by unit tests for the embedded server's path confinement and the ESD
+stream handling; a live sound/folder round trip still needs runtime verification on a real X2Go
+server. The
 decode-and-paint pipeline is covered by UI tests running the built page, with the platform image
 decoder stubbed there (in the application, the WebView decodes). Other server versions are outside the
 fixture set.

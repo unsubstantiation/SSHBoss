@@ -939,8 +939,13 @@
               <button type="button" class="btn tiny" id="x2goRefreshSessionsBtn" data-click-action="viewer-x2go-refresh-sessions">Refresh sessions</button>
               <button type="button" class="btn tiny" id="x2goTerminateSessionBtn" data-click-action="viewer-x2go-terminate-session">Terminate session</button>
               <label><input type="checkbox" id="x2goClipboardOptIn"> Share clipboard</label>
+              <label><input type="checkbox" id="x2goSoundOptIn" checked> Sound</label>
             </div>
           </div>
+          <div class="form-row"><label>Share local folders:</label>
+            <input type="text" id="x2goShareDirs" class="input-field" autocomplete="off">
+          </div>
+          <div class="hint">Absolute local folder paths separated by ';'.</div>
         </div>
         <div id="remoteDesktopStatus" class="hint" style="min-height:1.2em;"></div>
         <details id="remoteDesktopScriptDetails" class="dialog-details"><summary>Installer script — review before installing</summary>

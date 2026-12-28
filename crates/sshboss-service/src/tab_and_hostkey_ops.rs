@@ -457,7 +457,7 @@ impl CommanderService {
 
     pub(crate) async fn reconnect_tab_async(&self, body: Value) -> ApiReply {
         let id = match tabs::parse_tab_id_value(body.get("tab")) { Some(id) => id, None => return api_error(400, "No such tab") };
-        let (mut tab, ended_viewer) = {
+        let (mut tab, ended_viewer, ended_shares) = {
             let _guard = self.session_key_lock.lock().expect("session key lock");
             let root = self.config_root();
             let mut state = self.state.lock().expect("state mutex");
@@ -478,10 +478,12 @@ impl CommanderService {
             if flag_field(&body, "automatic") { state.auto_pending.insert(id); }
             if let Some(current) = state.tabs.get_mut(&id) { current.connected = false; current.remote = None; current.error.clear(); }
             let ended_viewer = state.x2go.remove(&id);
+            let ended_shares = state.x2go_shares.remove(&id);
             state.close_rdp_for_tab(id);
-            (tab, ended_viewer)
+            (tab, ended_viewer, ended_shares)
         };
         drop(ended_viewer);
+        drop(ended_shares);
         // Reconnect to the directory being viewed, not the original startup
         // directory; credentials and approved host keys stay in the private spec.
         if let Some(spec) = tab.spec.as_mut() {
@@ -915,7 +917,7 @@ impl CommanderService {
 
     pub(crate) fn mark_connection_lost_if(&self, tab_id: u64, name: &str, expected: Option<&Arc<dyn sshboss_proto::RemoteSession>>) {
         const REASON: &str = "The connection to the server ended.";
-        let (note, ended, ended_viewer) = {
+        let (note, ended, ended_viewer, ended_shares) = {
             let mut state = self.state.lock().expect("state mutex");
             let Some(tab) = state.tabs.get_mut(&tab_id) else { return };
             // The status is asked every fifteen seconds and the frame of an
@@ -932,10 +934,12 @@ impl CommanderService {
             let ended = tab.remote.take();
             state.auto_retry_at.insert(format!("tab:{tab_id}"), std::time::Instant::now());
             let ended_viewer = state.x2go.remove(&tab_id);
+            let ended_shares = state.x2go_shares.remove(&tab_id);
             state.close_rdp_for_tab(tab_id);
-            (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer)
+            (format!("[Session] {name}: {}", REASON.to_lowercase()), ended, ended_viewer, ended_shares)
         };
         drop(ended_viewer);
+        drop(ended_shares);
         drop(ended);
         self.add_log(&note, "error");
     }
@@ -1194,6 +1198,7 @@ impl CommanderService {
         // leave the shell running with no window to show it.
         g.terminals.close_for_tab(tab_id);
         let ended_viewer = g.x2go.remove(&tab_id);
+        let ended_shares = g.x2go_shares.remove(&tab_id);
         g.close_rdp_for_tab(tab_id);
         g.x2go_pending.remove(&tab_id);
         g.monitors.forget(tab_id);
@@ -1214,6 +1219,7 @@ impl CommanderService {
         self.queue.cancel_for_tab(tab_id);
         self.drop_pending_for_tab(tab_id);
         drop(ended_viewer);
+        drop(ended_shares);
         for entry in closed_edits {
             entry.closed.store(true, std::sync::atomic::Ordering::Release);
             if let Some(dir) = entry.staged_dir {
