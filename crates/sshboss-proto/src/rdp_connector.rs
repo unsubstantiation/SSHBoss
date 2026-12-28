@@ -1062,7 +1062,7 @@ mod tests {
         config.enable_credssp = false;
         config.autologon = true;
         let negotiation = tokio::spawn(async move {
-            negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, Duration::from_secs(5)).await
+            negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, None, Duration::from_secs(5)).await
         });
         let mut header = [0; 4];
         socket.read_exact(&mut header).await.unwrap();
@@ -1086,7 +1086,7 @@ mod tests {
         // desktop_config defaults to CredSSP without TLS: RDSTLS initiation
         // over that configuration must be refused up front.
         let config = desktop_config("user".into(), "password".into(), None, 800, 600);
-        let error = match negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, Duration::from_secs(1)).await {
+        let error = match negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, None, Duration::from_secs(1)).await {
             Ok(_) => panic!("RDSTLS initiation with CredSSP must be refused before sending data"),
             Err(error) => error.to_string(),
         };

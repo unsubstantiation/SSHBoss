@@ -1218,7 +1218,6 @@ mod remote_app_tests {
 #[cfg(test)]
 mod bitmap_recovery_tests {
     use super::*;
-    use ironrdp_pdu::Encode as _;
     use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
     use ironrdp_svc::StaticChannelSet;
 
