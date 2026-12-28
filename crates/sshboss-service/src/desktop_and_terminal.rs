@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Global cap on simultaneously open X2Go viewers (KDrive bridges plus NX
+/// sessions), mirroring the RDP viewer's bound. Each viewer holds an SSH
+/// graphics channel or an nxproxy process, so an unbounded count would let
+/// one client exhaust local resources.
+const MAX_X2GO_VIEWERS: usize = 2;
+
 /// The UDP port range and host a tab's Mosh session uses.
 fn mosh_target(tab: &tabs::TabRuntime, body: &Value) -> Result<(Option<sshboss_proto::mosh::MoshPortSpec>, String), String> {
     let spec = tab.spec.as_ref();
@@ -259,6 +265,9 @@ impl CommanderService {
                 orphaned_shares = state.x2go_shares.remove(&id);
             }
             if state.x2go.contains_key(&id) || state.x2go_pending.contains(&id) || state.x2go_stopping.contains(&id) { return api_error(409, "An X2Go viewer is already open, starting, or stopping for this tab."); }
+            if state.x2go.len() + state.x2go_pending.len() >= MAX_X2GO_VIEWERS {
+                return api_error(409, "Too many X2Go viewers are open or starting.");
+            }
             let Some(tab) = state.tabs.get(&id).filter(|tab| tab.connected && !tab.is_local) else { return api_error(400, "Not connected"); };
             let Some(session) = tab.remote.as_ref().cloned() else { return api_error(400, "Not connected"); };
             let Some(ssh) = session.ssh_connection().cloned() else { return api_error(400, "This session has no SSH connection."); };
@@ -485,6 +494,81 @@ impl CommanderService {
     /// the agent connection. The desktop then lives in an nxproxy window on
     /// this host's X server; SSHBoss owns the proxy, tunnel and agent guard.
     #[allow(clippy::too_many_arguments)]
+    /// Starts the private Xvfb display and frame pump backing one NX
+    /// browser-viewer session. Any failure leaves the caller on the
+    /// native-window path.
+    async fn start_nx_browser_viewer(
+        &self,
+        tools: &sshboss_platform::nx_viewer_backends::NxViewerTools,
+        dir: &std::path::Path,
+        width: u16,
+        height: u16,
+        allow_clipboard: bool,
+    ) -> Result<NxBrowserViewer, String> {
+        use sshboss_platform::nx_viewer_backends as viewer;
+        let auth = dir.join("xauth");
+        viewer::create_xauth_file(&auth).map_err(|error| format!("could not create the X authority file: {error}"))?;
+        let service = self.clone();
+        let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
+            service.add_log(&format!("[NX] {line}"), "info");
+        });
+        let xvfb = viewer::XvfbSession::spawn(&tools.xvfb, &tools.xwd, u32::from(width), u32::from(height), &auth, log).await?;
+        let display = xvfb.display_string();
+        let initial = viewer::capture_frame(&tools.xwd, &display, &auth, 96 * 1024 * 1024).await?;
+        let frames = Arc::new(Mutex::new(NxFrameState {
+            sequence: 1,
+            width: initial.width,
+            height: initial.height,
+            rgba: initial.rgba,
+            served: 0,
+            pending_selection: None,
+        }));
+        let clipboard_written: Arc<Mutex<[Option<String>; 2]>> = Arc::new(Mutex::new([None, None]));
+        let pump = {
+            let tools = tools.clone();
+            let display = display.clone();
+            let auth = auth.clone();
+            let frames = Arc::clone(&frames);
+            let written = Arc::clone(&clipboard_written);
+            tokio::spawn(async move {
+                let mut last_emitted: [Option<String>; 2] = [None, None];
+                let mut tick = 0u64;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if let Ok(frame) = viewer::capture_frame(&tools.xwd, &display, &auth, 96 * 1024 * 1024).await {
+                        if let Ok(mut state) = frames.lock() {
+                            state.sequence += 1;
+                            state.width = frame.width;
+                            state.height = frame.height;
+                            state.rgba = frame.rgba;
+                        }
+                    }
+                    tick += 1;
+                    if allow_clipboard && tick % 5 == 0 {
+                        for selection in [0usize, 1] {
+                            let Ok(Some(text)) = viewer::clipboard_read(&tools.xclip, &display, &auth, selection as u32, 64 * 1024).await else {
+                                continue;
+                            };
+                            if last_emitted[selection].as_deref() == Some(text.as_str()) {
+                                continue;
+                            }
+                            let written_text = written.lock().ok().and_then(|seen| seen[selection].clone());
+                            if written_text.as_deref() == Some(text.as_str()) {
+                                last_emitted[selection] = Some(text);
+                                continue;
+                            }
+                            if let Ok(mut state) = frames.lock() {
+                                state.pending_selection = Some((selection as u32, text.clone()));
+                            }
+                            last_emitted[selection] = Some(text);
+                        }
+                    }
+                }
+            })
+        };
+        Ok(NxBrowserViewer { display, auth, tools: tools.clone(), allow_clipboard, frames, clipboard_written, pump, _xvfb: xvfb })
+    }
+
     pub(crate) async fn x2go_open_nx(
         &self,
         tab: u64,
@@ -547,21 +631,52 @@ impl CommanderService {
         let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
             service.add_log(&format!("[NX] {line}"), "info");
         });
-        let mut proxy = match sshboss_platform::nx_backends::NxProxySession::spawn(
+        // Browser viewer (when the host has the X tools): nxproxy draws
+        // into a private Xvfb display and the page renders it. The Xvfb
+        // session must start before nxproxy so its display can be handed
+        // over; the spawn environment keeps the host DISPLAY untouched.
+        let viewer_setup = match sshboss_platform::nx_viewer_backends::viewer_tools() {
+            Some(tools) => match self.start_nx_browser_viewer(&tools, &dir, width, height, allow_clipboard).await {
+                Ok(viewer) => Some(viewer),
+                Err(error) => {
+                    self.add_log(&format!("[NX] Browser viewer unavailable ({error}); opening the native nxproxy window instead."), "error");
+                    None
+                }
+            },
+            None => None,
+        };
+        let (spawn_environment, in_browser) = match &viewer_setup {
+            Some(viewer) => (
+                vec![
+                    ("DISPLAY".to_string(), viewer.display.clone()),
+                    ("XAUTHORITY".to_string(), viewer.auth.to_string_lossy().into_owned()),
+                ],
+                true,
+            ),
+            None => (Vec::new(), false),
+        };
+        let mut proxy = match sshboss_platform::nx_backends::NxProxySession::spawn_with_environment(
             &nx_program,
             &["-S".to_string(), session_argument],
+            &spawn_environment,
             log,
         ) {
             Ok(proxy) => proxy,
             Err(error) => {
                 tunnel.abort();
+                if let Some(viewer) = &viewer_setup { viewer.pump.abort(); }
+                drop(viewer_setup);
                 return Self::x2go_nx_fail(agent, format!("Could not start nxproxy ({}): {error}", nx_program.display())).await;
             }
         };
-        if !sshboss_platform::nx_backends::local_x_display_configured() {
+        if !in_browser && !sshboss_platform::nx_backends::local_x_display_configured() {
             self.add_log("[NX] No DISPLAY is set in this process's environment; nxproxy draws into a local X server, so the desktop window needs one (start SSHBoss from a desktop session, run an X server such as VcXsrv/XQuartz, or set DISPLAY).", "error");
         }
-        self.add_log(&format!("[NX] Started {} for session {session_id_out} (display :{display}); the desktop opens in an nxproxy window on this computer.", nx_program.display()), "info");
+        if in_browser {
+            self.add_log(&format!("[NX] Started {} for session {session_id_out} (display :{display}); the desktop renders in the browser viewer.", nx_program.display()), "info");
+        } else {
+            self.add_log(&format!("[NX] Started {} for session {session_id_out} (display :{display}); the desktop opens in an nxproxy window on this computer.", nx_program.display()), "info");
+        }
         if let Err(error) = proxy.wait_ready(std::time::Duration::from_secs(30)).await {
             let mut detail = error;
             if detail.len() > 1200 {
@@ -571,6 +686,7 @@ impl CommanderService {
             self.add_log(&format!("[NX] {detail}"), "error");
             proxy.terminate();
             tunnel.abort();
+            if let Some(viewer) = &viewer_setup { viewer.pump.abort(); }
             return Self::x2go_nx_fail(agent, "The NX session did not connect (nxproxy output is in the log).".to_string()).await;
         }
         if !is_resumed {
@@ -580,10 +696,11 @@ impl CommanderService {
                 self.add_log("[NX] Could not start the X2Go desktop (x2goruncommand).", "error");
                 proxy.terminate();
                 tunnel.abort();
+                if let Some(viewer) = &viewer_setup { viewer.pump.abort(); }
                 return Self::x2go_nx_fail(agent, "Could not start the X2Go desktop.".to_string()).await;
             }
         }
-        let viewer = X2GoViewer::Nx(Box::new(NxViewerSession { proxy, tunnel, agent }));
+        let viewer = X2GoViewer::Nx(Box::new(NxViewerSession { proxy, tunnel, agent, viewer: viewer_setup }));
         let generation = match self.register_x2go_viewer(tab, &ssh, viewer) {
             Ok(generation) => generation,
             Err(viewer) => return match viewer.finish(is_resumed).await {
@@ -604,6 +721,7 @@ impl CommanderService {
                 "width": width,
                 "height": height,
                 "backend": "nx",
+                "viewer": if in_browser { "browser" } else { "native" },
                 "sound": sound_active,
                 "shared_dirs": shared_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>(),
                 "custom_command": custom_command,
@@ -696,7 +814,43 @@ impl CommanderService {
                 Ok(message) => message,
                 Err(error) => return api_error(400, error),
             },
-            X2GoViewer::Nx(session) => Some(json!({"type": "nx-session", "running": session.proxy.is_running()})),
+            X2GoViewer::Nx(session) => match &session.viewer {
+                Some(viewer) => {
+                    let mut frame_state = viewer.frames.lock().expect("nx frame state");
+                    if let Some((selection, text)) = frame_state.pending_selection.take() {
+                        // Same chunked-selection shape the KDrive bridge
+                        // emits, with the pre-decoded text attached.
+                        let data = BASE64_STD.encode(text.as_bytes());
+                        let total = text.len();
+                        Some(json!({"type": "selection", "selection": {
+                            "selection": selection,
+                            "format": 0,
+                            "chunkSize": 1,
+                            "first": true,
+                            "last": true,
+                            "compressedSize": 0,
+                            "total": total,
+                            "data": data,
+                            "text": text,
+                        }}))
+                    } else if frame_state.served != frame_state.sequence {
+                        frame_state.served = frame_state.sequence;
+                        let data = BASE64_STD.encode(&frame_state.rgba);
+                        Some(json!({"type": "frame", "frame": {
+                            "width": frame_state.width,
+                            "height": frame_state.height,
+                            "x": -1,
+                            "y": -1,
+                            "cacheId": 0,
+                            "windowId": 0,
+                            "regions": [{"sourceId": 0, "sourceX": 0, "sourceY": 0, "x": 0, "y": 0, "width": frame_state.width, "height": frame_state.height, "data": data}],
+                        }}))
+                    } else {
+                        None
+                    }
+                }
+                None => Some(json!({"type": "nx-session", "running": session.proxy.is_running()})),
+            },
         };
         ApiReply { status: 200, payload: json!({"success": true, "message": message}) }
     }
@@ -712,7 +866,7 @@ impl CommanderService {
 
     pub(crate) async fn x2go_input(&self, body: Value) -> ApiReply {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
-        let lookup_input = || -> Result<Option<x2go_bridge::X2GoInput>, &'static str> {
+        let lookup_input = || -> Result<Option<X2GoInputTarget>, &'static str> {
             let state = self.state.lock().expect("state mutex");
             let Some(entry) = state
                 .x2go
@@ -720,8 +874,11 @@ impl CommanderService {
                 .filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str()))
             else { return Ok(None) };
             match &entry.viewer {
-                X2GoViewer::KDrive(bridge) => Ok(Some(bridge.input())),
-                X2GoViewer::Nx(_) => Err("NX sessions take keyboard and mouse in the nxproxy window; SSHBoss does not forward input for NX sessions."),
+                X2GoViewer::KDrive(bridge) => Ok(Some(X2GoInputTarget::KDrive(bridge.input()))),
+                X2GoViewer::Nx(session) => match &session.viewer {
+                    Some(viewer) => Ok(Some(X2GoInputTarget::NxBrowser(viewer.handle()))),
+                    None => Err("NX sessions take keyboard and mouse in the nxproxy window; SSHBoss does not forward input for NX sessions."),
+                },
             }
         };
         if let Some(event_val) = body.get("event") {
@@ -729,12 +886,27 @@ impl CommanderService {
                 Ok(ev) => ev,
                 Err(err) => return api_error(400, err),
             };
-            let input = match lookup_input() {
-                Ok(Some(input)) => input,
+            let target = match lookup_input() {
+                Ok(Some(target)) => target,
                 Ok(None) => return api_error(400, "X2Go viewer is not open."),
                 Err(error) => return api_error(400, error),
             };
-            return Self::input_reply(input.send_desktop_input(event).await);
+            return match target {
+                X2GoInputTarget::KDrive(input) => Self::input_reply(input.send_desktop_input(event).await),
+                X2GoInputTarget::NxBrowser(handle) => {
+                    let ops = match sshboss_proto::nx_input::nx_input_ops(&event) {
+                        Ok(ops) => ops,
+                        Err(error) => return api_error(400, error),
+                    };
+                    match sshboss_platform::nx_viewer_backends::run_input(&handle.tools.xdotool, &handle.display, &handle.auth, &ops).await {
+                        Ok(()) => api_success(),
+                        Err(error) => {
+                            self.add_log(&format!("[NX] xdotool input failed: {error}"), "error");
+                            api_error(400, "NX viewer input could not be delivered.")
+                        }
+                    }
+                }
+            };
         }
         if let Some(geom) = body.get("geometry").and_then(Value::as_object) {
             let Some(width) = geom.get("width").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) else {
@@ -747,12 +919,15 @@ impl CommanderService {
                 Ok(pkt) => pkt,
                 Err(err) => return api_error(400, err),
             };
-            let input = match lookup_input() {
-                Ok(Some(input)) => input,
+            let target = match lookup_input() {
+                Ok(Some(target)) => target,
                 Ok(None) => return api_error(400, "X2Go viewer is not open."),
                 Err(error) => return api_error(400, error),
             };
-            return Self::input_reply(input.write(packet).await);
+            return match target {
+                X2GoInputTarget::KDrive(input) => Self::input_reply(input.write(packet).await),
+                X2GoInputTarget::NxBrowser(_) => api_error(400, "The NX browser viewer size is fixed when the session opens."),
+            };
         }
         // 41 bytes encode to exactly 56 base64 characters; cap before decoding.
         let Some(encoded) = body.get("data").and_then(Value::as_str).filter(|s| s.len() == 56) else {
@@ -763,12 +938,15 @@ impl CommanderService {
                 Some(packet) => packet,
                 None => return api_error(400, "Invalid KDrive input event."),
             };
-        let input = match lookup_input() {
-            Ok(Some(input)) => input,
+        let target = match lookup_input() {
+            Ok(Some(target)) => target,
             Ok(None) => return api_error(400, "X2Go viewer is not open."),
             Err(error) => return api_error(400, error),
         };
-        Self::input_reply(input.write(packet).await)
+        match target {
+            X2GoInputTarget::KDrive(input) => Self::input_reply(input.write(packet).await),
+            X2GoInputTarget::NxBrowser(_) => api_error(400, "The NX browser viewer takes structured input events."),
+        }
     }
 
     pub(crate) async fn x2go_clipboard(&self, body: Value) -> ApiReply {
@@ -780,19 +958,36 @@ impl CommanderService {
             None => 0,
             Some(value) => match value.as_u64() { Some(value @ 0..=1) => value as u32, _ => return api_error(400, "Invalid X2Go clipboard selection.") },
         };
-        let input = {
+        let target = {
             let state = self.state.lock().expect("state mutex");
             match state.x2go.get(&id).filter(|entry| body.get("generation").and_then(Value::as_str) == Some(entry.generation.as_str())) {
                 Some(entry) => match &entry.viewer {
-                    X2GoViewer::KDrive(bridge) => bridge.input(),
-                    X2GoViewer::Nx(_) => return api_error(400, "NX clipboard is handled inside the session by nxproxy; SSHBoss does not bridge it."),
+                    X2GoViewer::KDrive(bridge) => X2GoInputTarget::KDrive(bridge.input()),
+                    X2GoViewer::Nx(session) => match &session.viewer {
+                        Some(viewer) if viewer.allow_clipboard => X2GoInputTarget::NxBrowser(viewer.handle()),
+                        Some(_) => return api_error(400, "Clipboard bridging is not enabled for this NX session."),
+                        None => return api_error(400, "NX clipboard is handled inside the session by nxproxy; SSHBoss does not bridge it."),
+                    },
                 },
                 None => return api_error(400, "X2Go viewer is not open."),
             }
         };
-        match input.write_clipboard(selection, text).await {
-            Ok(()) => api_success(),
-            Err(error) => api_error(400, error),
+        match target {
+            X2GoInputTarget::KDrive(input) => match input.write_clipboard(selection, text).await {
+                Ok(()) => api_success(),
+                Err(error) => api_error(400, error),
+            },
+            X2GoInputTarget::NxBrowser(handle) => {
+                match sshboss_platform::nx_viewer_backends::clipboard_write(&handle.tools.xclip, &handle.display, &handle.auth, selection, text).await {
+                    Ok(()) => {
+                        if let Ok(mut written) = handle.written.lock() {
+                            written[selection as usize] = Some(text.to_string());
+                        }
+                        api_success()
+                    }
+                    Err(error) => api_error(400, format!("NX clipboard write failed: {error}")),
+                }
+            }
         }
     }
 

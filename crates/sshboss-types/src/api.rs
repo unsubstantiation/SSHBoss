@@ -218,6 +218,10 @@ pub struct HostCapabilitiesResponse {
     pub ssh_agent: bool,
     /// A local nxproxy binary is available for NX (nxagent) X2Go sessions.
     pub nx3: bool,
+    /// The NX browser viewer tools (Xvfb, xwd, xdotool, xclip) are
+    /// available, so NX sessions can render into the page instead of a
+    /// native nxproxy window.
+    pub nx_viewer: bool,
     pub biometrics: bool,
 }
 

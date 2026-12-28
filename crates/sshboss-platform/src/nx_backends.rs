@@ -60,7 +60,7 @@ fn resolve_nxproxy(
 }
 
 #[cfg(not(windows))]
-fn find_on_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(program: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(program);
@@ -84,7 +84,7 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn find_on_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(program: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
@@ -176,7 +176,20 @@ impl NxProxySession {
         args: &[String],
         log: Arc<dyn Fn(String) + Send + Sync>,
     ) -> std::io::Result<Self> {
+        Self::spawn_with_environment(program, args, &[], log)
+    }
+
+    /// Same as [`Self::spawn`] with explicit environment overrides (the NX
+    /// browser viewer points nxproxy at a private Xvfb display through
+    /// `DISPLAY`/`XAUTHORITY` instead of this host's X server).
+    pub fn spawn_with_environment(
+        program: &Path,
+        args: &[String],
+        environment: &[(String, String)],
+        log: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> std::io::Result<Self> {
         let mut command = Command::new(program);
+        command.envs(environment.iter().map(|(key, value)| (key.as_str(), value.as_str())));
         command
             .args(args)
             .stdin(std::process::Stdio::null())

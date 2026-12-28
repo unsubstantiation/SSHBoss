@@ -178,7 +178,9 @@ impl GuardedKDriveSession {
 /// and selections only when `allow_clipboard` is explicitly enabled. The caller
 /// must keep this stream ordered and bound the number of queued replies. Screen
 /// contents are sensitive: do not log the JSON or send it to another session.
-/// Rootless windows and UDP fail closed.
+/// Rootless window updates, UDP sideband notifications, and repeated
+/// server-version announcements are ignored (the main-image frames keep
+/// arriving over this channel).
 pub fn viewer_message(
     message: Message,
     allow_clipboard: bool,
@@ -248,11 +250,13 @@ pub fn viewer_message(
         Message::Disconnect => json!({"type": "disconnect"}),
         // UDP is an optional acceleration sideband; frames keep arriving
         // over this TCP channel whether or not the server opens it, so an
-        // open/failed notification must not end the session.
-        Message::UdpOpen | Message::UdpFailed => return Ok(None),
-        Message::WindowUpdate(_) | Message::ServerVersion(_) => {
-            return Err(ProtoError::Transport("Unsupported KDrive viewer message.".into()));
-        }
+        // open/failed notification must not end the session. Window updates
+        // describe rootless windows this viewer does not composite; the
+        // main-image frames keep arriving over the same channel, so they
+        // are ignored rather than ending the session. A repeated server
+        // version announcement is likewise informational only.
+        Message::UdpOpen | Message::UdpFailed | Message::WindowUpdate(_)
+        | Message::ServerVersion(_) => return Ok(None),
     };
     Ok(Some(result))
 }
@@ -292,10 +296,10 @@ impl KDriveReader {
         let mut incoming = [0u8; 8192];
         loop {
             match self.decoder.next_message() {
-                Ok(Some(Message::ServerVersion(_))) => {
-                    self.closed = true;
-                    return Err(ProtoError::Transport("Unexpected KDrive version message.".into()));
-                }
+                // A repeated version announcement after the handshake is
+                // informational (the reference client logs it and carries
+                // on); it must not end an otherwise healthy stream.
+                Ok(Some(Message::ServerVersion(_))) => continue,
                 Ok(Some(message)) => {
                     if matches!(&message, Message::Disconnect) { self.closed = true; }
                     return Ok(message);
@@ -541,10 +545,10 @@ mod handshake_tests {
             compressed_size: 0, total: 1, data: vec![42] };
         assert!(viewer_message(Message::Selection(selection), false).unwrap().is_none());
         assert!(viewer_message(Message::DemandSelection(0), false).unwrap().is_none());
-        assert!(viewer_message(Message::WindowUpdate(vec![]), false).is_err());
-        // UDP sideband notifications are optional acceleration hints: the
-        // TCP channel carries every frame either way, so they are ignored
-        // rather than ending the session.
+        // UDP sideband notifications and rootless window updates are
+        // optional hints: the TCP channel carries every main-image frame
+        // either way, so they are ignored rather than ending the session.
+        assert!(viewer_message(Message::WindowUpdate(vec![]), false).unwrap().is_none());
         assert!(viewer_message(Message::UdpOpen, false).unwrap().is_none());
         assert!(viewer_message(Message::UdpFailed, false).unwrap().is_none());
     }
@@ -583,15 +587,23 @@ mod handshake_tests {
     }
 
     #[tokio::test]
-    async fn malformed_and_duplicate_version_messages_fail_closed() {
-        for header in [server_header(5, 8), server_header(0xffffffff, 0)] {
-            let (client, mut server) = tokio::io::duplex(1024);
-            let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
-            let (mut reader, _writer) = channel.into_halves();
-            server.write_all(&header).await.unwrap();
-            assert!(reader.next_message().await.is_err());
-            assert!(reader.next_message().await.is_err());
-        }
+    async fn duplicate_version_messages_are_skipped_and_malformed_input_fails_closed() {
+        // A repeated ServerVersion after the handshake is informational: the
+        // reader skips it and delivers the following message.
+        let (client, mut server) = tokio::io::duplex(1024);
+        let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
+        let (mut reader, _writer) = channel.into_halves();
+        server.write_all(&server_header(5, 8)).await.unwrap();
+        server.write_all(&server_header(9, 0)).await.unwrap();
+        assert!(matches!(reader.next_message().await.unwrap(), Message::Keepalive));
+
+        // Malformed wire data still closes the reader permanently.
+        let (client, mut server) = tokio::io::duplex(1024);
+        let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
+        let (mut reader, _writer) = channel.into_halves();
+        server.write_all(&server_header(0xffffffff, 0)).await.unwrap();
+        assert!(reader.next_message().await.is_err());
+        assert!(reader.next_message().await.is_err());
     }
 
     #[tokio::test]

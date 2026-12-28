@@ -35,12 +35,15 @@ ironrdp-rdpdr = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5
 ironrdp-rdpdr-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
 ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
 ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
+# Native audio output (CPAL; AAudio on Android). Playback is available on
+# desktop and Android alike.
+cpal = { version = "0.17", optional = true }
+ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", optional = true }
 
-# Native audio devices (CPAL) are desktop-only in this build; other targets
-# negotiate RDPSND with a logging no-op backend instead of failing to link.
+# Microphone capture (MS-RDPEAI over CPAL input) is desktop-only in this
+# build; it is never attached on Android.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ironrdp-rdpsnd-native = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["capture"], optional = true }
-cpal = { version = "0.17", optional = true }
 
 # The SAF bridge is compiled everywhere so a desktop host can test the
 # `content://` paths against a mock bridge; its file operations are POSIX.

@@ -718,6 +718,11 @@ test('host capabilities are parsed from the Rust-owned contract, never inferred 
   assert.equal(android.nx3, false, 'nxproxy sessions stay unwired on android');
   assert.equal(hostDifferenceReason('nx3', linux), null);
   assert.match(hostDifferenceReason('nx3', android) ?? '', /nxproxy/);
+  assert.equal(linux.nxViewer, true, 'NX browser viewer tools are wired on linux');
+  assert.equal(windows.nxViewer, false, 'NX browser viewer stays off windows');
+  assert.equal(android.nxViewer, false, 'NX browser viewer stays off android');
+  assert.equal(hostDifferenceReason('nxViewer', linux), null);
+  assert.match(hostDifferenceReason('nxViewer', android) ?? '', /Xvfb/);
   assert.equal(hostDifferenceReason('desktopLaunchers', android), null);
   assert.equal(hostDifferenceReason('terminal', android), null);
 
@@ -1404,7 +1409,7 @@ test('the shared page has no static inline event attributes and registers every 
     'synchronization, editor, search, and custom-command actions use delegated listeners');
   const clickActions = [...doc.querySelectorAll('[data-click-action]')]
     .map(element => element.getAttribute('data-click-action'));
-  assert.equal(clickActions.length, 267,
+  assert.equal(clickActions.length, 270,
     'the migrated action attributes have stable delegated names');
   for (const action of new Set(clickActions)) {
     assert.ok(appTs.includes(`'${action}':`), `click action ${action} has a registered callback`);

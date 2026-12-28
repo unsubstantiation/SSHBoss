@@ -130,7 +130,9 @@ pub fn encode_control_event(kind: KDriveControlEvent) -> [u8; CLIENT_EVENT_SIZE]
 /// Structured desktop input event captured from a focused viewer surface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DesktopInputEvent {
-    /// Committed Unicode text. KDrive does not support this event.
+    /// Committed Unicode text. KDrive translates ASCII printable text to
+    /// XKB key events on the US layout (see `text_keycode`); other
+    /// characters are rejected.
     Text { text: String },
     Key {
         code: String,
@@ -429,6 +431,53 @@ fn lock_for_code(code: &str) -> Option<Modifier> {
 
 const BUTTONS: [u32; 5] = [1, 2, 3, 8, 9];
 
+/// Maps one ASCII printable character to its US-layout XKB keycode and the
+/// extra modifier bit the key event must carry (0, Shift=1). Returns `None`
+/// for characters outside the US layout; the translator rejects those
+/// rather than guessing a key.
+fn text_keycode(ch: char) -> Option<(u32, u32)> {
+    const SHIFT: u32 = 1;
+    Some(match ch {
+        ' ' => (65, 0),
+        'a' => (38, 0), 'b' => (56, 0), 'c' => (54, 0), 'd' => (40, 0),
+        'e' => (26, 0), 'f' => (41, 0), 'g' => (42, 0), 'h' => (43, 0),
+        'i' => (31, 0), 'j' => (44, 0), 'k' => (45, 0), 'l' => (46, 0),
+        'm' => (58, 0), 'n' => (57, 0), 'o' => (32, 0), 'p' => (33, 0),
+        'q' => (24, 0), 'r' => (27, 0), 's' => (39, 0), 't' => (28, 0),
+        'u' => (30, 0), 'v' => (55, 0), 'w' => (25, 0), 'x' => (53, 0),
+        'y' => (29, 0), 'z' => (52, 0),
+        'A' => (38, SHIFT), 'B' => (56, SHIFT), 'C' => (54, SHIFT), 'D' => (40, SHIFT),
+        'E' => (26, SHIFT), 'F' => (41, SHIFT), 'G' => (42, SHIFT), 'H' => (43, SHIFT),
+        'I' => (31, SHIFT), 'J' => (44, SHIFT), 'K' => (45, SHIFT), 'L' => (46, SHIFT),
+        'M' => (58, SHIFT), 'N' => (57, SHIFT), 'O' => (32, SHIFT), 'P' => (33, SHIFT),
+        'Q' => (24, SHIFT), 'R' => (27, SHIFT), 'S' => (39, SHIFT), 'T' => (28, SHIFT),
+        'U' => (30, SHIFT), 'V' => (55, SHIFT), 'W' => (25, SHIFT), 'X' => (53, SHIFT),
+        'Y' => (29, SHIFT), 'Z' => (52, SHIFT),
+        '1' => (10, 0), '!' => (10, SHIFT),
+        '2' => (11, 0), '@' => (11, SHIFT),
+        '3' => (12, 0), '#' => (12, SHIFT),
+        '4' => (13, 0), '$' => (13, SHIFT),
+        '5' => (14, 0), '%' => (14, SHIFT),
+        '6' => (15, 0), '^' => (15, SHIFT),
+        '7' => (16, 0), '&' => (16, SHIFT),
+        '8' => (17, 0), '*' => (17, SHIFT),
+        '9' => (18, 0), '(' => (18, SHIFT),
+        '0' => (19, 0), ')' => (19, SHIFT),
+        '-' => (20, 0), '_' => (20, SHIFT),
+        '=' => (21, 0), '+' => (21, SHIFT),
+        '[' => (34, 0), '{' => (34, SHIFT),
+        ']' => (35, 0), '}' => (35, SHIFT),
+        ';' => (47, 0), ':' => (47, SHIFT),
+        '\'' => (48, 0), '"' => (48, SHIFT),
+        '`' => (49, 0), '~' => (49, SHIFT),
+        '\\' => (51, 0), '|' => (51, SHIFT),
+        ',' => (59, 0), '<' => (59, SHIFT),
+        '.' => (60, 0), '>' => (60, SHIFT),
+        '/' => (61, 0), '?' => (61, SHIFT),
+        _ => return None,
+    })
+}
+
 /// Stateful translator from ordered [`DesktopInputEvent`]s to KDrive wire packets and barriers.
 #[derive(Debug)]
 pub struct KDriveInputTranslator {
@@ -513,7 +562,30 @@ impl KDriveInputTranslator {
     ) -> Result<Vec<KDriveInputAction>, &'static str> {
         let mut out = Vec::new();
         match input {
-            DesktopInputEvent::Text { .. } => return Err("KDrive text input is not supported."),
+            DesktopInputEvent::Text { text } => {
+                // Each character becomes a key down/up pair carrying the
+                // current held-modifier mask plus the character's own shift
+                // bit. The mask is per-event on the wire, so no separate
+                // shift packets are needed and held state is untouched.
+                // Validate the whole string first so an unsupported
+                // character cannot leave partial packets or mutated
+                // translator state behind.
+                let mut strokes = Vec::with_capacity(text.len());
+                for ch in text.chars() {
+                    strokes.push(
+                        text_keycode(ch)
+                            .ok_or("KDrive text input contains an unsupported character.")?,
+                    );
+                }
+                self.pending_tap = None;
+                for (keycode, extra) in strokes {
+                    let mask = self.mask() | extra;
+                    out.push(KDriveInputAction::Packet(encode_key_event(true, mask, keycode)?));
+                    out.push(KDriveInputAction::Packet(encode_key_event(false, mask, keycode)?));
+                    self.sent_mask = mask;
+                }
+                Ok(out)
+            }
             DesktopInputEvent::Key {
                 code,
                 down,
@@ -1073,6 +1145,47 @@ mod tests {
         assert_eq!(
             unpack(&us.translate(&key("Delete", true)).unwrap()),
             vec![Unpacked::Packet([2, 12, 119])]
+        );
+    }
+
+    #[test]
+    fn unicode_text_translates_to_us_layout_key_events() {
+        let mut t = KDriveInputTranslator::new(KDriveInputOptions::default());
+        let text = |s: &str| DesktopInputEvent::Text { text: s.to_string() };
+        // Lowercase letters carry no shift; uppercase adds the shift bit.
+        assert_eq!(
+            unpack(&t.translate(&text("aA")).unwrap()),
+            vec![
+                Unpacked::Packet([2, 0, 38]),
+                Unpacked::Packet([3, 0, 38]),
+                Unpacked::Packet([2, 1, 38]),
+                Unpacked::Packet([3, 1, 38]),
+            ]
+        );
+        // Digits and shifted symbols share keycodes.
+        assert_eq!(
+            unpack(&t.translate(&text("1!")).unwrap()),
+            vec![
+                Unpacked::Packet([2, 0, 10]),
+                Unpacked::Packet([3, 0, 10]),
+                Unpacked::Packet([2, 1, 10]),
+                Unpacked::Packet([3, 1, 10]),
+            ]
+        );
+        // Held modifiers combine with the character's own shift bit.
+        t.translate(&key("ControlLeft", true)).unwrap();
+        assert_eq!(
+            unpack(&t.translate(&text("b")).unwrap()),
+            vec![Unpacked::Packet([2, 4, 56]), Unpacked::Packet([3, 4, 56])]
+        );
+        // Characters outside the US layout are rejected, not guessed.
+        assert!(t.translate(&text("é")).is_err());
+        assert!(t.translate(&text("中")).is_err());
+        // JSON parsing still bounds text length and rejects control chars.
+        assert!(DesktopInputEvent::from_json(&json!({"type": "text", "text": "hi\n"})).is_err());
+        assert_eq!(
+            DesktopInputEvent::from_json(&json!({"type": "text", "text": "Hi!"})).unwrap(),
+            text("Hi!")
         );
     }
 }

@@ -3,7 +3,7 @@
 use std::time::Duration;
 use std::sync::Arc;
 use sshboss_proto::rdp_connector::{
-    desktop_config, negotiate_with_channels, NegotiateFailure, RdpChannelOptions, RdpConnection,
+    desktop_config, negotiate_with_channels, NegotiateFailure, RdpChannelOptions, RdpConnection, RdpUdpRequest,
 };
 use sshboss_proto::rdp_input::RdpInputTranslator;
 use sshboss_proto::rdp_session::{RdpSession, RdpUpdate};
@@ -38,7 +38,14 @@ async fn connect(host: &str, ca: Option<&[u8]>, tls_only: bool) -> Result<RdpCon
     let stream = rdp_transport::connect(host, 3389, RdpRoute::Direct, Duration::from_secs(10)).await?;
     let mut config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     if tls_only { config.enable_tls = true; config.enable_credssp = false; config.autologon = true; }
-    negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, ca, Duration::from_secs(60)).await
+    negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, false, None, ca, Duration::from_secs(60)).await
+}
+
+async fn connect_rdstls(host: &str, ca: Option<&[u8]>) -> Result<RdpConnection, NegotiateFailure> {
+    let stream = rdp_transport::connect(host, 3389, RdpRoute::Direct, Duration::from_secs(10)).await?;
+    let mut config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
+    config.enable_tls = true; config.enable_credssp = false; config.autologon = true;
+    negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, ca, Duration::from_secs(60)).await
 }
 
 #[tokio::test]
@@ -49,6 +56,17 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     assert!(connect("127.0.0.1", None, true).await.is_err(), "untrusted server must fail");
     assert!(connect("localhost", Some(&ca), true).await.is_err(), "wrong hostname must fail");
     assert!(connect("127.0.0.1", Some(&ca), false).await.is_err(), "NLA must not downgrade to TLS");
+    // RDSTLS initiation: xrdp does not select RDSTLS, so the attempt must
+    // be refused rather than silently downgraded to plain TLS. If a future
+    // fixture server does select RDSTLS, the connection must report it.
+    match connect_rdstls("127.0.0.1", Some(&ca)).await {
+        Ok(connection) => {
+            assert_eq!(connection.result.selected_protocol, ironrdp_pdu::nego::SecurityProtocol::RDSTLS,
+                "RDSTLS initiation connected without RDSTLS selected");
+            drop(connection);
+        }
+        Err(_) => {}
+    }
     let connection = connect("127.0.0.1", Some(&ca), true).await.expect("verified TLS-only xrdp connection");
     let mut session = RdpSession::new(connection);
     let mut saw_frame = false;
@@ -111,12 +129,12 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     let ssh_stream = rdp_transport::connect("localhost", 3389, RdpRoute::Ssh(jump.clone()), Duration::from_secs(10)).await.expect("open SSH channel to xrdp");
     let mut tls_config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     tls_config.enable_tls = true; tls_config.enable_credssp = false; tls_config.autologon = true;
-    assert!(negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, Some(&ca), Duration::from_secs(30)).await.is_err(),
+    assert!(negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, false, None, Some(&ca), Duration::from_secs(30)).await.is_err(),
         "SSH must not replace the RDP certificate identity");
     let ssh_stream = rdp_transport::connect("127.0.0.1", 3389, RdpRoute::Ssh(jump.clone()), Duration::from_secs(10)).await.expect("open verified SSH channel to xrdp");
     let mut tls_config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
     tls_config.enable_tls = true; tls_config.enable_credssp = false; tls_config.autologon = true;
-    let connection = negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS over SSH to xrdp");
+    let connection = negotiate_with_channels(ssh_stream, tls_config, &RdpChannelOptions::desktop_only(), None, false, None, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS over SSH to xrdp");
     let mut session = RdpSession::new(connection);
     let frame = match tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -144,7 +162,12 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     let mut egfx_channels = RdpChannelOptions::desktop_only();
     egfx_channels.egfx = true;
     let egfx_stream = rdp_transport::connect("127.0.0.1", 3389, RdpRoute::Direct, Duration::from_secs(10)).await.expect("open EGFX resize-phase stream");
-    let connection = negotiate_with_channels(egfx_stream, egfx_config, &egfx_channels, None, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS EGFX connection");
+    // Advertise the reliable-UDP multitransport sideband on this direct
+    // route: xrdp does not implement RDPEUDP, so it must either ignore the
+    // advertisement or decline the bootstrap — either way the connection
+    // and EGFX frames flow over TCP.
+    let multitransport = egfx_stream.peer_addr().map(|peer| RdpUdpRequest { peer, server_name: "127.0.0.1".into() });
+    let connection = negotiate_with_channels(egfx_stream, egfx_config, &egfx_channels, None, false, multitransport, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS EGFX connection");
     let mut session = RdpSession::new(connection);
     let mut translator = RdpInputTranslator::default();
     let mut pointer_sent = false;
@@ -184,4 +207,47 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     assert!(saw_resized_frame, "xrdp never sent a frame at the resized desktop size");
     drop(session);
     jump.disconnect().await.expect("disconnect SSH jump");
+}
+
+/// Opt-in interop against a real Microsoft RDP server (the Windows CI
+/// fixture in windows-rdp-integration.yml). Unlike the xrdp fixture this
+/// exercises a production server stack: verified TLS (the fixture
+/// exports its server certificate as the CA), capability exchange, and
+/// first frames at the requested desktop size. Gated on
+/// SSHBOSS_RDP_WINDOWS_HOST so ordinary runs skip it.
+#[tokio::test]
+async fn windows_rdp_verified_tls_frames() {
+    let Some(host) = std::env::var_os("SSHBOSS_RDP_WINDOWS_HOST") else { return; };
+    let user = std::env::var("SSHBOSS_RDP_WINDOWS_USER").expect("windows fixture user");
+    let password = std::env::var("SSHBOSS_RDP_WINDOWS_PASSWORD").expect("windows fixture password");
+    let path = std::path::PathBuf::from(std::env::var_os("SSHBOSS_RDP_CA").expect("windows fixture CA path"));
+    let ca = std::fs::read(&path).expect("read windows fixture CA");
+    let stream = rdp_transport::connect(&host.to_string_lossy(), 3389, RdpRoute::Direct, Duration::from_secs(10))
+        .await.expect("open stream to windows RDP");
+    let mut config = desktop_config(user, password, None, 800, 600);
+    config.enable_tls = true;
+    config.enable_credssp = false;
+    config.autologon = true;
+    let connection = negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, false, None, Some(&ca), Duration::from_secs(60))
+        .await.expect("verified TLS connection to windows RDP");
+    let mut session = RdpSession::new(connection);
+    let mut saw_frame = false;
+    let result = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            tokio::select! {
+                packet = session.read_packet() => match session.process_packet(packet.expect("read windows graphics")).await.expect("process windows graphics") {
+                    RdpUpdate::Frame(frame) => {
+                        assert_eq!((frame.width, frame.height), (800, 600));
+                        saw_frame = true;
+                        break;
+                    }
+                    RdpUpdate::Closed => panic!("windows RDP closed before its first frame"),
+                    RdpUpdate::NoFrame => {}
+                },
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
+    }).await;
+    assert!(result.is_ok() && saw_frame, "timed out waiting for a windows RDP frame");
+    drop(session);
 }

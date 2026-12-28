@@ -22,19 +22,21 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub async fn upgrade_rdp(
     stream: crate::rdp_transport::RdpStream,
     additional_ca: Option<&[u8]>,
-) -> Result<(TlsStream<crate::rdp_transport::RdpStream>, Vec<u8>), ProtoError> {
+) -> Result<(TlsStream<crate::rdp_transport::RdpStream>, Vec<u8>, Vec<u8>), ProtoError> {
     let server_name = stream.server_name().to_string();
     upgrade(stream, &server_name, additional_ca).await
 }
 
 /// Upgrade an RDP stream using chain and hostname verification. `additional_ca`
 /// is an optional PEM CA bundle; it never disables verification. The returned
-/// public key is the certificate's byte-aligned subjectPublicKey, for CredSSP.
+/// public key is the certificate's byte-aligned subjectPublicKey, for CredSSP;
+/// the third value is the leaf certificate's DER encoding (used to pin the
+/// multitransport UDP sideband to this very certificate).
 pub async fn upgrade<S>(
     stream: S,
     destination_name: &str,
     additional_ca: Option<&[u8]>,
-) -> Result<(TlsStream<S>, Vec<u8>), ProtoError>
+) -> Result<(TlsStream<S>, Vec<u8>, Vec<u8>), ProtoError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -71,7 +73,8 @@ where
         .and_then(|chain| chain.first())
         .ok_or_else(|| ProtoError::Transport("RDP server did not provide a certificate.".to_string()))?;
     let public_key = tls::subject_public_key_bytes(certificate.as_ref())?.to_vec();
-    Ok((stream, public_key))
+    let leaf_der = certificate.as_ref().to_vec();
+    Ok((stream, public_key, leaf_der))
 }
 
 #[cfg(test)]
@@ -85,7 +88,8 @@ mod tests {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let acceptor = TlsAcceptor::from(Arc::clone(&pki.server_config));
         let (result, accepted) = tokio::join!(upgrade(client, "localhost", Some(&pki.ca_cert_pem)), acceptor.accept(server));
-        let (_, public_key) = result.expect("trusted server and matching name");
+        let (_, public_key, leaf_der) = result.expect("trusted server and matching name");
+        assert!(!leaf_der.is_empty(), "leaf certificate DER is returned for multitransport pinning");
         assert!(accepted.is_ok());
         assert_eq!(public_key.len(), 65);
         assert_eq!(public_key[0], 4); // uncompressed P-256 public key

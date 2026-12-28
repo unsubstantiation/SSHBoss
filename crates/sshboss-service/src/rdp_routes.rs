@@ -3,7 +3,7 @@
 use super::*;
 use std::time::Duration;
 use sshboss_proto::rdp_connector::{
-    apply_desktop_options, desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping,
+    apply_desktop_options, desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping, RdpUdpRequest,
     MAX_RDP_PIXELS,
 };
 use sshboss_proto::remote_desktop::DesktopOptions;
@@ -268,6 +268,11 @@ impl CommanderService {
                         config.enable_credssp = false;
                         config.autologon = true;
                     }
+                    RdpSecurityMode::Rdstls => {
+                        config.enable_tls = true;
+                        config.enable_credssp = false;
+                        config.autologon = true;
+                    }
                     RdpSecurityMode::Standard => {
                         config.enable_tls = false;
                         config.enable_credssp = false;
@@ -281,7 +286,20 @@ impl CommanderService {
                 if let Some(program) = &remote_app_program {
                     sshboss_proto::rdp_connector::apply_remote_app(&mut config, program);
                 }
-                match negotiate_with_channels(stream, config, &channels, redirect.as_ref(), ca.as_deref(), NEGOTIATE_TIMEOUT).await {
+                // The reliable-UDP sideband dials the primary connection's
+                // exact TCP peer, so it is offered only on direct routes with
+                // a TLS-protected primary (never over an SSH channel, never
+                // under unencrypted standard RDP security). The connector
+                // additionally requires an attached dynamic-channel container.
+                let multitransport = if ssh.is_none() && security_mode != RdpSecurityMode::Standard {
+                    stream.peer_addr().map(|peer| RdpUdpRequest {
+                        peer,
+                        server_name: stream.server_name().to_owned(),
+                    })
+                } else {
+                    None
+                };
+                match negotiate_with_channels(stream, config, &channels, redirect.as_ref(), security_mode == RdpSecurityMode::Rdstls, multitransport, ca.as_deref(), NEGOTIATE_TIMEOUT).await {
                     Ok(connection) => return Ok((connection, redirects_followed, current_host)),
                     Err(NegotiateFailure::Redirected(next)) => {
                         if redirects_followed >= MAX_REDIRECTS {
@@ -516,6 +534,7 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
 enum RdpSecurityMode {
     Credssp,
     Tls,
+    Rdstls,
     Standard,
 }
 
@@ -524,6 +543,7 @@ impl RdpSecurityMode {
         match self {
             Self::Credssp => "nla",
             Self::Tls => "tls",
+            Self::Rdstls => "ext",
             Self::Standard => "rdp",
         }
     }
@@ -536,7 +556,7 @@ impl RdpSecurityMode {
                 "Standard RDP security is unencrypted: credentials and session traffic \
                  are not protected on this connection.",
             ),
-            Self::Credssp | Self::Tls => None,
+            Self::Credssp | Self::Tls | Self::Rdstls => None,
         }
     }
 }
@@ -544,9 +564,10 @@ impl RdpSecurityMode {
 /// Resolve the effective RDP security mode. `security` is the lowercased
 /// saved/per-open value; the legacy per-open `tls_only` flag applies only
 /// under auto or no value, and an explicit flag contradicting a named mode
-/// is a refusal, not a guess. RDSTLS (`ext`) initiation remains refused:
-/// the client library supports RDSTLS only for presenting a redirected
-/// connection's password blob, not as an initial connection mode.
+/// is a refusal, not a guess. RDSTLS (`ext`) initiation runs the connector's
+/// RDSTLS password-credentials exchange over TLS with a zero redirection
+/// GUID; it requires the TLS transport, so only an explicit `tls_only=false`
+/// contradicts it.
 fn resolve_rdp_security_mode(security: Option<&str>, tls_only: Option<bool>) -> Result<RdpSecurityMode, String> {
     match security {
         None | Some("auto") => Ok(if tls_only.unwrap_or(false) {
@@ -575,7 +596,13 @@ fn resolve_rdp_security_mode(security: Option<&str>, tls_only: Option<bool>) -> 
                 Ok(RdpSecurityMode::Standard)
             }
         }
-        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.".into()),
+        Some("ext") => {
+            if tls_only == Some(false) {
+                Err("RDP security 'ext' (RDSTLS) requires the TLS transport; the TLS-only compatibility flag being off conflicts with it.".into())
+            } else {
+                Ok(RdpSecurityMode::Rdstls)
+            }
+        }
         Some(other) => Err(format!("Invalid RDP security mode '{other}'.")),
     }
 }
@@ -616,7 +643,10 @@ mod tests {
         assert!(resolve_rdp_security_mode(Some("rdp"), Some(true)).is_err());
         assert!(RdpSecurityMode::Standard.warning().unwrap().contains("unencrypted"));
         assert_eq!(RdpSecurityMode::Standard.payload_name(), "rdp");
-        assert!(resolve_rdp_security_mode(Some("ext"), None).unwrap_err().contains("RDSTLS"));
+        assert_eq!(resolve_rdp_security_mode(Some("ext"), None), Ok(RdpSecurityMode::Rdstls));
+        assert_eq!(resolve_rdp_security_mode(Some("ext"), Some(true)), Ok(RdpSecurityMode::Rdstls));
+        assert!(resolve_rdp_security_mode(Some("ext"), Some(false)).unwrap_err().contains("RDSTLS"));
+        assert_eq!(RdpSecurityMode::Rdstls.payload_name(), "ext");
         assert!(resolve_rdp_security_mode(Some("bogus"), None).is_err());
     }
 
@@ -786,7 +816,7 @@ mod tests {
     async fn open_bounds_initial_desktop_dimensions_before_connecting() {
         let temp = tempfile::tempdir().unwrap();
         let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
-        for (width, height) in [(0, 768), (8193, 1), (1920, 1200)] {
+        for (width, height) in [(0, 768), (8193, 1), (4097, 4096)] {
             let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"example.invalid", "username":"u", "password":"secret", "width":width, "height":height
             }))).await;

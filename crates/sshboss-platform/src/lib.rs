@@ -53,6 +53,7 @@ pub mod harness_os;
 pub mod terminal;
 pub mod watcher;
 pub mod nx_backends;
+pub mod nx_viewer_backends;
 #[cfg(feature = "rdp-backends")]
 pub mod rdp_backends;
 pub mod audio_sink;

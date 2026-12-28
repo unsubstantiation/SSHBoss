@@ -254,6 +254,65 @@ struct NxViewerSession {
     proxy: sshboss_platform::nx_backends::NxProxySession,
     tunnel: sshboss_proto::x2go_transport::NxTunnelHandle,
     agent: sshboss_proto::x2go_control::X2GoAgentGuard,
+    /// Browser-viewer state when the desktop renders into a private Xvfb
+    /// display shown in the page; `None` keeps the native nxproxy window.
+    viewer: Option<NxBrowserViewer>,
+}
+
+/// Live NX browser-viewer state: the private display, its tools, the
+/// latest captured frame plus pending clipboard text, and the pump task
+/// filling them. The pump is aborted by `finish`; the Xvfb child dies
+/// with this struct.
+struct NxBrowserViewer {
+    display: String,
+    auth: std::path::PathBuf,
+    tools: sshboss_platform::nx_viewer_backends::NxViewerTools,
+    allow_clipboard: bool,
+    frames: Arc<Mutex<NxFrameState>>,
+    /// Texts this service wrote into each selection (index = viewer
+    /// selection), so the pump does not echo them back to the browser.
+    clipboard_written: Arc<Mutex<[Option<String>; 2]>>,
+    pump: tokio::task::JoinHandle<()>,
+    _xvfb: sshboss_platform::nx_viewer_backends::XvfbSession,
+}
+
+/// Clonable NX browser-viewer handles for the input and clipboard routes
+/// (the live session itself stays in the tab registry).
+#[derive(Clone)]
+struct NxViewerHandle {
+    display: String,
+    auth: std::path::PathBuf,
+    tools: sshboss_platform::nx_viewer_backends::NxViewerTools,
+    written: Arc<Mutex<[Option<String>; 2]>>,
+}
+
+/// Where an X2Go input/clipboard request goes: the KDrive bridge, or a
+/// browser-viewer NX display driven through the external X tools.
+enum X2GoInputTarget {
+    KDrive(x2go_bridge::X2GoInput),
+    NxBrowser(NxViewerHandle),
+}
+
+impl NxBrowserViewer {
+    fn handle(&self) -> NxViewerHandle {
+        NxViewerHandle {
+            display: self.display.clone(),
+            auth: self.auth.clone(),
+            tools: self.tools.clone(),
+            written: Arc::clone(&self.clipboard_written),
+        }
+    }
+}
+
+/// Latest captured frame and outbound selection state, filled by the
+/// pump task and drained by the poll route.
+struct NxFrameState {
+    sequence: u64,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    served: u64,
+    pending_selection: Option<(u32, String)>,
 }
 
 impl X2GoViewer {
@@ -270,9 +329,12 @@ impl X2GoViewer {
                 if suspend { bridge.suspend().await } else { bridge.close().await }
             }
             X2GoViewer::Nx(session) => {
-                let NxViewerSession { mut proxy, tunnel, agent } = *session;
+                let NxViewerSession { mut proxy, tunnel, agent, viewer } = *session;
                 proxy.terminate();
                 tunnel.abort();
+                if let Some(viewer) = viewer {
+                    viewer.pump.abort();
+                }
                 if suspend {
                     agent.suspend().await
                         .map_err(|_| "X2Go session suspend failed.")

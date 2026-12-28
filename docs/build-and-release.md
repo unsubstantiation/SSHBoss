@@ -65,7 +65,7 @@ Builds are not claimed to be reproducible bit for bit.
 
 | When | What runs |
 | --- | --- |
-| Pull request | Rust and interface tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications and the core crates on macOS, dependency audit |
+| Pull request | Rust and interface tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications, dependency audit |
 | Push to `master` | Linux and Windows builds with window tests, the signed Android APK, and the KDrive, xrdp and backup-portability tests |
 | Tag push, or started by hand | **Release** publishing (below); the manual Android emulator smoke ([Android](android.md)) |
 

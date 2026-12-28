@@ -1,0 +1,41 @@
+name: Windows RDP integration
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-rdp:
+    name: Windows RDP verified TLS interoperability
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-rdp-interop
+          cache-on-failure: true
+      # Compiled in a step of its own so the provision step's short bound
+      # measures only the fixture.
+      - name: Build the CI tooling
+        run: cargo build -q --locked -p sshboss-xtask
+      # The provisioner prints the CA path and fixture password as
+      # environment assignments on stdout; everything else goes to stderr.
+      - name: Provision disposable local Windows RDP
+        timeout-minutes: 5
+        run: ./target/debug/sshboss-xtask live-windows-rdp-provision >> "$GITHUB_ENV"
+      - name: Verify a verified-TLS frame from Windows RDP
+        timeout-minutes: 10
+        env:
+          SSHBOSS_RDP_WINDOWS_HOST: localhost
+          SSHBOSS_RDP_WINDOWS_USER: rdptest
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp windows_rdp_verified_tls_frames -- --nocapture

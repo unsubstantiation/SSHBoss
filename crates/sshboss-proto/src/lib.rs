@@ -25,6 +25,7 @@ pub mod kdrive_input;
 pub mod kdrive_wire;
 pub mod listing;
 pub mod mosh;
+pub mod nx_input;
 pub mod proxy;
 pub mod rdp_connector;
 pub mod rdp_input;

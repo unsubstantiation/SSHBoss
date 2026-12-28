@@ -138,23 +138,16 @@ where
     (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
 }
 
-/// The local audio playback backend for RDPSND: real device playback on
-/// desktop platforms, a discarding no-op where native audio is unavailable
-/// (the second return value reports which one was provided).
+/// The local audio playback backend for RDPSND: the native CPAL backend
+/// (AAudio on Android). The boolean reports that native playback was
+/// provided; it is kept for call-site logging.
 pub fn rdp_audio_playback_handler() -> (Box<dyn RdpsndClientHandler>, bool) {
-    #[cfg(not(target_os = "android"))]
-    {
-        (
-            Box::new(ironrdp_rdpsnd_native::cpal::RdpsndBackend::with_config(
-                ironrdp_rdpsnd_native::cpal::PlaybackConfig::default(),
-            )),
-            true,
-        )
-    }
-    #[cfg(target_os = "android")]
-    {
-        (Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend), false)
-    }
+    (
+        Box::new(ironrdp_rdpsnd_native::cpal::RdpsndBackend::with_config(
+            ironrdp_rdpsnd_native::cpal::PlaybackConfig::default(),
+        )),
+        true,
+    )
 }
 
 /// Whether microphone capture can be attempted on this platform.
@@ -169,11 +162,11 @@ pub struct RdpAudioCaptureListener {
     // Read only by the capture listener impl, which is compiled out on
     // Android (capture is unavailable there).
     #[allow(dead_code)]
-    dvc_tx: mpsc::Sender<Vec<SvcMessage>>,
+    dvc_tx: mpsc::Sender<(ironrdp_dvc::DynamicChannelId, Vec<SvcMessage>)>,
 }
 
 impl RdpAudioCaptureListener {
-    pub fn new(dvc_tx: mpsc::Sender<Vec<SvcMessage>>) -> Self {
+    pub fn new(dvc_tx: mpsc::Sender<(ironrdp_dvc::DynamicChannelId, Vec<SvcMessage>)>) -> Self {
         Self { dvc_tx }
     }
 }
@@ -195,8 +188,8 @@ impl ironrdp_dvc::DvcChannelListener for RdpAudioCaptureListener {
                     device: ironrdp_rdpsnd_native::DeviceSelector::Default,
                 },
             )),
-            Box::new(move |_channel_id, messages| {
-                if tx.try_send(messages).is_err() {
+            Box::new(move |channel_id, messages| {
+                if tx.try_send((channel_id, messages)).is_err() {
                     warn!("RDP capture packet dropped: the session queue is full or closed");
                 }
                 Ok(())

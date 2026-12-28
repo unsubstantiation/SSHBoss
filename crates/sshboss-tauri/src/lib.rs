@@ -119,6 +119,7 @@ impl TauriBridge {
             platform,
             bridges,
             sshboss_platform::nx_backends::find_nxproxy().is_some(),
+            sshboss_platform::nx_viewer_backends::viewer_available(),
         )
     }
 
@@ -167,6 +168,7 @@ fn host_capabilities_for(
     platform: HostPlatform,
     bridges: HostCapabilityBridges,
     nxproxy_available: bool,
+    nx_viewer_available: bool,
 ) -> HostCapabilitiesResponse {
     let android = platform == HostPlatform::Android;
     let desktop = matches!(platform, HostPlatform::Linux | HostPlatform::Windows);
@@ -186,6 +188,7 @@ fn host_capabilities_for(
             background_transfers: false,
             ssh_agent: false,
             nx3: false,
+            nx_viewer: false,
             biometrics: false,
         };
     }
@@ -205,6 +208,7 @@ fn host_capabilities_for(
         background_transfers: if android { foreground_transfers } else { desktop },
         ssh_agent: desktop,
         nx3: desktop && nxproxy_available,
+        nx_viewer: desktop && nxproxy_available && nx_viewer_available,
         // Every supported host registers a biometric bridge when it has one:
         // Android Keystore, Windows Hello, or fprintd. Whether a biometric is
         // enrolled is the runtime status, not this capability.
@@ -1227,11 +1231,13 @@ mod tests {
                 HostPlatform::Linux,
                 HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
                 true,
+                true,
             ),
             "windows": host_capabilities_for(
                 HostPlatform::Windows,
                 HostCapabilityBridges { biometrics: true, ..HostCapabilityBridges::default() },
                 true,
+                false,
             ),
             "android": host_capabilities_for(
                 HostPlatform::Android,
@@ -1241,6 +1247,7 @@ mod tests {
                     foreground_transfers: true,
                     biometrics: true,
                 },
+                false,
                 false,
             ),
         });
@@ -1253,6 +1260,7 @@ mod tests {
             let profile = host_capabilities_for(
                 platform,
                 HostCapabilityBridges::default(),
+                false,
                 false,
             );
             assert!(!profile.biometrics, "{platform:?} granted biometrics without a bridge");
@@ -1270,6 +1278,7 @@ mod tests {
                 biometrics: true,
             },
             true,
+            true,
         ))
         .unwrap();
         assert_eq!(profile["platform"], "unknown");
@@ -1286,6 +1295,7 @@ mod tests {
             "backgroundTransfers",
             "sshAgent",
             "nx3",
+            "nxViewer",
             "biometrics",
         ] {
             assert_eq!(profile[capability], false, "unknown host grants {capability}");
@@ -1314,6 +1324,7 @@ mod tests {
                 sshboss_platform::host_platform(),
                 registered,
                 sshboss_platform::nx_backends::find_nxproxy().is_some(),
+                sshboss_platform::nx_viewer_backends::viewer_available(),
             ))
             .unwrap()
         );

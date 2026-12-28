@@ -62,6 +62,7 @@ Subcommands:
   live-kdrive-install-desktop
   live-kdrive-provision
   live-rdp-provision
+  live-windows-rdp-provision
   check-windows-native-listeners --pid <PID> --config-dir <DIR> [--watch <SEC>]
   windows-symlink-probe
   windows-container-gui-smoke --binary <EXE>
@@ -483,7 +484,8 @@ fn run(args: &[String]) -> i32 {
         | "live-kdrive-install-server"
         | "live-kdrive-install-desktop"
         | "live-kdrive-provision"
-        | "live-rdp-provision" => result_to_code(live_fixtures::run_cli(sub, rest)),
+        | "live-rdp-provision"
+        | "live-windows-rdp-provision" => result_to_code(live_fixtures::run_cli(sub, rest)),
         "check-windows-native-listeners" => {
             result_to_code(windows_native_listeners::run_cli(rest))
         }

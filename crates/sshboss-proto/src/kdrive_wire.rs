@@ -332,9 +332,12 @@ impl Handshake {
 
     pub fn accept_version(&mut self, version: u16) -> Result<[u8; CLIENT_EVENT_SIZE], WireError> {
         if self.phase != Phase::AwaitVersion { return Err(WireError::InvalidHandshakeState); }
-        // Restrict the first implementation to feature versions 7 and 8;
-        // unknown versions must not silently change parsing rules.
-        if !(7..=8).contains(&version) {
+        // Feature versions below 7 predate message forms this decoder
+        // implements, so they are refused. Newer versions keep the same
+        // bounded message formats (the reference client likewise tolerates
+        // any newer server version); unknown message types still fail
+        // closed in the decoder rather than being silently reinterpreted.
+        if version < 7 {
             self.phase = Phase::Failed;
             return Err(WireError::UnsupportedServerVersion);
         }
@@ -405,9 +408,14 @@ mod tests {
         let _hello = old.hello(cookie).unwrap();
         assert_eq!(old.accept_version(6).unwrap_err(), WireError::UnsupportedServerVersion);
         assert_eq!(old.accept_version(8).unwrap_err(), WireError::InvalidHandshakeState);
+        // Feature versions 7 and newer are accepted; the bounded decoder
+        // (not the version number) decides what parses.
+        let mut seven = Handshake::new(2, 1).unwrap();
+        let _hello = seven.hello(cookie).unwrap();
+        assert!(seven.accept_version(7).is_ok());
         let mut future = Handshake::new(2, 1).unwrap();
         let _hello = future.hello(cookie).unwrap();
-        assert_eq!(future.accept_version(9).unwrap_err(), WireError::UnsupportedServerVersion);
+        assert!(future.accept_version(9).is_ok());
         let event = h.accept_version(8).unwrap();
         assert_eq!(&event[..13], &[7, 0, 0, 0, 0, 5, 208, 2, 0, 0, 5, 208, 2]);
         assert!(event[13..].iter().all(|byte| *byte == 0));

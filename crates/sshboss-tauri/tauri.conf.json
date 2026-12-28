@@ -9,7 +9,6 @@
   "bundle": {
     "active": true,
     "targets": [
-      "app",
       "deb",
       "appimage",
       "nsis"

@@ -8,6 +8,10 @@ use sshboss_xtask::repo_root;
 const PULL_REQUEST_WORKFLOW: &str = "pull-request-checks.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
 const ANDROID_EMULATOR_WORKFLOW: &str = "android-emulator.yml";
+// The Windows RDP lane is schedule-driven: a weekly fixture verification
+// evaluated on master HEAD (plus manual dispatch). It never runs on pull
+// requests, which is the property the trigger tests below exist to protect.
+const WINDOWS_RDP_WORKFLOW: &str = "windows-rdp-integration.yml";
 
 fn workflow_files(root: &Path) -> Vec<PathBuf> {
     let dir = root.join(".github/workflows");
@@ -189,7 +193,7 @@ fn test_every_workflow_can_be_started_by_hand() {
 fn test_every_workflow_runs_only_on_master_commits_not_pull_requests() {
     for path in workflow_files(&repo_root()) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == PULL_REQUEST_WORKFLOW || name == RELEASE_WORKFLOW || name == ANDROID_EMULATOR_WORKFLOW {
+        if name == PULL_REQUEST_WORKFLOW || name == RELEASE_WORKFLOW || name == ANDROID_EMULATOR_WORKFLOW || name == WINDOWS_RDP_WORKFLOW {
             continue;
         }
         let text = sshboss_xtask::read_text_lf(&path).unwrap();
