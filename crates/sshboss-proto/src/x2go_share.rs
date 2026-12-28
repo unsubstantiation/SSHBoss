@@ -32,9 +32,6 @@ use russh::server::{
     VerifiedPublicKey,
 };
 use russh::{Channel as RusshChannel, ChannelStream};
-use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
-};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::ssh::SshConnection;
@@ -690,9 +687,9 @@ impl russh::server::Handler for FsSession {
             };
             match channel {
                 Some(channel) => {
-                    let handler = FsSftpHandler::new(self.roots.clone());
+                    let fs = FsSftp::new(self.roots.clone());
                     session.channel_success(channel_id)?;
-                    russh_sftp::server::run(channel.into_stream(), handler).await;
+                    serve_sftp_stream(channel.into_stream(), fs).await;
                 }
                 None => session.channel_failure(channel_id)?,
             }
@@ -703,99 +700,102 @@ impl russh::server::Handler for FsSession {
     }
 }
 
-/// Filesystem-backed SFTP handler confined to the shared roots. `sshfs`
+/// Filesystem-backed SFTP core confined to the shared roots. `sshfs`
 /// sends full remote paths (its mount source prefix plus the FUSE path),
 /// so a request is served only when its normalized form falls under a
 /// shared root; a mount-root-relative request is also tolerated when
-/// exactly one root exists. Anything else is refused.
-struct FsSftpHandler {
+/// exactly one root exists. Anything else is refused. The packet layer
+/// below (`serve_sftp_stream`) speaks SFTPv3 onto these operations; the
+/// work is synchronous local file I/O, which is fine at sshfs's request
+/// sizes and keeps the door closed on any extra dependency.
+struct FsSftp {
     roots: Vec<SharedRoot>,
     files: HashMap<String, std::fs::File>,
-    dirs: HashMap<String, VecDeque<File>>,
+    dirs: HashMap<String, VecDeque<DirEntry>>,
     next_handle: u64,
 }
 
-impl FsSftpHandler {
-    fn new(roots: Vec<SharedRoot>) -> Self {
-        Self {
-            roots,
-            files: HashMap::new(),
-            dirs: HashMap::new(),
-            next_handle: 0,
-        }
-    }
+/// SFTP reply status codes (draft-ietf-secsh-filexfer-02 section 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SftpStatusCode {
+    Ok = 0,
+    Eof = 1,
+    NoSuchFile = 2,
+    PermissionDenied = 3,
+    Failure = 4,
+    BadMessage = 5,
+    OpUnsupported = 8,
+}
 
-    fn fresh_handle(&mut self) -> String {
-        self.next_handle += 1;
-        format!("h{}", self.next_handle)
-    }
-
-    /// Resolves a requested remote path to a local path plus its canonical
-    /// remote string (for `realpath` replies).
-    fn resolve(&self, requested: &str) -> Result<(PathBuf, String), StatusCode> {
-        let normalized = normalize_remote_path(requested);
-        for root in &self.roots {
-            if let Some(pair) = root.resolve(&normalized) {
-                return Ok(pair);
-            }
+impl SftpStatusCode {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Ok => "Ok",
+            Self::Eof => "End of file",
+            Self::NoSuchFile => "No such file",
+            Self::PermissionDenied => "Permission denied",
+            Self::Failure => "Failure",
+            Self::BadMessage => "Bad message",
+            Self::OpUnsupported => "Operation unsupported",
         }
-        if self.roots.len() == 1 {
-            let root = &self.roots[0];
-            let mut local = root.local.clone();
-            for segment in normalized.split('/').filter(|s| !s.is_empty()) {
-                local.push(segment);
-            }
-            let canonical = if normalized == "/" {
-                root.remote.clone()
-            } else {
-                format!("{}{}", root.remote, normalized)
-            };
-            return Ok((local, canonical));
-        }
-        Err(StatusCode::NoSuchFile)
     }
 }
 
-fn ok_status(id: u32) -> Status {
-    Status {
-        id,
-        status_code: StatusCode::Ok,
-        error_message: "Ok".to_string(),
-        language_tag: "en-US".to_string(),
-    }
-}
-
-fn io_status_code(error: &io::Error) -> StatusCode {
+fn io_status_code(error: &io::Error) -> SftpStatusCode {
     match error.kind() {
-        io::ErrorKind::NotFound => StatusCode::NoSuchFile,
-        io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
-        io::ErrorKind::AlreadyExists => StatusCode::Failure,
-        _ => StatusCode::Failure,
+        io::ErrorKind::NotFound => SftpStatusCode::NoSuchFile,
+        io::ErrorKind::PermissionDenied => SftpStatusCode::PermissionDenied,
+        _ => SftpStatusCode::Failure,
     }
 }
 
-fn attrs_from_metadata(metadata: &std::fs::Metadata) -> FileAttributes {
-    let permissions = file_permissions(metadata);
-    let (uid, gid) = {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            (Some(metadata.uid()), Some(metadata.gid()))
+/// The subset of SSH_FXP_ATTRS this server produces.
+#[derive(Clone, Copy, Debug)]
+struct SftpAttrs {
+    size: u64,
+    uid: u32,
+    gid: u32,
+    permissions: u32,
+    atime: u32,
+    mtime: u32,
+}
+
+impl SftpAttrs {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        let (uid, gid) = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.uid(), metadata.gid())
+            }
+            #[cfg(not(unix))]
+            {
+                (0, 0)
+            }
+        };
+        Self {
+            size: metadata.len(),
+            uid,
+            gid,
+            permissions: file_permissions(metadata),
+            atime: system_time_secs(metadata.accessed().ok()).unwrap_or(0),
+            mtime: system_time_secs(metadata.modified().ok()).unwrap_or(0),
         }
-        #[cfg(not(unix))]
-        {
-            (None, None)
+    }
+
+    fn dummy() -> Self {
+        Self {
+            size: 0,
+            uid: 0,
+            gid: 0,
+            permissions: 0o40777,
+            atime: 0,
+            mtime: 0,
         }
-    };
-    FileAttributes {
-        size: Some(metadata.len()),
-        uid,
-        user: None,
-        gid,
-        group: None,
-        permissions: Some(permissions),
-        atime: system_time_secs(metadata.accessed().ok()),
-        mtime: system_time_secs(metadata.modified().ok()),
+    }
+
+    fn is_dir(&self) -> bool {
+        self.permissions & 0o170000 == 0o040000
     }
 }
 
@@ -822,37 +822,64 @@ fn system_time_secs(time: Option<std::time::SystemTime>) -> Option<u32> {
         .map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
 }
 
-impl russh_sftp::server::Handler for FsSftpHandler {
-    type Error = StatusCode;
+/// One directory-listing entry.
+struct DirEntry {
+    filename: String,
+    attrs: SftpAttrs,
+}
 
-    fn unimplemented(&self) -> Self::Error {
-        StatusCode::OpUnsupported
+impl FsSftp {
+    fn new(roots: Vec<SharedRoot>) -> Self {
+        Self {
+            roots,
+            files: HashMap::new(),
+            dirs: HashMap::new(),
+            next_handle: 0,
+        }
     }
 
-    async fn open(
-        &mut self,
-        id: u32,
-        filename: String,
-        pflags: OpenFlags,
-        _attrs: FileAttributes,
-    ) -> Result<Handle, Self::Error> {
-        let (local, _) = self.resolve(&filename)?;
-        let mut options: std::fs::OpenOptions = pflags.into();
+    fn fresh_handle(&mut self) -> String {
+        self.next_handle += 1;
+        format!("h{}", self.next_handle)
+    }
+
+    /// Resolves a requested remote path to a local path plus its canonical
+    /// remote string (for `realpath` replies).
+    fn resolve(&self, requested: &str) -> Result<(PathBuf, String), SftpStatusCode> {
+        let normalized = normalize_remote_path(requested);
+        for root in &self.roots {
+            if let Some(pair) = root.resolve(&normalized) {
+                return Ok(pair);
+            }
+        }
+        if self.roots.len() == 1 {
+            let root = &self.roots[0];
+            let mut local = root.local.clone();
+            for segment in normalized.split('/').filter(|s| !s.is_empty()) {
+                local.push(segment);
+            }
+            let canonical = if normalized == "/" {
+                root.remote.clone()
+            } else {
+                format!("{}{}", root.remote, normalized)
+            };
+            return Ok((local, canonical));
+        }
+        Err(SftpStatusCode::NoSuchFile)
+    }
+
+    fn open(&mut self, filename: &str, pflags: u32) -> Result<String, SftpStatusCode> {
+        let (local, _) = self.resolve(filename)?;
+        let mut options = open_options_from_pflags(pflags);
         let file = options.open(&local).map_err(|e| io_status_code(&e))?;
         let handle = self.fresh_handle();
         self.files.insert(handle.clone(), file);
-        Ok(Handle { id, handle })
+        Ok(handle)
     }
 
-    async fn read(
-        &mut self,
-        id: u32,
-        handle: String,
-        offset: u64,
-        len: u32,
-    ) -> Result<Data, Self::Error> {
+    fn read(&self, handle: &str, offset: u64, len: u32) -> Result<Vec<u8>, SftpStatusCode> {
         use std::io::{Read, Seek, SeekFrom};
-        let file = self.files.get(&handle).ok_or(StatusCode::Failure)?;
+        let file = self.files.get(handle).ok_or(SftpStatusCode::Failure)?;
         let mut file_ref = file;
         file_ref
             .seek(SeekFrom::Start(offset))
@@ -861,166 +888,561 @@ impl russh_sftp::server::Handler for FsSftpHandler {
         let mut buffer = vec![0u8; want];
         let read = file_ref.read(&mut buffer).map_err(|e| io_status_code(&e))?;
         if read == 0 {
-            return Err(StatusCode::Eof);
+            return Err(SftpStatusCode::Eof);
         }
         buffer.truncate(read);
-        Ok(Data { id, data: buffer })
+        Ok(buffer)
     }
 
-    async fn write(
-        &mut self,
-        id: u32,
-        handle: String,
-        offset: u64,
-        data: Vec<u8>,
-    ) -> Result<Status, Self::Error> {
+    fn write(&self, handle: &str, offset: u64, data: &[u8]) -> Result<(), SftpStatusCode> {
         use std::io::{Seek, SeekFrom, Write};
-        let file = self.files.get(&handle).ok_or(StatusCode::Failure)?;
+        let file = self.files.get(handle).ok_or(SftpStatusCode::Failure)?;
         let mut file_ref = file;
         file_ref
             .seek(SeekFrom::Start(offset))
             .map_err(|e| io_status_code(&e))?;
-        file_ref
-            .write_all(&data)
-            .map_err(|e| io_status_code(&e))?;
-        Ok(ok_status(id))
+        file_ref.write_all(data).map_err(|e| io_status_code(&e))?;
+        Ok(())
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
-        self.files.remove(&handle);
-        self.dirs.remove(&handle);
-        Ok(ok_status(id))
+    fn close(&mut self, handle: &str) {
+        self.files.remove(handle);
+        self.dirs.remove(handle);
     }
 
-    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn lstat(&self, path: &str) -> Result<SftpAttrs, SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         let metadata = std::fs::symlink_metadata(&local).map_err(|e| io_status_code(&e))?;
-        Ok(Attrs {
-            id,
-            attrs: attrs_from_metadata(&metadata),
-        })
+        Ok(SftpAttrs::from_metadata(&metadata))
     }
 
-    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn stat(&self, path: &str) -> Result<SftpAttrs, SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         let metadata = std::fs::metadata(&local).map_err(|e| io_status_code(&e))?;
-        Ok(Attrs {
-            id,
-            attrs: attrs_from_metadata(&metadata),
-        })
+        Ok(SftpAttrs::from_metadata(&metadata))
     }
 
-    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
-        let file = self.files.get(&handle).ok_or(StatusCode::Failure)?;
+    fn fstat(&self, handle: &str) -> Result<SftpAttrs, SftpStatusCode> {
+        let file = self.files.get(handle).ok_or(SftpStatusCode::Failure)?;
         let metadata = file.metadata().map_err(|e| io_status_code(&e))?;
-        Ok(Attrs {
-            id,
-            attrs: attrs_from_metadata(&metadata),
-        })
+        Ok(SftpAttrs::from_metadata(&metadata))
     }
 
-    async fn setstat(&mut self, id: u32, path: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
+    fn setstat(&self, path: &str, size: Option<u64>) -> Result<(), SftpStatusCode> {
         // Best effort: truncation is the one `sshfs` operation with a local
-        // effect it cannot proceed without; times/ownership/permissions are
-        // accepted and ignored rather than failing the mount.
-        if let Some(size) = attrs.size {
-            let (local, _) = self.resolve(&path)?;
+        // effect it cannot proceed without; times/ownership/permissions
+        // are accepted and ignored rather than failing the mount.
+        if let Some(size) = size {
+            let (local, _) = self.resolve(path)?;
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&local)
                 .map_err(|e| io_status_code(&e))?;
             file.set_len(size).map_err(|e| io_status_code(&e))?;
         }
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn fsetstat(&mut self, id: u32, handle: String, attrs: FileAttributes) -> Result<Status, Self::Error> {
-        if let Some(size) = attrs.size {
-            let file = self.files.get(&handle).ok_or(StatusCode::Failure)?;
+    fn fsetstat(&self, handle: &str, size: Option<u64>) -> Result<(), SftpStatusCode> {
+        if let Some(size) = size {
+            let file = self.files.get(handle).ok_or(SftpStatusCode::Failure)?;
             file.set_len(size).map_err(|e| io_status_code(&e))?;
         }
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn opendir(&mut self, path: &str) -> Result<String, SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         let reader = std::fs::read_dir(&local).map_err(|e| io_status_code(&e))?;
-        let mut entries: VecDeque<File> = VecDeque::new();
+        let mut entries: VecDeque<DirEntry> = VecDeque::new();
         for entry in reader {
             let entry = entry.map_err(|e| io_status_code(&e))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let filename = entry.file_name().to_string_lossy().into_owned();
             let metadata = entry.metadata().map_err(|e| io_status_code(&e))?;
-            entries.push_back(File::new(name, attrs_from_metadata(&metadata)));
+            entries.push_back(DirEntry {
+                filename,
+                attrs: SftpAttrs::from_metadata(&metadata),
+            });
         }
         let handle = self.fresh_handle();
         self.dirs.insert(handle.clone(), entries);
-        Ok(Handle { id, handle })
+        Ok(handle)
     }
 
-    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
-        match self.dirs.get_mut(&handle) {
-            Some(entries) if !entries.is_empty() => {
-                let files: Vec<File> = entries.drain(..).collect();
-                Ok(Name { id, files })
-            }
-            Some(_) => Err(StatusCode::Eof),
-            None => Err(StatusCode::Failure),
+    fn readdir(&mut self, handle: &str) -> Result<Vec<DirEntry>, SftpStatusCode> {
+        match self.dirs.get_mut(handle) {
+            Some(entries) if !entries.is_empty() => Ok(entries.drain(..).collect()),
+            Some(_) => Err(SftpStatusCode::Eof),
+            None => Err(SftpStatusCode::Failure),
         }
     }
 
-    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
-        let (local, _) = self.resolve(&filename)?;
+    fn remove(&self, filename: &str) -> Result<(), SftpStatusCode> {
+        let (local, _) = self.resolve(filename)?;
         std::fs::remove_file(&local).map_err(|e| io_status_code(&e))?;
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn mkdir(&mut self, id: u32, path: String, _attrs: FileAttributes) -> Result<Status, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn mkdir(&self, path: &str) -> Result<(), SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         std::fs::create_dir(&local).map_err(|e| io_status_code(&e))?;
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn rmdir(&self, path: &str) -> Result<(), SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         std::fs::remove_dir(&local).map_err(|e| io_status_code(&e))?;
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
-        let (_, canonical) = self.resolve(&path)?;
-        Ok(Name {
-            id,
-            files: vec![File::dummy(canonical)],
-        })
+    fn realpath(&self, path: &str) -> Result<String, SftpStatusCode> {
+        let (_, canonical) = self.resolve(path)?;
+        Ok(canonical)
     }
 
-    async fn rename(&mut self, id: u32, oldpath: String, newpath: String) -> Result<Status, Self::Error> {
-        let (old_local, _) = self.resolve(&oldpath)?;
-        let (new_local, _) = self.resolve(&newpath)?;
+    fn rename(&self, oldpath: &str, newpath: &str) -> Result<(), SftpStatusCode> {
+        let (old_local, _) = self.resolve(oldpath)?;
+        let (new_local, _) = self.resolve(newpath)?;
         std::fs::rename(&old_local, &new_local).map_err(|e| io_status_code(&e))?;
-        Ok(ok_status(id))
+        Ok(())
     }
 
-    async fn readlink(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
-        let (local, _) = self.resolve(&path)?;
+    fn readlink(&self, path: &str) -> Result<String, SftpStatusCode> {
+        let (local, _) = self.resolve(path)?;
         let target = std::fs::read_link(&local).map_err(|e| io_status_code(&e))?;
-        Ok(Name {
-            id,
-            files: vec![File::dummy(target.to_string_lossy().into_owned())],
-        })
+        Ok(target.to_string_lossy().into_owned())
     }
 
-    async fn symlink(&mut self, id: u32, linkpath: String, targetpath: String) -> Result<Status, Self::Error> {
+    fn symlink(&self, linkpath: &str, targetpath: &str) -> Result<(), SftpStatusCode> {
         #[cfg(unix)]
         {
-            let (local, _) = self.resolve(&linkpath)?;
-            std::os::unix::fs::symlink(&targetpath, &local).map_err(|e| io_status_code(&e))?;
-            Ok(ok_status(id))
+            let (local, _) = self.resolve(linkpath)?;
+            std::os::unix::fs::symlink(targetpath, &local).map_err(|e| io_status_code(&e))?;
+            Ok(())
         }
         #[cfg(not(unix))]
         {
-            let _ = (id, linkpath, targetpath);
-            Err(StatusCode::OpUnsupported)
+            let _ = (linkpath, targetpath);
+            Err(SftpStatusCode::OpUnsupported)
+        }
+    }
+}
+
+/// Maps SFTP `pflags` bits to `OpenOptions` (the same table the reference
+/// handlers use, including CREATE+EXCLUDE meaning create-new).
+fn open_options_from_pflags(pflags: u32) -> std::fs::OpenOptions {
+    const READ: u32 = 0x0000_0001;
+    const WRITE: u32 = 0x0000_0002;
+    const APPEND: u32 = 0x0000_0004;
+    const CREATE: u32 = 0x0000_0008;
+    const TRUNCATE: u32 = 0x0000_0010;
+    const EXCLUDE: u32 = 0x0000_0020;
+    let mut options = std::fs::OpenOptions::new();
+    if pflags & READ != 0 {
+        options.read(true);
+    }
+    if pflags & WRITE != 0 {
+        options.write(true);
+    }
+    if pflags & APPEND != 0 {
+        options.append(true);
+    }
+    if pflags & CREATE != 0 {
+        if pflags & EXCLUDE != 0 {
+            options.create_new(true);
+        } else {
+            options.create(true);
+        }
+    }
+    if pflags & TRUNCATE != 0 {
+        options.truncate(true);
+    }
+    options
+}
+
+// ---------------------------------------------------------------------------
+// SFTPv3 packet layer over the confined core above
+// ---------------------------------------------------------------------------
+
+const SSH_FXP_INIT: u8 = 1;
+const SSH_FXP_VERSION: u8 = 2;
+const SSH_FXP_OPEN: u8 = 3;
+const SSH_FXP_CLOSE: u8 = 4;
+const SSH_FXP_READ: u8 = 5;
+const SSH_FXP_WRITE: u8 = 6;
+const SSH_FXP_LSTAT: u8 = 7;
+const SSH_FXP_FSTAT: u8 = 8;
+const SSH_FXP_SETSTAT: u8 = 9;
+const SSH_FXP_FSETSTAT: u8 = 10;
+const SSH_FXP_OPENDIR: u8 = 11;
+const SSH_FXP_READDIR: u8 = 12;
+const SSH_FXP_REMOVE: u8 = 13;
+const SSH_FXP_MKDIR: u8 = 14;
+const SSH_FXP_RMDIR: u8 = 15;
+const SSH_FXP_STAT: u8 = 16;
+const SSH_FXP_RENAME: u8 = 17;
+const SSH_FXP_READLINK: u8 = 18;
+const SSH_FXP_SYMLINK: u8 = 19;
+const SSH_FXP_REALPATH: u8 = 20;
+
+const SSH_FXP_STATUS: u8 = 101;
+const SSH_FXP_HANDLE: u8 = 102;
+const SSH_FXP_DATA: u8 = 103;
+const SSH_FXP_ATTRS: u8 = 104;
+const SSH_FXP_NAME: u8 = 105;
+
+/// Sanity cap on one incoming packet; `sshfs` stays far below this.
+const MAX_SFTP_PACKET: usize = 1024 * 1024;
+
+/// Reads big-endian SFTP fields from one packet body.
+struct PacketReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> PacketReader<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn u8(&mut self) -> Result<u8, SftpStatusCode> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, SftpStatusCode> {
+        let b = self.bytes(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, SftpStatusCode> {
+        let b = self.bytes(8)?;
+        Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    }
+
+    fn bytes(&mut self, count: usize) -> Result<&'a [u8], SftpStatusCode> {
+        let end = self.pos.checked_add(count).ok_or(SftpStatusCode::BadMessage)?;
+        if end > self.buf.len() {
+            return Err(SftpStatusCode::BadMessage);
+        }
+        let out = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
+    fn string(&mut self) -> Result<&'a [u8], SftpStatusCode> {
+        let len = self.u32()? as usize;
+        self.bytes(len)
+    }
+
+    fn text(&mut self) -> Result<String, SftpStatusCode> {
+        Ok(String::from_utf8_lossy(self.string()?).into_owned())
+    }
+
+    /// Parses an ATTRS block (SETSTAT/FSETSTAT/OPEN), keeping only the size
+    /// the core applies; everything else is consumed and ignored.
+    fn attrs_size(&mut self) -> Result<Option<u64>, SftpStatusCode> {
+        let flags = self.u32()?;
+        let mut size = None;
+        if flags & 0x0000_0001 != 0 {
+            size = Some(self.u64()?);
+        }
+        if flags & 0x0000_0002 != 0 {
+            let _ = self.u32()?;
+            let _ = self.u32()?;
+        }
+        if flags & 0x0000_0004 != 0 {
+            let _ = self.u32()?;
+        }
+        if flags & 0x0000_0008 != 0 {
+            let _ = self.u32()?;
+            let _ = self.u32()?;
+        }
+        if flags & 0x8000_0000 != 0 {
+            let count = self.u32()?;
+            for _ in 0..count {
+                let _ = self.string()?;
+                let _ = self.string()?;
+            }
+        }
+        Ok(size)
+    }
+}
+
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_string(out: &mut Vec<u8>, data: &[u8]) {
+    put_u32(out, u32::try_from(data.len()).unwrap_or(u32::MAX));
+    out.extend_from_slice(data);
+}
+
+fn make_packet(packet_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 5);
+    put_u32(&mut out, u32::try_from(payload.len() + 1).unwrap_or(u32::MAX));
+    out.push(packet_type);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn status_packet(id: u32, code: SftpStatusCode) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, id);
+    put_u32(&mut payload, code as u32);
+    put_string(&mut payload, code.message().as_bytes());
+    put_string(&mut payload, b"en-US");
+    make_packet(SSH_FXP_STATUS, &payload)
+}
+
+fn handle_reply(id: u32, handle: &str) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, id);
+    put_string(&mut payload, handle.as_bytes());
+    make_packet(SSH_FXP_HANDLE, &payload)
+}
+
+fn encode_attrs(attrs: &SftpAttrs, out: &mut Vec<u8>) {
+    put_u32(out, 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0008);
+    put_u64(out, attrs.size);
+    put_u32(out, attrs.uid);
+    put_u32(out, attrs.gid);
+    put_u32(out, attrs.permissions);
+    put_u32(out, attrs.atime);
+    put_u32(out, attrs.mtime);
+}
+
+fn attrs_reply(id: u32, attrs: &SftpAttrs) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, id);
+    encode_attrs(attrs, &mut payload);
+    make_packet(SSH_FXP_ATTRS, &payload)
+}
+
+fn name_reply(id: u32, entries: &[(String, String, SftpAttrs)]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put_u32(&mut payload, id);
+    put_u32(&mut payload, u32::try_from(entries.len()).unwrap_or(u32::MAX));
+    for (filename, longname, attrs) in entries {
+        put_string(&mut payload, filename.as_bytes());
+        put_string(&mut payload, longname.as_bytes());
+        encode_attrs(attrs, &mut payload);
+    }
+    make_packet(SSH_FXP_NAME, &payload)
+}
+
+fn permission_string(permissions: u32) -> String {
+    let mut out = String::with_capacity(9);
+    for bit in [0o400, 0o200, 0o100, 0o040, 0o020, 0o010, 0o004, 0o002, 0o001] {
+        out.push(if permissions & bit != 0 {
+            match bit {
+                0o400 | 0o040 | 0o004 => 'r',
+                0o200 | 0o020 | 0o002 => 'w',
+                _ => 'x',
+            }
+        } else {
+            '-'
+        });
+    }
+    out
+}
+
+/// `ls -l`-style long name for READDIR replies (cosmetic for `sshfs`, but
+/// other SFTP clients display it verbatim).
+fn longname(entry: &DirEntry) -> String {
+    let kind = if entry.attrs.is_dir() {
+        "d"
+    } else if entry.attrs.permissions & 0o170000 == 0o120000 {
+        "l"
+    } else {
+        "-"
+    };
+    let (year, month, day) = civil_from_days(i64::from(entry.attrs.mtime / 86_400));
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{}{} 0 {} {} {} {} {:2} {} {}",
+        kind,
+        permission_string(entry.attrs.permissions),
+        entry.attrs.uid,
+        entry.attrs.gid,
+        entry.attrs.size,
+        MONTHS[(month.saturating_sub(1) as usize) % 12],
+        day,
+        year,
+        entry.filename
+    )
+}
+
+/// Days since the Unix epoch to a civil (year, month, day), after Howard
+/// Hinnant's algorithm.
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { y + 1 } else { y }, month, day)
+}
+
+/// Handles one SFTP packet; `None` closes the connection (unparseable
+/// without a request id to answer to).
+fn handle_sftp_packet(fs: &mut FsSftp, packet: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = PacketReader::new(packet);
+    let packet_type = reader.u8().ok()?;
+    if packet_type == SSH_FXP_INIT {
+        reader.u32().ok()?;
+        let mut payload = Vec::new();
+        put_u32(&mut payload, 3);
+        return Some(make_packet(SSH_FXP_VERSION, &payload));
+    }
+    let id = reader.u32().ok()?;
+    let responded: Result<Vec<u8>, SftpStatusCode> = (|| {
+        Ok(match packet_type {
+            SSH_FXP_OPEN => {
+                let path = reader.text()?;
+                let pflags = reader.u32()?;
+                let _ = reader.attrs_size()?;
+                handle_reply(id, &fs.open(&path, pflags)?)
+            }
+            SSH_FXP_CLOSE => {
+                let handle = reader.text()?;
+                fs.close(&handle);
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_READ => {
+                let handle = reader.text()?;
+                let offset = reader.u64()?;
+                let len = reader.u32()?;
+                let data = fs.read(&handle, offset, len)?;
+                let mut payload = Vec::new();
+                put_u32(&mut payload, id);
+                put_string(&mut payload, &data);
+                make_packet(SSH_FXP_DATA, &payload)
+            }
+            SSH_FXP_WRITE => {
+                let handle = reader.text()?;
+                let offset = reader.u64()?;
+                let data = reader.string()?.to_vec();
+                fs.write(&handle, offset, &data)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_LSTAT => {
+                let path = reader.text()?;
+                attrs_reply(id, &fs.lstat(&path)?)
+            }
+            SSH_FXP_STAT => {
+                let path = reader.text()?;
+                attrs_reply(id, &fs.stat(&path)?)
+            }
+            SSH_FXP_FSTAT => {
+                let handle = reader.text()?;
+                attrs_reply(id, &fs.fstat(&handle)?)
+            }
+            SSH_FXP_SETSTAT => {
+                let path = reader.text()?;
+                let size = reader.attrs_size()?;
+                fs.setstat(&path, size)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_FSETSTAT => {
+                let handle = reader.text()?;
+                let size = reader.attrs_size()?;
+                fs.fsetstat(&handle, size)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_OPENDIR => {
+                let path = reader.text()?;
+                handle_reply(id, &fs.opendir(&path)?)
+            }
+            SSH_FXP_READDIR => {
+                let handle = reader.text()?;
+                let entries = fs.readdir(&handle)?;
+                let listed: Vec<(String, String, SftpAttrs)> = entries
+                    .iter()
+                    .map(|e| (e.filename.clone(), longname(e), e.attrs))
+                    .collect();
+                name_reply(id, &listed)
+            }
+            SSH_FXP_REMOVE => {
+                let path = reader.text()?;
+                fs.remove(&path)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_MKDIR => {
+                let path = reader.text()?;
+                let _ = reader.attrs_size()?;
+                fs.mkdir(&path)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_RMDIR => {
+                let path = reader.text()?;
+                fs.rmdir(&path)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_RENAME => {
+                let oldpath = reader.text()?;
+                let newpath = reader.text()?;
+                fs.rename(&oldpath, &newpath)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_READLINK => {
+                let path = reader.text()?;
+                let target = fs.readlink(&path)?;
+                name_reply(id, &[(target, String::new(), SftpAttrs::dummy())])
+            }
+            SSH_FXP_SYMLINK => {
+                let linkpath = reader.text()?;
+                let targetpath = reader.text()?;
+                fs.symlink(&linkpath, &targetpath)?;
+                status_packet(id, SftpStatusCode::Ok)
+            }
+            SSH_FXP_REALPATH => {
+                let path = reader.text()?;
+                let canonical = fs.realpath(&path)?;
+                name_reply(id, &[(canonical, String::new(), SftpAttrs::dummy())])
+            }
+            _ => status_packet(id, SftpStatusCode::OpUnsupported),
+        })
+    })();
+    Some(match responded {
+        Ok(packet) => packet,
+        Err(code) => status_packet(id, code),
+    })
+}
+
+/// Serves one SFTP connection until the peer goes away or sends a packet
+/// that cannot be answered.
+async fn serve_sftp_stream<S>(mut stream: S, mut fs: FsSftp)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    loop {
+        let mut len_buf = [0u8; 4];
+        if stream.read_exact(&mut len_buf).await.is_err() {
+            return;
+        }
+        let len = u32::from_be_bytes(len_buf) as usize;
+        if len == 0 || len > MAX_SFTP_PACKET {
+            return;
+        }
+        let mut packet = vec![0u8; len];
+        if stream.read_exact(&mut packet).await.is_err() {
+            return;
+        }
+        let Some(response) = handle_sftp_packet(&mut fs, &packet) else {
+            return;
+        };
+        if stream.write_all(&response).await.is_err() {
+            return;
         }
     }
 }
@@ -1515,7 +1937,7 @@ mod tests {
 
     #[test]
     fn root_resolution_confines_prefixes() {
-        let handler = FsSftpHandler::new(vec![root("/home/me/docs")]);
+        let handler = FsSftp::new(vec![root("/home/me/docs")]);
         let (local, canonical) = handler.resolve("/home/me/docs/sub/file.txt").unwrap();
         assert_eq!(local, PathBuf::from("/home/me/docs/sub/file.txt"));
         assert_eq!(canonical, "/home/me/docs/sub/file.txt");
@@ -1535,7 +1957,7 @@ mod tests {
 
     #[test]
     fn multi_root_resolution_rejects_foreign_paths() {
-        let handler = FsSftpHandler::new(vec![root("/home/me/docs"), root("/srv/share")]);
+        let handler = FsSftp::new(vec![root("/home/me/docs"), root("/srv/share")]);
         assert!(handler.resolve("/srv/share/a.txt").is_ok());
         assert!(handler.resolve("/etc/passwd").is_err());
         assert!(handler.resolve("/home/me/docs2/a.txt").is_err());
@@ -1645,14 +2067,15 @@ mod tests {
         let file_path = dir.path().join("note.txt");
         std::fs::write(&file_path, b"hello").unwrap();
         let metadata = std::fs::metadata(&file_path).unwrap();
-        let attrs = attrs_from_metadata(&metadata);
-        assert_eq!(attrs.size, Some(5));
-        assert!(attrs.mtime.is_some());
+        let attrs = SftpAttrs::from_metadata(&metadata);
+        assert_eq!(attrs.size, 5);
+        assert_ne!(attrs.mtime, 0);
+        assert!(!attrs.is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            assert_eq!(attrs.permissions, Some(metadata.mode()));
-            assert!(attrs.permissions.unwrap() & 0o170000 == 0o100000);
+            assert_eq!(attrs.permissions, metadata.mode());
+            assert_eq!(attrs.permissions & 0o170000, 0o100000);
         }
     }
 
@@ -1692,83 +2115,159 @@ mod tests {
         assert!(matches!(session.auth_password("u", "x").await.unwrap(), Auth::Reject));
     }
 
-    #[tokio::test]
-    async fn sftp_handler_serves_confined_tree() {
-        use russh_sftp::server::Handler as _;
+    #[test]
+    fn sftp_core_serves_confined_tree() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         std::fs::write(root.join("note.txt"), b"hello").unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub").join("a.bin"), [1u8, 2, 3]).unwrap();
         let remote_root = root_remote_string(&root);
-        let mut handler = FsSftpHandler::new(vec![SharedRoot {
+        let mut handler = FsSftp::new(vec![SharedRoot {
             local: root.clone(),
             remote: remote_root.clone(),
         }]);
 
-        let attrs = handler.stat(1, remote_root.clone()).await.unwrap();
-        assert!(attrs.attrs.is_dir());
-        let names = handler.realpath(2, remote_root.clone()).await.unwrap();
-        assert_eq!(names.files[0].filename, remote_root);
+        let attrs = handler.stat(&remote_root).unwrap();
+        assert!(attrs.is_dir());
+        assert_eq!(handler.realpath(&remote_root).unwrap(), remote_root);
 
-        let opened = handler
-            .open(3, format!("{remote_root}/note.txt"), OpenFlags::READ, FileAttributes::default())
-            .await
-            .unwrap();
-        let data = handler.read(4, opened.handle.clone(), 0, 100).await.unwrap();
-        assert_eq!(data.data, b"hello");
-        assert_eq!(
-            handler.read(5, opened.handle.clone(), 5, 100).await.unwrap_err(),
-            StatusCode::Eof
-        );
-        handler.close(6, opened.handle.clone()).await.unwrap();
+        let handle = handler.open(&format!("{remote_root}/note.txt"), 0x1).unwrap();
+        assert_eq!(handler.read(&handle, 0, 100).unwrap(), b"hello");
+        assert_eq!(handler.read(&handle, 5, 100).unwrap_err(), SftpStatusCode::Eof);
+        handler.close(&handle);
 
         // Dot-dot inside the root stays inside the root.
-        let opened = handler
-            .open(7, format!("{remote_root}/sub/../note.txt"), OpenFlags::READ, FileAttributes::default())
-            .await
-            .unwrap();
-        let data = handler.read(8, opened.handle.clone(), 0, 5).await.unwrap();
-        assert_eq!(data.data, b"hello");
-        handler.close(9, opened.handle).await.unwrap();
+        let handle = handler.open(&format!("{remote_root}/sub/../note.txt"), 0x1).unwrap();
+        assert_eq!(handler.read(&handle, 0, 5).unwrap(), b"hello");
+        handler.close(&handle);
 
-        let dir_handle = handler.opendir(10, remote_root.clone()).await.unwrap();
-        let listing = handler.readdir(11, dir_handle.handle.clone()).await.unwrap();
-        let names: Vec<&str> = listing.files.iter().map(|f| f.filename.as_str()).collect();
+        let dir_handle = handler.opendir(&remote_root).unwrap();
+        let listing = handler.readdir(&dir_handle).unwrap();
+        let names: Vec<&str> = listing.iter().map(|f| f.filename.as_str()).collect();
         assert!(names.contains(&"note.txt") && names.contains(&"sub"));
-        assert_eq!(
-            handler.readdir(12, dir_handle.handle.clone()).await.unwrap_err(),
-            StatusCode::Eof
-        );
-        handler.close(13, dir_handle.handle.clone()).await.unwrap();
+        assert_eq!(handler.readdir(&dir_handle).unwrap_err(), SftpStatusCode::Eof);
+        handler.close(&dir_handle);
 
-        let opened = handler
-            .open(
-                14,
-                format!("{remote_root}/new.txt"),
-                OpenFlags::WRITE | OpenFlags::CREATE,
-                FileAttributes::default(),
-            )
-            .await
-            .unwrap();
-        handler.write(15, opened.handle.clone(), 0, b"xyz".to_vec()).await.unwrap();
-        handler.close(16, opened.handle).await.unwrap();
+        let handle = handler.open(&format!("{remote_root}/new.txt"), 0x2 | 0x8).unwrap();
+        handler.write(&handle, 0, b"xyz").unwrap();
+        handler.close(&handle);
         assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), b"xyz");
 
         handler
-            .rename(17, format!("{remote_root}/new.txt"), format!("{remote_root}/renamed.txt"))
-            .await
+            .rename(&format!("{remote_root}/new.txt"), &format!("{remote_root}/renamed.txt"))
             .unwrap();
-        handler.remove(18, format!("{remote_root}/renamed.txt")).await.unwrap();
-        handler.mkdir(19, format!("{remote_root}/made"), FileAttributes::default()).await.unwrap();
-        handler.rmdir(20, format!("{remote_root}/made")).await.unwrap();
+        handler.remove(&format!("{remote_root}/renamed.txt")).unwrap();
+        handler.mkdir(&format!("{remote_root}/made")).unwrap();
+        handler.rmdir(&format!("{remote_root}/made")).unwrap();
 
         // Foreign absolute paths never escape: with one root requested
         // paths map underneath it, where they simply do not exist.
-        assert_eq!(
-            handler.stat(21, "/etc/passwd".to_string()).await.unwrap_err(),
-            StatusCode::NoSuchFile
-        );
+        assert_eq!(handler.stat("/etc/passwd").unwrap_err(), SftpStatusCode::NoSuchFile);
+    }
+
+    #[tokio::test]
+    async fn sftp_wire_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("note.txt"), b"hello").unwrap();
+        let remote_root = root_remote_string(&root);
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let fs = FsSftp::new(vec![SharedRoot {
+            local: root.clone(),
+            remote: remote_root.clone(),
+        }]);
+        let serve = tokio::spawn(async move {
+            serve_sftp_stream(server, fs).await;
+        });
+
+        fn wire_packet(packet_type: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&u32::try_from(payload.len() + 1).unwrap().to_be_bytes());
+            out.push(packet_type);
+            out.extend_from_slice(payload);
+            out
+        }
+        fn id_and_string(id: u32, value: &str) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(value.as_bytes());
+            out
+        }
+        async fn read_packet<S>(stream: &mut S) -> (u8, Vec<u8>)
+        where
+            S: tokio::io::AsyncRead + Unpin,
+        {
+            let mut len_buf = [0u8; 4];
+            stream.read_exact(&mut len_buf).await.unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut buf = vec![0u8; len];
+            stream.read_exact(&mut buf).await.unwrap();
+            (buf[0], buf[1..].to_vec())
+        }
+
+        // INIT -> VERSION 3.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&3u32.to_be_bytes());
+        client.write_all(&wire_packet(SSH_FXP_INIT, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_VERSION);
+        assert_eq!(body, 3u32.to_be_bytes());
+
+        // OPEN the note (READ), READ it back.
+        let mut payload = id_and_string(7, &format!("{remote_root}/note.txt"));
+        payload.extend_from_slice(&1u32.to_be_bytes()); // pflags READ
+        payload.extend_from_slice(&0u32.to_be_bytes()); // attrs flags: none
+        client.write_all(&wire_packet(SSH_FXP_OPEN, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_HANDLE);
+        let mut reader = PacketReader::new(&body);
+        assert_eq!(reader.u32().unwrap(), 7);
+        let handle = reader.text().unwrap();
+
+        let mut payload = id_and_string(8, &handle);
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        payload.extend_from_slice(&100u32.to_be_bytes());
+        client.write_all(&wire_packet(SSH_FXP_READ, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_DATA);
+        let mut reader = PacketReader::new(&body);
+        assert_eq!(reader.u32().unwrap(), 8);
+        assert_eq!(reader.string().unwrap(), b"hello");
+
+        // READ at EOF -> STATUS 1.
+        let mut payload = id_and_string(9, &handle);
+        payload.extend_from_slice(&5u64.to_be_bytes());
+        payload.extend_from_slice(&100u32.to_be_bytes());
+        client.write_all(&wire_packet(SSH_FXP_READ, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_STATUS);
+        let mut reader = PacketReader::new(&body);
+        assert_eq!(reader.u32().unwrap(), 9);
+        assert_eq!(reader.u32().unwrap(), SftpStatusCode::Eof as u32);
+
+        // REALPATH of the root.
+        let payload = id_and_string(10, &remote_root);
+        client.write_all(&wire_packet(SSH_FXP_REALPATH, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_NAME);
+        let mut reader = PacketReader::new(&body);
+        assert_eq!(reader.u32().unwrap(), 10);
+        assert_eq!(reader.u32().unwrap(), 1);
+        assert_eq!(reader.text().unwrap(), remote_root);
+
+        // Unknown packet type -> STATUS unsupported.
+        let payload = id_and_string(11, "whatever");
+        client.write_all(&wire_packet(88, &payload)).await.unwrap();
+        let (ty, body) = read_packet(&mut client).await;
+        assert_eq!(ty, SSH_FXP_STATUS);
+        let mut reader = PacketReader::new(&body);
+        assert_eq!(reader.u32().unwrap(), 11);
+        assert_eq!(reader.u32().unwrap(), SftpStatusCode::OpUnsupported as u32);
+
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(5), serve).await;
     }
 
     #[tokio::test]

@@ -5665,6 +5665,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "cpal",
  "flate2",
  "futures-core",
  "http",
