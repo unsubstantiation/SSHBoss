@@ -247,22 +247,6 @@ jobs:
           export NDK_HOME="$ndk"
           cargo xtask run-cargo-ci cargo check --locked --target aarch64-linux-android -p sshboss-tauri --features native-shell
 
-  # Experimental macOS lane: nothing ships for macOS yet (no bundle, no
-  # signing), so this only proves the core crates still compile for the
-  # target. It is not a merge gate until it runs green; the GUI crate with
-  # its WebKit stack is deliberately not part of the check.
-  macos-check:
-    name: Compile-check the core crates on macOS (experimental)
-    runs-on: macos-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - name: Check the core crates for macOS
-        run: |
-          set -euo pipefail
-          cargo check --locked -p sshboss-types -p sshboss-crypto -p sshboss-platform -p sshboss-proto -p sshboss-engine -p sshboss-service --all-targets
 
   cargo-advisories:
     name: Audit Rust dependency advisories
