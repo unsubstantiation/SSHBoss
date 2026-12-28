@@ -213,7 +213,7 @@ fn apply_one_secret(
         }
         HopSecretAction::Clear => {}
         HopSecretAction::Keep => {
-            if let Some(secret) = previous.get(field).or_else(|| resolve_keep(field)) {
+            if let Some(secret) = previous.get(field).cloned().or_else(|| resolve_keep(field)) {
                 if !secret.is_empty() {
                     fields.insert(field.to_string(), secret.clone());
                     return;
