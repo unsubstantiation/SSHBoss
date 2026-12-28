@@ -997,7 +997,17 @@ pub fn parse_gui_session_spec(
     if protocol != ProtocolScheme::Local {
         validate_session_settings(&spec)?;
         // Keep tunnel and saved jump-chain validation aligned with dialing.
-        validate_ssh_connection_policy(&spec)?;
+        // A declared hop credential that could not be resolved from a
+        // stored base is left as a keep marker for the save handler, which
+        // resolves it from the site being replaced and validates then;
+        // dialing a marker-bearing spec still fails the strict check.
+        let hop_credentials_pending = spec
+            .raw_fields
+            .keys()
+            .any(|k| sshboss_engine::jump_keys::is_hop_keep_marker(k));
+        if !hop_credentials_pending {
+            validate_ssh_connection_policy(&spec)?;
+        }
     }
 
     let mut clean_view = session.clone();

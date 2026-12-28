@@ -355,6 +355,14 @@ impl CommanderService {
             if let Err(error) = sshboss_engine::jump_keys::resolve_hop_keep_markers(&mut spec.raw_fields, &resolve) {
                 return api_error(400, error);
             }
+            // Parse deferred jump-chain validation while markers were
+            // pending; run it now that they are resolved (or confirmed
+            // absent), so a malformed chain still fails the save.
+            if spec.session.protocol != sshboss_types::ProtocolScheme::Local {
+                if let Err(error) = sshboss_engine::url_and_raw::validate_ssh_connection_policy(&spec) {
+                    return api_error(400, error);
+                }
+            }
         }
         let mut stored = tabs::build_stored_site_for_save(&name, &spec);
         // Remote session local folders are device-specific, not session settings.
