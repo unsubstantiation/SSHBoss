@@ -10,14 +10,14 @@ const options = {tab: 7, host: 'desktop.example', username: 'user', password: 's
 /** A request the viewer made: its path, and the body of a POST. */
 type ApiCall = [path: string, body?: any];
 
-function setup(api: RdpServiceApi) {
+function setup(api: RdpServiceApi, onWarning?: (message: string) => void) {
   const dom = new JSDOM('<div id="viewer"></div>');
   const painted: number[][] = [], errors: Error[] = [];
   dom.window.HTMLCanvasElement.prototype.getContext = fakeContext(() => ({
     createImageData: (width: number, height: number) => ({data: new Uint8ClampedArray(width * height * 4)}),
     putImageData: (image: ImageData) => painted.push([...image.data]),
   }));
-  const viewer = new RdpServiceViewer(pageDocument(dom).getElementById('viewer'), api, 7, error => errors.push(error));
+  const viewer = new RdpServiceViewer(pageDocument(dom).getElementById('viewer'), api, 7, error => errors.push(error), undefined, undefined, onWarning);
   return {dom, viewer, painted, errors};
 }
 const chunk = (offset: number, data: number[], complete: boolean) => ({sequence: 3, width: 2, height: 1, offset, total: 8, data: Buffer.from(data).toString('base64'), complete});
@@ -39,6 +39,31 @@ test('RDP service chunks are assembled into a complete frame and input is forwar
   s.viewer.close(); s.viewer.close(); await tick();
   assert.equal(calls.filter(([path]) => path === '/api/rdp/close').length, 1);
   assert.equal(s.errors.length, 0); s.dom.window.close();
+});
+
+test('a security warning in the open response is reported and the connection proceeds', async () => {
+  const warnings: string[] = [];
+  const api: RdpServiceApi = {
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'rdp', security_warning: 'Standard RDP security is unencrypted.'} : {success: true}; },
+    async get() { return {success: true, frame: chunk(0, [1, 2, 3, 4, 5, 6, 7, 255], true)}; },
+  };
+  const s = setup(api, message => warnings.push(message));
+  await s.viewer.open(options); await tick(); await tick();
+  assert.deepEqual(warnings, ['Standard RDP security is unencrypted.']);
+  assert.deepEqual(s.painted, [[1, 2, 3, 4, 5, 6, 7, 255]]);
+  assert.equal(s.errors.length, 0); s.viewer.close(); s.dom.window.close();
+});
+
+test('no security warning is reported for an encrypted open', async () => {
+  const warnings: string[] = [];
+  const api: RdpServiceApi = {
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'nla', security_warning: null} : {success: true}; },
+    async get() { return {success: true, frame: chunk(0, [1, 2, 3, 4, 5, 6, 7, 255], true)}; },
+  };
+  const s = setup(api, message => warnings.push(message));
+  await s.viewer.open(options); await tick(); await tick();
+  assert.deepEqual(warnings, []);
+  assert.equal(s.errors.length, 0); s.viewer.close(); s.dom.window.close();
 });
 
 test('invalid or out-of-order frame chunks close the backend without painting', async () => {

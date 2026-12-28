@@ -207,7 +207,9 @@ impl CommanderService {
             Err(error) => return api_error(400, error),
         };
         if let Some(warning) = security_mode.warning() {
-            tracing::warn!("RDP open for {host}:{port}: {warning}");
+            // The service log has no warning level; an unencrypted connection
+            // is logged at error level so it is not missed.
+            self.add_log(&format!("RDP open for {host}:{port}: {warning}"), "error");
         }
         let color_depth = body_color_depth.or(site_opts.color_depth);
         let compression = body_compression.unwrap_or(site_opts.compression);

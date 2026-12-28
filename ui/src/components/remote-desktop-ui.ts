@@ -80,6 +80,7 @@ export interface RemoteDesktopCoreGlobals {
     onError?: (error: Error) => void,
     onFrame?: () => void,
     options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
+    onWarning?: (message: string) => void,
   ) => {
     open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
     close(): void;
@@ -862,13 +863,14 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const username = $('rdpUsername'); if (username && typeof saved.username === 'string') username.value = saved.username;
       const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
       // A site saved with TLS security pre-selects TLS-only mode. The viewer
-      // never falls back to it automatically after an NLA failure, and
-      // standard RDP security (`rdp`/`ext`) cannot be offered at all.
+      // never falls back to it automatically after an NLA failure. Standard
+      // RDP security (`rdp`) connects unencrypted and warns at connect time;
+      // external (RDSTLS, `ext`) security cannot be initiated by the viewer.
       if (tlsOnly && typeof saved.rdp_security === 'string') {
         const security = saved.rdp_security.toLowerCase();
         tlsOnly.checked = security === 'tls';
-        if (security === 'rdp' || security === 'ext') {
-          toast(t('This site\'s saved RDP security mode is not supported by the built-in viewer; choose NLA or TLS-only to connect.'), true);
+        if (security === 'ext') {
+          toast(t('This site\'s saved RDP security mode (external) cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.'), true);
         }
       }
       const savedWidth = String(saved.rdp_width || '1024');
@@ -980,7 +982,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (scroll) scroll.hidden = hostCaps()?.platform !== 'android';
         const rightClick = getDoc().getElementById('rdpRightClickBtn');
         if (rightClick) rightClick.hidden = hostCaps()?.platform !== 'android';
-      }, { canvasAriaLabel: t('Remote desktop'), inputAriaLabel: t('RDP input') });
+      }, { canvasAriaLabel: t('Remote desktop'), inputAriaLabel: t('RDP input') }, message => {
+        if (rdpViewerRun === run) toast(message, true);
+      });
       run.viewer = viewer;
       if (passwordField) passwordField.value = '';
       const form = $('rdpLoginFields'); if (form) form.hidden = true;
