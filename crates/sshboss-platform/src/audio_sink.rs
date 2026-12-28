@@ -2,11 +2,11 @@
 //! host-decoded samples (X2Go's ESD sound today). The caller owns the
 //! sample queue; this module owns the native output thread.
 //!
-//! Real output requires the `rdp-backends` feature on non-Android
-//! targets (the same gate as the RDPSND native backend, so host tools
-//! never acquire audio-device dependencies by linking this crate).
-//! Everywhere else the sink is inert: samples stay queued (callers cap
-//! the queue) and dropping the guard is a no-op.
+//! Real output requires the `rdp-backends` feature (the same gate as the
+//! RDPSND native backend, so host tools never acquire audio-device
+//! dependencies by linking this crate): CPAL on desktop, AAudio via CPAL
+//! on Android. Without the feature the sink is inert: samples stay
+//! queued (callers cap the queue) and dropping the guard is a no-op.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,8 +54,27 @@ pub fn spawn_pcm16_sink(
     AudioSinkGuard { stop, thread }
 }
 
-#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+#[cfg(all(feature = "rdp-backends"))]
 fn playback_thread_main(
+    queue: Arc<Mutex<VecDeque<i16>>>,
+    stop: Arc<AtomicBool>,
+    channels: u16,
+    sample_rate: u32,
+) {
+    // A platform audio backend may panic instead of returning an error
+    // when no usable output device/context exists (notably Android's
+    // AAudio host before an app context is available). Remote-audio
+    // playback is best-effort: never let it take the process down.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        playback_thread_main_cpal(queue, stop, channels, sample_rate);
+    }));
+    if result.is_err() {
+        tracing::warn!("audio playback backend failed; remote audio stays silent for this session");
+    }
+}
+
+#[cfg(all(feature = "rdp-backends"))]
+fn playback_thread_main_cpal(
     queue: Arc<Mutex<VecDeque<i16>>>,
     stop: Arc<AtomicBool>,
     channels: u16,
@@ -88,7 +107,7 @@ fn playback_thread_main(
     }
 }
 
-#[cfg(not(all(feature = "rdp-backends", not(target_os = "android"))))]
+#[cfg(not(all(feature = "rdp-backends")))]
 fn playback_thread_main(
     _queue: Arc<Mutex<VecDeque<i16>>>,
     _stop: Arc<AtomicBool>,
@@ -99,7 +118,7 @@ fn playback_thread_main(
     // by nobody and the caller's cap keeps it bounded.
 }
 
-#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+#[cfg(all(feature = "rdp-backends"))]
 fn open_pcm_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -128,7 +147,7 @@ fn open_pcm_stream(
     Some(stream)
 }
 
-#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+#[cfg(all(feature = "rdp-backends"))]
 fn wait_for_stop(stop: &AtomicBool) {
     use std::time::Duration;
 
@@ -143,7 +162,7 @@ fn wait_for_stop(stop: &AtomicBool) {
 /// stereo averaged when channel counts differ). Runs on the audio
 /// thread; a contended lock yields silence for that period instead of
 /// blocking it.
-#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+#[cfg(all(feature = "rdp-backends"))]
 fn make_callback(
     queue: Arc<Mutex<VecDeque<i16>>>,
     source_channels: u16,

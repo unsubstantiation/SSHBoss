@@ -25,7 +25,10 @@ ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev =
 ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 ironrdp-rdpsnd = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-rdpeudp = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["std"] }
+ironrdp-rdpeudp-tokio = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["rustls-ring"] }
 ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f", features = ["rustls-verifier"] }
 tracing = "0.1"
 sshboss-crypto.workspace = true
 sshboss-platform = { workspace = true, features = ["rdp-backends"] }
@@ -47,6 +50,7 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "0db28d5d2925fc6c4b2fbdb81d6d067d5f5a164f" }
 tempfile = "3"
 sshboss-test-support.workspace = true
 axum.workspace = true

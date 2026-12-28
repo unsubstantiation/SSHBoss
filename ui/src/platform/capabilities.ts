@@ -29,6 +29,7 @@ const HOST_CAPABILITY_FLAGS = [
   'backgroundTransfers',
   'sshAgent',
   'nx3',
+  'nxViewer',
   'biometrics',
 ] as const satisfies readonly (keyof HostCapabilitiesResponse)[];
 
@@ -66,6 +67,7 @@ export function hostCapabilities(response: unknown = null): HostCapabilities {
     backgroundTransfers: candidate.backgroundTransfers as boolean,
     sshAgent: candidate.sshAgent as boolean,
     nx3: candidate.nx3 as boolean,
+    nxViewer: candidate.nxViewer as boolean,
     biometrics: candidate.biometrics as boolean,
   };
 }
@@ -101,6 +103,7 @@ function unavailableHostCapabilities(): HostCapabilities {
     backgroundTransfers: false,
     sshAgent: false,
     nx3: false,
+    nxViewer: false,
     biometrics: false,
   };
 }
@@ -139,6 +142,9 @@ export function hostDifferenceReason(
   }
   if (capability === 'nx3' && !caps.nx3) {
     return 'NX sessions need a local nxproxy binary (X2Go Client or the nxproxy package); this build cannot open them.';
+  }
+  if (capability === 'nxViewer' && !caps.nxViewer) {
+    return 'The NX browser viewer needs Xvfb, xwd, xdotool, and xclip on this computer; NX sessions open in an nxproxy window instead.';
   }
   return null;
 }

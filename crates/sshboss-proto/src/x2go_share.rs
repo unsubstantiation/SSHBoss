@@ -6,8 +6,7 @@
 //! - **Sound**: the server's PulseAudio `module-esound-sink` connects to
 //!   `127.0.0.1:<sound_port>` on the server and speaks the ESD (EsounD)
 //!   wire protocol. We register a reverse forward for that port and answer
-//!   as an ESD server, playing the PCM through CPAL (a discarding sink on
-//!   Android, where native audio is unavailable).
+//!   as an ESD server, playing the PCM through CPAL (AAudio on Android).
 //! - **Folder sharing**: `x2gomountdirs` on the server runs `sshfs` against
 //!   a client-side SSH endpoint. We generate a per-session keypair, start a
 //!   throwaway embedded SSH/SFTP server on loopback confined to exactly the

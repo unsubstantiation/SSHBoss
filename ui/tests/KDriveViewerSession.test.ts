@@ -182,3 +182,46 @@ test('service JSON reaches the renderer and malformed IPC closes the session', a
   assert.equal(s.closes,1); assert.equal(s.errors.length,1);
   s.dom.window.close();
 });
+
+test('touch input is inert until the main image and then sends pointer and button events', async () => {
+  const s = setup();
+  s.viewer.element.getBoundingClientRect = () => ({left: 10, top: 20, right: 210, bottom: 120, width: 200, height: 100}) as DOMRect;
+  const touch = (type: string, entries: [identifier: number, clientX: number, clientY: number][]) => {
+    const event = new s.dom.window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperty(event, 'changedTouches', {value: entries.map(([identifier, clientX, clientY]) => ({identifier, clientX, clientY}))});
+    s.viewer.element.dispatchEvent(event);
+    return event;
+  };
+  assert.equal(touch('touchstart', [[1, 110, 70]]).defaultPrevented, false);
+  assert.equal(s.inputs.length, 0);
+  await s.viewer.receive({type:'frame', frame:{...main().frame, width:400, height:200}});
+  assert.equal(touch('touchstart', [[1, 110, 70]]).defaultPrevented, true);
+  touch('touchmove', [[1, 500, -20]]);
+  touch('touchend', [[1, 500, -20]]);
+  await tick();
+  assert.deepEqual(s.inputs, [
+    {type: 'button', down: true, button: 0, x: 200, y: 100},
+    {type: 'pointer', x: 399, y: 0},
+    {type: 'button', down: false, button: 0, x: 399, y: 0},
+  ]);
+  s.viewer.close(); s.dom.window.close();
+});
+
+test('the soft keyboard is inert until the main image and then sends committed text', async () => {
+  const s = setup();
+  assert.equal(s.viewer.supportsKeyboard, true);
+  s.viewer.showKeyboard();
+  assert.equal(s.dom.window.document.querySelector('textarea'), null);
+  await s.viewer.receive(main());
+  s.viewer.showKeyboard();
+  const field = s.dom.window.document.querySelector('textarea')!;
+  assert.equal(s.dom.window.document.activeElement, field);
+  field.value = 'hello';
+  field.dispatchEvent(new s.dom.window.InputEvent('input'));
+  await tick();
+  assert.deepEqual(s.inputs, [{type: 'text', text: 'hello'}]);
+  s.viewer.close();
+  assert.equal(s.dom.window.document.querySelector('textarea'), null);
+  assert.equal(s.viewer.supportsKeyboard, false);
+  s.dom.window.close();
+});

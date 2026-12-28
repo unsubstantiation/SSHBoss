@@ -13,15 +13,19 @@ Both viewers run inside SSHBoss.
    private authority, paste its certificate under **Additional CA certificate** after verifying it.
 4. Network Level Authentication (NLA) is the default (`auto`). Servers without NLA, such as ordinary
    xrdp, need **Use TLS-only compatibility mode**. A site's saved **RDP security** applies to every open:
-   - `nla` forces NLA; `tls` forces TLS-only; `rdp` selects standard RDP security. A per-open TLS-only
-     choice that contradicts a saved named mode is refused.
+   - `nla` forces NLA; `tls` forces TLS-only; `ext` forces RDSTLS (external); `rdp` selects standard
+     RDP security. A per-open TLS-only choice that contradicts a saved named mode is refused.
    - `auto` follows the dialog checkbox.
    - SSHBoss never switches modes automatically after a failed attempt.
    - Standard RDP security (`rdp`) is **unencrypted**: no TLS and no CredSSP, so credentials and the
      session travel in cleartext. The client library supports only the no-encryption variant. It exists
      for servers that offer nothing else on trusted networks; SSHBoss logs a warning for every such
-     connection and returns it in the open response. External (RDSTLS, `ext`) initiation is not offered:
-     the client library supports RDSTLS only for presenting a redirected connection's password blob.
+     connection and returns it in the open response. `ext` selects external (RDSTLS) security: after
+     the verified TLS handshake, the RDSTLS password-credentials exchange runs with a zero redirection
+     GUID — the same exchange the client library performs for redirected connections, minus the
+     redirection. If the server answers with plain TLS instead of RDSTLS, the attempt is refused; there
+     is no silent downgrade to another mode. RDSTLS is a Windows RDS feature; servers such as xrdp do
+     not offer it.
 
 Closing the viewer or its tab disconnects. Clipboard sharing, audio, drive redirection, the EGFX
 graphics pipeline and dynamic resizing are requested when the site asks for them. If the server
@@ -47,8 +51,18 @@ positions and stacking order, with the usual keyboard and mouse input. Windows h
 title bars; showing, hiding and ordering are driven by the server.
 
 **Limits:** the desktop is capped at 2,097,152 pixels, a bound shared by the service pipe and the
-viewer, so a server cannot force a huge allocation. Multitransport (UDP) sidebands are declined, so the
-session stays on the verified TCP/TLS transport, including over an SSH tunnel. A direct connection or
+viewer, so a server cannot force a huge allocation. The reliable-UDP multitransport sideband
+(RDPEUDP2 + TLS over MS-RDPEMT, with Soft-Sync) is advertised only on direct routes with a
+TLS-protected primary connection and an attached dynamic-channel container: the sideband dials
+the primary connection's exact TCP peer, is bound to the session by the server's security
+cookie, and verifies its TLS certificate strictly (falling back to accepting only the exact
+certificate the primary connection was verified with). It is never offered over an SSH channel
+or under standard RDP security, so tunneled sessions stay on the verified TCP/TLS transport.
+Bootstrap is fail-soft: any failure is reported to the server as E_ABORT and the session
+continues over TCP, and a tunnel that closes before Soft-Sync is dropped the same way.
+Outbound-initiated dynamic-channel traffic that arrives without a channel batch (microphone
+capture packets) still travels over TCP; if the server soft-syncs that channel, such packets
+are dropped rather than misrouted. A direct connection or
 desktop probe bypasses a saved SSH jump host or proxy only with a warning (logged and shown in the
 viewer); the configured route is used whenever the SSH route is selected.
 
@@ -59,8 +73,15 @@ what a touch does. **Keyboard** appears if the server accepts Unicode input.
 and pointer moves, and a display-control resize that makes the server deactivate and reactivate the session at the
 new size. The complete viewer is also driven through the service routes against the same fixture.
 Bitmap-recovery redraws are implemented in the session actor (a malformed bitmap asks the server for a
-full redraw) but have no live trigger, since a well-behaved server never sends a malformed bitmap.
-Windows RDP servers and physical Android devices are outside the fixture set.
+full redraw). A well-behaved server never sends a malformed bitmap, so there is no live-server trigger;
+instead a stage-level test feeds truncated and out-of-bounds Fast-Path bitmap updates and asserts the
+session survives, flags recovery, and encodes the preferred redraw.
+RDSTLS (`ext`) initiation is covered by unit tests for the advertised protocol set and configuration
+validation, plus a live assertion that initiating it against xrdp is refused instead of downgraded; no
+fixture server offers RDSTLS itself. A weekly Windows job (`windows-rdp-integration.yml`) additionally
+verifies verified-TLS frames against the runner's own Microsoft RDP server. Physical Android devices
+remain outside the fixture set — the emulator smoke covers app startup, but on-device audio/touch
+behavior needs a real device.
 
 ## X2Go
 
@@ -68,7 +89,8 @@ Two backends exist. A session's backend is fixed when it starts, because the ser
 session ID, and SSHBoss refuses to reopen a session with the other backend.
 
 - **KDrive:** the built-in viewer renders the frames.
-- **NX (NX3):** the classic nxagent backend, rendered by a local `nxproxy` process.
+- **NX (NX3):** the classic nxagent backend, rendered by a local `nxproxy` process — in the page when
+  the host has the X capture tools, otherwise in an nxproxy window.
 
 Both backends share sound and folders over the existing SSH connection, as the reverse forwards
 the X2Go server expects from its clients:
@@ -76,8 +98,9 @@ the X2Go server expects from its clients:
 **Sound.** When the agent reports a sound port, SSHBoss registers a `tcpip-forward` for it and
 answers as an ESD (EsounD) server: the server's PulseAudio esound sink streams PCM to this
 computer, played through the local audio device. Sound is on by default; untick **Sound** in the
-X2Go options to disable it. On Android there is no native audio path in this build, so sound
-connects but stays silent. Record/monitor streams are answered with silence.
+X2Go options to disable it. On Android, playback uses the platform audio output through the same CPAL
+sink (AAudio); microphone capture remains unavailable there. Record/monitor streams are answered with
+silence.
 
 **Folder sharing.** Enter absolute local folder paths (separated by ';') in the X2Go dialog to
 mount them into the session, the way x2goclient does with `x2gomountdirs`. SSHBoss generates a
@@ -90,16 +113,25 @@ choices are per-open dialog options, not saved site options.
 
 **NX sessions.** SSHBoss starts an NX desktop session (`D` session type), tunnels the agent's graphics
 port to a local port over the existing SSH connection, and launches your local `nxproxy` in client mode
-against that tunnel with the session cookie, as x2goclient does. nxproxy draws on this computer's X
-server, so the host needs:
+against that tunnel with the session cookie, as x2goclient does. nxproxy then draws either in the page
+or in its own window, depending on what the host offers:
 
-- an `nxproxy` binary, from `PATH`, a standard X2GoClient or NoMachine install directory, or
-  `SSHBOSS_NXPROXY`;
-- a reachable X server via `DISPLAY` (a Linux desktop session, XQuartz or VcXsrv). Without one, nxproxy
-  exits at once, and SSHBoss logs its output and the reason.
+- **Browser viewer** (preferred when available): nxproxy draws into a private per-session Xvfb display
+  that only SSHBoss can reach, and the page renders it — frames are captured with `xwd`, input is
+  injected with `xdotool`, and the text clipboard is bridged with `xclip` (only when clipboard sharing
+  is enabled for the session, like KDrive). No `DISPLAY` on the host is needed. This needs all four
+  tools — `Xvfb`, `xwd`, `xdotool` and `xclip` — from `PATH` or the `SSHBOSS_NX_XVFB`, `SSHBOSS_NX_XWD`,
+  `SSHBOSS_NX_XDOTOOL` and `SSHBOSS_NX_XCLIP` overrides. The display is fixed-size (the size chosen when
+  the session opens) and refreshes by whole-frame capture, so it suits productivity desktops rather
+  than video. The `nxViewer` capability is reported only when every tool was found.
+- **Native window** (fallback): nxproxy draws on this computer's X server, so the host needs a
+  reachable X server via `DISPLAY` (a Linux desktop session, XQuartz or VcXsrv). Without one, nxproxy
+  exits at once, and SSHBoss logs its output and the reason. Keyboard, mouse and clipboard then live
+  inside the nxproxy window and its NX connection, so SSHBoss does not forward them.
 
-Keyboard, mouse and clipboard for NX live inside the nxproxy window and its NX connection, so SSHBoss
-does not forward them. The `nx3` capability is reported only on desktop builds where nxproxy was found.
+Either way the host needs an `nxproxy` binary, from `PATH`, a standard X2GoClient or NoMachine install
+directory, or `SSHBOSS_NXPROXY`. The `nx3` capability is reported only on desktop builds where nxproxy
+was found.
 
 The server needs `x2goserver` and `x2goserver-xsession` (Debian and Ubuntu names) for NX,
 `x2goserver-x2gokdrive` for KDrive, and a desktop such as XFCE. SSHBoss can install the packages from
@@ -115,6 +147,8 @@ ISDN or modem); and pack method (such as `16m-jpeg-9` or `16m-png`). Per-open `d
 names the setting; they never fall back silently.
 
 - **Closing the viewer ends the session.** Use **Suspend** to keep it.
+- At most two X2Go viewers — KDrive and NX combined — may be open or starting at once; each holds an
+  SSH graphics channel or a local `nxproxy` process.
 - After an unexpected failure, a new session is ended and a resumed one suspended. If SSH is lost, the
   session's state on the server is unknown.
 
@@ -134,7 +168,8 @@ fixture set.
 | Session start, resume and cleanup | `crates/sshboss-proto/src/x2go_control.rs` |
 | SSH channel and handshake; NX tunnel and nxproxy options | `x2go_transport.rs` |
 | Local nxproxy discovery and supervision | `crates/sshboss-platform/src/nx_backends.rs` |
-| Message framing; server versions 7 and 8 only | `kdrive_wire.rs` |
+| NX browser viewer: private Xvfb display, `xwd` capture, `xdotool` input, `xclip` clipboard | `crates/sshboss-platform/src/nx_viewer_backends.rs`, `crates/sshboss-proto/src/nx_input.rs`, `ui/src/platform/nx-viewer-session.ts` |
+| Message framing; server feature version 7 or newer (older refused) | `kdrive_wire.rs` |
 | Images, cursors, cache and input | `kdrive_image.rs`, `desktop_frame_cache.rs`, `kdrive_input.rs` |
 | Service bridge | `crates/sshboss-service/src/x2go_bridge.rs` |
 | Drawing | `ui/src/platform/kdrive-viewer-session.ts`, `desktop-frame-renderer.ts` |
@@ -148,5 +183,8 @@ fixture set.
 [Casement KDrive client](https://github.com/Inkbraid/casement-plugin-x2go). This is an independent
 implementation; no code or captured data was copied, and it must stay that way. NX sessions carry X11
 drawing commands, which SSHBoss does not implement. Instead it launches the user's own installed
+`nxproxy` (GPL-2.0-only [`nxcomp`](https://github.com/ArcticaProject/nx-libs), kept outside this
+codebase as an external process) and tunnels its connection over SSH, as x2goclient does.
+aunches the user's own installed
 `nxproxy` (GPL-2.0-only [`nxcomp`](https://github.com/ArcticaProject/nx-libs), kept outside this
 codebase as an external process) and tunnels its connection over SSH, as x2goclient does.

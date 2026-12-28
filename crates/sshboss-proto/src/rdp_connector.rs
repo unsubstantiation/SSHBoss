@@ -4,14 +4,18 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
 use ironrdp_connector::{ClientConnector, Config, ConnectionOutcome, ConnectionResult, Credentials};
-use ironrdp_tokio::{MovableTokioFramed, NetworkClient};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel};
 use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::multitransport::{MultitransportRequestPdu, MultitransportResponsePdu, RequestedProtocol};
+use ironrdp_rdpeudp_tokio::{MultitransportBootstrap, UdpTlsConfig, UdpTransport};
+use ironrdp_tls::CertificateValidation;
+use ironrdp_tokio::{MovableTokioFramed, NetworkClient};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -302,6 +306,85 @@ pub fn apply_remote_app(config: &mut Config, program: &str) {
     config.alternate_shell = program.to_owned();
 }
 
+/// Bound for one multitransport UDP bootstrap attempt (during connection
+/// finalization or for a late active-phase request). The RDPEUDP2 handshake
+/// has its own shorter timeouts; this only stops a stuck attempt from
+/// stalling connection setup or the session actor.
+pub(crate) const UDP_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A request to advertise and attach the reliable-UDP multitransport
+/// sideband (MS-RDPEUDP2 + MS-RDPEMT over TLS, Soft-Sync) next to the
+/// primary connection. Supplied only for direct routes: the sideband dials
+/// the primary connection's exact TCP peer, so it is never offered when the
+/// primary bytes travel over an SSH channel. The server is asked for the
+/// sideband during connection finalization, or later mid-session; any
+/// bootstrap failure is reported to the server (E_ABORT) and the session
+/// simply continues over TCP.
+#[derive(Clone, Debug)]
+pub struct RdpUdpRequest {
+    /// Socket address of the primary connection's TCP peer.
+    pub peer: SocketAddr,
+    /// Name the sideband's TLS handshake is verified against (the same
+    /// destination identity as the primary connection).
+    pub server_name: String,
+}
+
+/// Established bootstrap parameters retained by the session so a late
+/// multitransport request (arriving after finalization) can be honored the
+/// same way.
+#[derive(Clone)]
+pub(crate) struct RdpUdpBootstrap {
+    pub(crate) peer: SocketAddr,
+    pub(crate) server_name: String,
+    pub(crate) tls: UdpTlsConfig,
+}
+
+/// Establish the RDPEUDP2+TLS tunnel for one server multitransport request.
+/// On success the transport carries unframed DRDYNVC PDUs; the caller
+/// reports the outcome to the server and enables the stage tunnel only after
+/// the response was sent. Failures come back as a short failure-kind string
+/// for logging; every failure is safe to report as E_ABORT while the
+/// session continues over TCP.
+pub(crate) async fn bootstrap_udp_transport(
+    request: MultitransportRequestPdu,
+    config: RdpUdpBootstrap,
+) -> Result<UdpTransport, String> {
+    let mut bootstrap = MultitransportBootstrap::new(request);
+    bootstrap
+        .connect(
+            config.peer,
+            config.server_name,
+            ironrdp_rdpeudp::ConnectionConfig {
+                offer_version: ironrdp_rdpeudp::pdu::UdpVersion::V3,
+                ..ironrdp_rdpeudp::ConnectionConfig::default()
+            },
+            config.tls,
+        )
+        .await
+        .map_err(|error| {
+            let failure = match error.kind() {
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::Socket(_) => "socket",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::Handshake(_) => "handshake",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::HandshakeTimeout => "handshake-timeout",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::Tls(_) => "tls",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::TlsTimeout => "tls-timeout",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::Rdpemt(_) => "rdpemt",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::TunnelTimeout => "tunnel-timeout",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::TunnelRejected { .. } => "tunnel-rejected",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::DriverPanic => "driver-panic",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::Driver(_) => "driver",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::UnsupportedProtocol { .. } => "unsupported-protocol",
+                ironrdp_rdpeudp_tokio::UdpTransportErrorKind::PayloadTooLarge { .. } => "payload-too-large",
+                _ => "unknown",
+            };
+            warn!(failure, "reliable UDP multitransport bootstrap failed");
+            failure.to_owned()
+        })?;
+    bootstrap
+        .take_transport()
+        .ok_or_else(|| "successful UDP bootstrap produced no transport".to_owned())
+}
+
 /// A successfully negotiated session; the owner must drive its active stage
 /// and close the stream when the viewer or owning tab closes.
 pub struct RdpConnection {
@@ -317,6 +400,15 @@ pub struct RdpConnection {
     dvc_messages: Option<mpsc::Receiver<Vec<ironrdp_svc::SvcMessage>>>,
     /// Owns the native clipboard integration; must outlive the session.
     _clipboard_keepalive: Option<sshboss_platform::rdp_backends::RdpClipboardKeepalive>,
+    /// Established reliable-UDP multitransport transport, when the server
+    /// accepted the sideband during connection finalization.
+    pub(crate) udp_transport: Option<UdpTransport>,
+    /// Bootstrap parameters for a late multitransport request, when a UDP
+    /// sideband was advertised for this connection.
+    pub(crate) udp_bootstrap: Option<RdpUdpBootstrap>,
+    /// Multitransport protocols already attempted (finalization or active
+    /// phase); duplicates are refused without re-dialing.
+    pub(crate) udp_attempted: Vec<RequestedProtocol>,
 }
 
 impl RdpConnection {
@@ -384,8 +476,16 @@ impl NetworkClient for NoAuxiliaryNetwork {
 /// are attached and attempted; a server refusing one is logged and the
 /// session continues without it. A server redirection completes as
 /// [`NegotiateFailure::Redirected`] so the caller can redial the target
-/// through the same verified route. Any failure or cancellation drops the
-/// stream.
+/// through the same verified route. When `rdstls_initiate` is set, a fresh
+/// (non-redirected) connection requests RDSTLS (external) security: the
+/// connector runs the RDSTLS password-credentials exchange over the
+/// verified TLS channel with a zero redirection GUID, and the attempt is
+/// refused unless the server actually selected RDSTLS. When `multitransport`
+/// is supplied (direct routes with a TLS-protected primary connection only),
+/// the reliable-UDP sideband is advertised with Soft-Sync and attached during
+/// finalization when the server asks for it; bootstrap failures are reported
+/// to the server and the connection continues over TCP. Any failure or
+/// cancellation drops the stream.
 ///
 /// The full handshake has one deadline. Credentials are passed to IronRDP;
 /// they must never be logged or persisted by the caller. Some authentication
@@ -395,20 +495,24 @@ pub async fn negotiate_with_channels(
     config: Config,
     channels: &RdpChannelOptions,
     redirect: Option<&RdpRedirect>,
+    rdstls_initiate: bool,
+    multitransport: Option<RdpUdpRequest>,
     additional_ca: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<RdpConnection, NegotiateFailure> {
     let size = config.desktop_size;
     let remote_app_requested = config.remote_application_mode;
-    // Exactly one security mode must be selected: one enhanced mode (NLA or
-    // TLS-only), or standard RDP security on its own. TLS-only is an explicit
+    // Exactly one security mode must be selected: one enhanced mode (NLA,
+    // TLS-only, or RDSTLS initiation over TLS), or standard RDP security on
+    // its own. TLS-only is an explicit
     // compatibility choice, never an automatic fallback from NLA, and no mode
     // ever falls back to another after a failed attempt. Standard RDP
     // security is unencrypted (the client library supports only the
     // no-encryption variant), so it is attempted only when explicitly
-    // selected and always with a warning. Multitransport is not advertised
-    // by this connector, so a configuration asking for it is refused rather
-    // than silently renegotiated. RemoteApp mode is advertised when a
+    // selected and always with a warning. Multitransport UDP is advertised
+    // only when the caller supplies a sideband request (direct route, TLS
+    // primary) and a dynamic-channel container is attached for Soft-Sync to
+    // move channels onto the tunnel. RemoteApp mode is advertised when a
     // program is configured; the session composites server windows into
     // the viewer surface.
     let standard = config.enable_standard_rdp_security;
@@ -416,15 +520,34 @@ pub async fn negotiate_with_channels(
         return Err(NegotiateFailure::Failed(ProtoError::Transport(
             "Standard RDP security cannot be combined with TLS or CredSSP.".into())));
     }
+    if rdstls_initiate && (standard || config.enable_credssp || !config.enable_tls) {
+        return Err(NegotiateFailure::Failed(ProtoError::Transport(
+            "RDSTLS initiation requires TLS transport without CredSSP or standard RDP security.".into())));
+    }
     if standard {
         warn!("RDP connection uses standard RDP security (PROTOCOL_RDP): no TLS and no CredSSP — credentials and session traffic are unencrypted on this transport. Use only on a trusted network");
     }
     if config.remote_application_mode {
         info!("RDP RemoteApp mode requested; server windows will be composited into the viewer surface");
     }
-    if config.multitransport_flags.is_some() {
-        warn!("RDP multitransport requested but no UDP sideband transport is attached; refusing the attempt");
+    if multitransport.is_some() && standard {
+        return Err(NegotiateFailure::Failed(ProtoError::Transport(
+            "Multitransport UDP requires a TLS-protected primary connection.".into())));
     }
+    // Soft-Sync can only move dynamic channels onto the UDP tunnel, so the
+    // sideband is advertised only when the DRDYNVC container will be attached.
+    let multitransport = if channels.egfx || channels.audio_capture {
+        multitransport
+    } else {
+        if multitransport.is_some() {
+            warn!("RDP multitransport requested without any dynamic channel; not advertising a UDP sideband");
+        }
+        None
+    };
+    config.multitransport_flags = multitransport.as_ref().map(|_| {
+        ironrdp_pdu::gcc::MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR
+            | ironrdp_pdu::gcc::MultiTransportFlags::SOFT_SYNC_TCP_TO_UDP
+    });
     if remote_app_requested && config.alternate_shell.trim().is_empty() {
         return Err(NegotiateFailure::Failed(ProtoError::Transport(
             "RemoteApp mode requires a program to launch.".into())));
@@ -440,8 +563,7 @@ pub async fn negotiate_with_channels(
     if (!standard && config.enable_credssp == config.enable_tls) ||
         !matches!(&config.credentials, Credentials::UsernamePassword { .. }) ||
         size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
-        u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS ||
-        config.multitransport_flags.is_some()
+        u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS
     {
         return Err(NegotiateFailure::Failed(ProtoError::Transport("Unsupported or unsafe RDP configuration.".into())));
     }
@@ -451,7 +573,21 @@ pub async fn negotiate_with_channels(
         // address. The client-info address is informational, not the identity
         // used for authentication.
         let client_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        // Fresh RDSTLS initiation presents the configured password in the
+        // RDSTLS password-credentials exchange with a zero redirection
+        // GUID (MS-RDPBCGR 5.4.5); extract it before the config moves into
+        // the connector. A PK-encrypted redirection, when present, takes
+        // precedence over fresh initiation below.
+        let rdstls_password = if rdstls_initiate {
+            match &config.credentials {
+                Credentials::UsernamePassword { password, .. } => Some(password.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut connector = ClientConnector::new(config, client_addr);
+        let mut rdstls_redirect_applied = false;
         if let Some(redirect) = redirect {
             if let Some(token) = redirect.routing_token()? {
                 connector = connector.with_load_balance_info(token);
@@ -463,6 +599,7 @@ pub async fn negotiate_with_channels(
                     (Some(guid), Some(password)) if !guid.is_empty() && !password.is_empty() => {
                         info!("following RDP redirection with an RDSTLS password (session {})", redirect.session_id);
                         connector = connector.with_rdstls_redirection(guid.clone(), password.clone());
+                        rdstls_redirect_applied = true;
                     }
                     _ => warn!("RDSTLS redirection carries no usable GUID/password; following with the original credentials (session {})", redirect.session_id),
                 }
@@ -470,6 +607,14 @@ pub async fn negotiate_with_channels(
                 if !password.is_empty() {
                     connector = connector.with_redirection_password_cookie(password.clone());
                 }
+            }
+        }
+        if let Some(password) = rdstls_password {
+            if rdstls_redirect_applied {
+                debug!("RDSTLS redirection credentials take precedence over fresh RDSTLS initiation");
+            } else {
+                info!("RDSTLS (external) security initiation requested; presenting credentials with a zero redirection GUID");
+                connector = connector.with_rdstls_redirection(vec![0u8; 16], password);
             }
         }
 
@@ -547,19 +692,78 @@ pub async fn negotiate_with_channels(
             return Err(NegotiateFailure::Failed(ProtoError::Transport("Unexpected data before the RDP security upgrade.".into())));
         }
         let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
-        let (session_stream, public_key) = if standard {
+        let (session_stream, public_key, leaf_der) = if standard {
             // Standard RDP security has no TLS upgrade step; the negotiated
             // stream continues unencrypted (warned about above).
-            (RdpSessionStream::Plain(stream), Vec::new())
+            (RdpSessionStream::Plain(stream), Vec::new(), Vec::new())
         } else {
-            let (tls, public_key) = rdp_tls::upgrade_rdp(stream, additional_ca).await.map_err(NegotiateFailure::Failed)?;
-            (RdpSessionStream::Tls(Box::new(tls)), public_key)
+            let (tls, public_key, leaf_der) = rdp_tls::upgrade_rdp(stream, additional_ca).await.map_err(NegotiateFailure::Failed)?;
+            (RdpSessionStream::Tls(Box::new(tls)), public_key, leaf_der)
         };
+        // Multitransport sideband preparation: strict UDP TLS validation
+        // against the platform roots, with a fallback that accepts only the
+        // exact certificate the primary connection was verified with (so
+        // servers under a locally trusted CA configured for the primary
+        // connection still work, without ever accepting a different cert).
+        // The callback fires only when strict validation fails.
+        let udp_bootstrap = multitransport.as_ref().map(|request| {
+            let pinned = leaf_der.clone();
+            RdpUdpBootstrap {
+                peer: request.peer,
+                server_name: request.server_name.clone(),
+                tls: UdpTlsConfig {
+                    certificate_validation: CertificateValidation::Strict,
+                    certificate_validation_callback: Some(Arc::new(move |der: &[u8], _endpoint: &str, _error: &str| der == pinned.as_slice())),
+                    certificate_validation_endpoint: request.server_name.clone(),
+                },
+            }
+        });
+        struct MultitransportShared {
+            transport: Option<UdpTransport>,
+            attempted: Vec<RequestedProtocol>,
+        }
+        let udp_shared = Arc::new(Mutex::new(MultitransportShared { transport: None, attempted: Vec::new() }));
         let mut framed = MovableTokioFramed::new(session_stream);
         let mut network = NoAuxiliaryNetwork;
-        let outcome = ironrdp_tokio::connect_finalize(
-            upgraded, connector, &mut framed, &mut network, destination.into(), public_key, None,
-        ).await.map_err(|_| NegotiateFailure::Failed(ProtoError::Transport("RDP authentication or connection setup failed.".into())))?;
+        let outcome = if let Some(bootstrap) = &udp_bootstrap {
+            let shared = Arc::clone(&udp_shared);
+            let bootstrap = bootstrap.clone();
+            ironrdp_tokio::connect_finalize_with_multitransport(
+                upgraded, connector, &mut framed, &mut network, destination.into(), public_key, None,
+                async move |request: MultitransportRequestPdu, soft_sync: bool| {
+                    {
+                        let mut state = shared.lock().unwrap();
+                        if state.attempted.contains(&request.requested_protocol) {
+                            warn!(request_id = request.request_id, requested_protocol = ?request.requested_protocol, "Rejecting duplicate multitransport request");
+                            return Ok(ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT));
+                        }
+                        state.attempted.push(request.requested_protocol);
+                    }
+                    if !soft_sync {
+                        warn!(request_id = request.request_id, requested_protocol = ?request.requested_protocol, "Rejecting multitransport request without Soft-Sync");
+                        return Ok(ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT));
+                    }
+                    match tokio::time::timeout(UDP_BOOTSTRAP_TIMEOUT, bootstrap_udp_transport(request, bootstrap.clone())).await {
+                        Ok(Ok(transport)) => {
+                            shared.lock().unwrap().transport = Some(transport);
+                            Ok(ironrdp_connector::MultitransportResult::Success)
+                        }
+                        Ok(Err(error)) => {
+                            warn!(%error, "Reliable UDP bootstrap failed; continuing with TCP");
+                            Ok(ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT))
+                        }
+                        Err(_) => {
+                            warn!("Reliable UDP bootstrap timed out; continuing with TCP");
+                            Ok(ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT))
+                        }
+                    }
+                },
+            ).await
+        } else {
+            ironrdp_tokio::connect_finalize(
+                upgraded, connector, &mut framed, &mut network, destination.into(), public_key, None,
+            ).await
+        }.map_err(|_| NegotiateFailure::Failed(ProtoError::Transport("RDP authentication or connection setup failed.".into())))?;
         let result = match outcome {
             ConnectionOutcome::Connected(result) => result,
             ConnectionOutcome::Redirected(pdu) => {
@@ -575,6 +779,15 @@ pub async fn negotiate_with_channels(
                 return Err(NegotiateFailure::Redirected(Box::new(redirect)));
             }
         };
+        // The connector does not expose the selected protocol before the
+        // exchange completes, so a server that answered RDSTLS initiation
+        // with plain TLS is refused here — after the TLS-protected setup,
+        // but before the session reaches the caller. There is no silent
+        // downgrade to a different security mode.
+        if rdstls_initiate && result.selected_protocol != ironrdp_pdu::nego::SecurityProtocol::RDSTLS {
+            return Err(NegotiateFailure::Failed(ProtoError::Transport(
+                "The server did not select RDSTLS (external) security; refusing to continue in a different security mode.".into())));
+        }
         let size = result.desktop_size;
         if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 ||
             u32::from(size.width) * u32::from(size.height) > MAX_RDP_PIXELS {
@@ -584,6 +797,13 @@ pub async fn negotiate_with_channels(
         if remote_app_requested && !remote_app {
             warn!("RDP server did not negotiate Window List support; RemoteApp windows are unavailable in this session");
         }
+        let (udp_transport, udp_attempted) = {
+            let mut shared = udp_shared.lock().unwrap();
+            (shared.transport.take(), std::mem::take(&mut shared.attempted))
+        };
+        if udp_transport.is_some() {
+            info!("RDP reliable-UDP multitransport tunnel established during connection finalization");
+        }
         Ok(RdpConnection {
             result,
             framed,
@@ -591,6 +811,9 @@ pub async fn negotiate_with_channels(
             clipboard_messages: Some(clipboard_rx),
             dvc_messages: Some(dvc_rx),
             _clipboard_keepalive: clipboard_keepalive,
+            udp_transport,
+            udp_bootstrap,
+            udp_attempted,
         })
     };
     match tokio::time::timeout(timeout, connect).await {
@@ -614,7 +837,26 @@ mod tests {
         additional_ca: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<RdpConnection, NegotiateFailure> {
-        negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, additional_ca, timeout).await
+        negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, false, None, additional_ca, timeout).await
+    }
+
+    #[tokio::test]
+    async fn multitransport_with_standard_security_is_refused_before_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        config.enable_credssp = false;
+        config.enable_standard_rdp_security = true;
+        config.autologon = true;
+        let udp = RdpUdpRequest { peer: listener.local_addr().unwrap(), server_name: "127.0.0.1".into() };
+        let result = negotiate_with_channels(
+            stream, config, &RdpChannelOptions::desktop_only(), None, false, Some(udp), None, Duration::from_secs(1),
+        ).await;
+        assert!(result.is_err(), "multitransport over an unencrypted primary must be refused");
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -802,6 +1044,50 @@ mod tests {
             Err(error) => error.to_string(),
         };
         assert!(error.contains("cannot be combined"), "{error}");
+        let mut data = [0; 1];
+        assert_eq!(socket.read(&mut data).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn rdstls_initiation_advertises_rdstls_and_ssl_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        config.enable_tls = true;
+        config.enable_credssp = false;
+        config.autologon = true;
+        let negotiation = tokio::spawn(async move {
+            negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, Duration::from_secs(5)).await
+        });
+        let mut header = [0; 4];
+        socket.read_exact(&mut header).await.unwrap();
+        let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+        assert!((12..=4096).contains(&length));
+        let mut packet = vec![0; length - 4];
+        socket.read_exact(&mut packet).await.unwrap();
+        let flags = u32::from_le_bytes(packet[packet.len()-4..].try_into().unwrap());
+        assert_eq!(flags & 8, 8, "RDSTLS must be requested");
+        assert_eq!(flags & 1, 1, "SSL must be requested alongside RDSTLS");
+        assert_eq!(flags & 2, 0, "NLA must not be requested for RDSTLS initiation");
+        negotiation.abort();
+    }
+
+    #[tokio::test]
+    async fn rdstls_initiation_with_credssp_is_refused_before_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // desktop_config defaults to CredSSP without TLS: RDSTLS initiation
+        // over that configuration must be refused up front.
+        let config = desktop_config("user".into(), "password".into(), None, 800, 600);
+        let error = match negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, Duration::from_secs(1)).await {
+            Ok(_) => panic!("RDSTLS initiation with CredSSP must be refused before sending data"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("RDSTLS initiation requires"), "{error}");
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
     }

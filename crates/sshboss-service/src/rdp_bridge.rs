@@ -11,7 +11,7 @@ use ironrdp_svc::SvcMessage;
 use serde_json::Value;
 use sshboss_proto::kdrive_input::DesktopInputEvent;
 use sshboss_proto::rdp_input::RdpInputTranslator;
-use sshboss_proto::rdp_session::{RdpFrame, RdpPacket, RdpSession, RdpUpdate};
+use sshboss_proto::rdp_session::{RdpFrame, RdpReadEvent, RdpSession, RdpUpdate};
 use sshboss_proto::ProtoError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -42,9 +42,16 @@ trait SessionDriver: Send + 'static {
 }
 
 impl SessionDriver for RdpSession {
-    type Packet = RdpPacket;
-    async fn read(&mut self) -> Result<RdpPacket, ProtoError> { self.read_packet().await }
-    async fn process(&mut self, packet: RdpPacket) -> Result<RdpUpdate, ProtoError> { self.process_packet(packet).await }
+    type Packet = RdpReadEvent;
+    async fn read(&mut self) -> Result<RdpReadEvent, ProtoError> { self.read_event().await }
+    async fn process(&mut self, packet: RdpReadEvent) -> Result<RdpUpdate, ProtoError> {
+        // One inbound event at a time from either transport; processing is
+        // never selected against input, so response writes stay safe.
+        match packet {
+            RdpReadEvent::Packet(packet) => self.process_packet(packet).await,
+            RdpReadEvent::Udp(payload) => self.process_udp_message(payload).await,
+        }
+    }
     async fn input(&mut self, translator: &mut RdpInputTranslator, event: &DesktopInputEvent) -> Result<RdpUpdate, ProtoError> {
         self.send_desktop_event(translator, event).await
     }

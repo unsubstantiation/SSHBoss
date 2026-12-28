@@ -3,6 +3,8 @@ import { DesktopInput, type DesktopInputEvent } from './desktop-input.js';
 import { decodeBoundedBase64 } from './files.js';
 import { KDRIVE_MAX_FRAME_BYTES } from './frame-limits.js';
 import { KDriveFramePipeline, type KDriveDecodedImage, type KDriveFrame, type KDriveRegion } from './kdrive-frame-pipeline.js';
+import { RdpSoftKeyboard } from './rdp-soft-keyboard.js';
+import { RdpTouchInput } from './rdp-touch-input.js';
 import { enqueueSerializedOperation, type SerializedQueueState } from './serialized-operation.js';
 
 export interface KDriveCursorPayload {
@@ -52,6 +54,8 @@ export interface KDriveViewerTransport {
 export interface KDriveViewerOptions {
   /** Accessible name for the painted canvas; the host supplies its translation. */
   ariaLabel?: string;
+  /** Accessible name for the touch soft keyboard; the host supplies its translation. */
+  inputAriaLabel?: string;
   onError?: (error: Error) => void;
   onSelection?: (text: string, selection: number) => void;
   onSelectionDemand?: (selection: number) => void;
@@ -162,6 +166,9 @@ function createDomBitmapDecoder(doc: Document): { decode(data: Uint8Array, width
 export class KDriveViewerSession {
   private readonly renderer: DesktopFrameRenderer;
   private readonly input: DesktopInput;
+  private readonly touchInput: RdpTouchInput;
+  private softKeyboard: RdpSoftKeyboard | null = null;
+  private ready = false;
   private readonly frames: KDriveFramePipeline;
   private readonly cursorCache = new Map<number, string>();
   private activeCursorSerial: number | null = null;
@@ -182,13 +189,36 @@ export class KDriveViewerSession {
               private readonly options: KDriveViewerOptions = {}) {
     this.renderer = new DesktopFrameRenderer(container, options.ariaLabel);
     this.frames = new KDriveFramePipeline(options.decoder ?? createDomBitmapDecoder(container.ownerDocument), this.renderer);
-    this.input = new DesktopInput(this.renderer, event => {
+    const send = (event: DesktopInputEvent): void => {
       if (this.closed) return;
       void this.enqueueTransport(() => transport.sendInput(event)).catch(() => {});
-    });
+    };
+    this.input = new DesktopInput(this.renderer, send);
+    this.touchInput = new RdpTouchInput(this.renderer, send, () => this.softKeyboard?.focused === true);
   }
 
   public get element(): HTMLCanvasElement { return this.renderer.element; }
+
+  /** Whether the touch soft keyboard is available (KDrive translates text). */
+  public get supportsKeyboard(): boolean { return !this.closed; }
+
+  /** Focus the touch soft keyboard; call from a user gesture. */
+  public showKeyboard(): void {
+    if (this.closed || !this.ready) return;
+    if (!this.softKeyboard) this.softKeyboard = new RdpSoftKeyboard(this.element.parentElement ?? this.element, event => {
+      if (this.closed) return;
+      void this.enqueueTransport(() => this.transport.sendInput(event)).catch(() => {});
+    }, () => this.fail(), this.options.inputAriaLabel);
+    this.softKeyboard.show();
+  }
+
+  public setTouchScrollMode(enabled: boolean): void {
+    if (!this.closed) this.touchInput.setScrollMode(enabled);
+  }
+
+  public setTouchRightClickMode(enabled: boolean): void {
+    if (!this.closed) this.touchInput.setRightClickMode(enabled);
+  }
 
   private enqueueTransport(op: () => Promise<void>): Promise<void> {
     return enqueueSerializedOperation(this.inputQueue, op, {
@@ -273,7 +303,11 @@ export class KDriveViewerSession {
       if (copy.type === 'frame') {
         await this.frames.apply(copy.frame);
         if (this.closed) throw new Error('KDrive viewer is closed.');
-        if (copy.frame.cacheId === 0 && copy.frame.x === -1 && copy.frame.y === -1) this.input.setEnabled(true);
+        if (copy.frame.cacheId === 0 && copy.frame.x === -1 && copy.frame.y === -1) {
+          this.ready = true;
+          this.input.setEnabled(true);
+          this.touchInput.setEnabled(true);
+        }
       } else if (copy.type === 'deleted-frames') {
         this.frames.deleteFrames(copy.ids);
       } else if (copy.type === 'cursor') {
@@ -291,7 +325,11 @@ export class KDriveViewerSession {
       } else if (copy.type === 'demand-selection') {
         try { this.options.onSelectionDemand?.(copy.selection); } catch { /* ignore UI callback error */ }
       } else if (copy.type === 'reinitialize') {
+        this.ready = false;
         this.input.setEnabled(false);
+        this.touchInput.setEnabled(false);
+        this.softKeyboard?.destroy();
+        this.softKeyboard = null;
         this.frames.reset();
         await this.requestMainImage();
       } else if (copy.type === 'disconnect') {
@@ -399,8 +437,12 @@ export class KDriveViewerSession {
   private closeInternal(failed: boolean): void {
     if (this.closed) return;
     this.closed = true;
+    this.ready = false;
     this.cancelMainRequest?.(new Error('KDrive viewer is closed.'));
     this.input.destroy();
+    this.touchInput.destroy();
+    this.softKeyboard?.destroy();
+    this.softKeyboard = null;
     try { this.frames.reset(); } catch { /* frame is still decoding */ }
     this.renderer.destroy();
     try { this.transport.close(failed); } catch { /* cleanup is best-effort */ }

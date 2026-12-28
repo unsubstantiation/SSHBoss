@@ -2279,6 +2279,9 @@ function bindRemoteDesktopAndTerminalActions() {
     'viewer-rdp-keyboard': () => showRdpKeyboard(),
     'viewer-rdp-toggle-scroll': () => toggleRdpScrollMode(),
     'viewer-rdp-toggle-right-click': () => toggleRdpRightClickMode(),
+    'viewer-x2go-keyboard': () => showX2GoKeyboard(),
+    'viewer-x2go-toggle-scroll': () => toggleX2GoScrollMode(),
+    'viewer-x2go-toggle-right-click': () => toggleX2GoRightClickMode(),
     'viewer-x2go-close': () => closeX2GoViewer(),
     'viewer-x2go-fit': () => fitX2GoViewer(),
     'viewer-x2go-send-clipboard': () => sendX2GoClipboard(),
@@ -4799,6 +4802,7 @@ const {
   saveCustomRemoteDesktopScript, resetCustomRemoteDesktopScript,
   copyRemoteDesktopScript, connectBuiltinRdp, closeBuiltinRdp,
   showRdpKeyboard, toggleRdpRightClickMode, toggleRdpScrollMode,
+  showX2GoKeyboard, toggleX2GoRightClickMode, toggleX2GoScrollMode,
   refreshX2GoSessions, closeX2GoViewer, suspendX2GoViewer,
   fitX2GoViewer, sendX2GoClipboard, terminateSelectedX2GoSession,
 } = Object.assign(window, window.SSHBossCore.createRemoteDesktopController({

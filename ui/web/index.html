@@ -1029,6 +1029,9 @@
         <div id="x2goSurface"></div>
       </div>
       <div class="modal-footer">
+        <button class="btn" id="x2goKeyboardBtn" hidden data-click-action="viewer-x2go-keyboard">Keyboard</button>
+        <button class="btn" id="x2goScrollBtn" hidden aria-pressed="false" data-click-action="viewer-x2go-toggle-scroll">Touch scroll mode</button>
+        <button class="btn" id="x2goRightClickBtn" hidden aria-pressed="false" data-click-action="viewer-x2go-toggle-right-click">Touch right-click mode</button>
         <button class="btn" id="x2goFitWindowBtn" data-click-action="viewer-x2go-fit">Fit window</button>
         <button class="btn" id="x2goClipboardSendBtn" style="display:none;" data-click-action="viewer-x2go-send-clipboard">Send clipboard</button>
         <button class="btn" id="x2goSuspendBtn" data-click-action="viewer-x2go-suspend">Suspend</button>
@@ -1557,6 +1560,7 @@
                   <option value="">Automatic</option>
                   <option value="nla">NLA (Network Level Authentication)</option>
                   <option value="tls">TLS</option>
+                  <option value="ext">External (RDSTLS)</option>
                   <option value="rdp">Standard RDP (unencrypted)</option>
                 </select>
               </div>

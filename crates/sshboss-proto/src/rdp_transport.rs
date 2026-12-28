@@ -28,6 +28,11 @@ pub enum RdpRoute {
 pub struct RdpStream {
     stream: Box<dyn AsyncStream>,
     server_name: String,
+    /// Socket address of the connected TCP peer; only set for direct
+    /// routes. The multitransport UDP sideband dials this exact peer, so
+    /// an SSH-channel stream (whose bytes do not travel directly to the
+    /// server) reports `None` and never advertises UDP.
+    peer_addr: Option<std::net::SocketAddr>,
     _ssh: Option<Arc<SshConnection>>,
 }
 
@@ -36,6 +41,12 @@ impl RdpStream {
     /// the bytes travel over an SSH channel.
     pub fn server_name(&self) -> &str {
         &self.server_name
+    }
+
+    /// The connected TCP peer's socket address on direct routes; `None`
+    /// when the stream travels over an SSH channel.
+    pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.peer_addr
     }
 }
 
@@ -50,20 +61,21 @@ pub async fn connect(host: &str, port: u16, route: RdpRoute, timeout: Duration) 
     {
         return Err(ProtoError::Transport("Invalid RDP destination.".into()));
     }
-    let (stream, ssh): (Box<dyn AsyncStream>, Option<Arc<SshConnection>>) = match route {
+    let (stream, ssh, peer_addr): (Box<dyn AsyncStream>, Option<Arc<SshConnection>>, Option<std::net::SocketAddr>) = match route {
         RdpRoute::Direct => {
             let stream = tokio::time::timeout(timeout, TcpStream::connect((host, port))).await
                 .map_err(|_| ProtoError::Transport("RDP connection timed out.".into()))?
                 .map_err(|error| ProtoError::Transport(format!("Could not connect to RDP destination: {error}")))?;
-            (Box::new(stream), None)
+            let peer_addr = stream.peer_addr().ok();
+            (Box::new(stream), None, peer_addr)
         }
         RdpRoute::Ssh(ssh) => {
             let stream = tokio::time::timeout(timeout, ssh.open_direct_tcpip_stream(host, port)).await
                 .map_err(|_| ProtoError::Transport("RDP SSH channel timed out.".into()))??;
-            (Box::new(stream), Some(ssh))
+            (Box::new(stream), Some(ssh), None)
         }
     };
-    Ok(RdpStream { stream, server_name: host.to_string(), _ssh: ssh })
+    Ok(RdpStream { stream, server_name: host.to_string(), peer_addr, _ssh: ssh })
 }
 
 impl AsyncRead for RdpStream {
@@ -163,7 +175,7 @@ mod tests {
             acceptor.accept(socket).await.is_ok()
         });
         let stream = connect("localhost", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
-        let (_tls, key) = crate::rdp_tls::upgrade_rdp(stream, Some(&pki.ca_cert_pem)).await.unwrap();
+        let (_tls, key, _leaf) = crate::rdp_tls::upgrade_rdp(stream, Some(&pki.ca_cert_pem)).await.unwrap();
         assert!(!key.is_empty());
         assert!(peer.await.unwrap());
     }

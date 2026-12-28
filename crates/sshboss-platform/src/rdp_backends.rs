@@ -138,23 +138,16 @@ where
     (ironrdp_cliprdr_native::StubClipboard::new().backend_factory(), None)
 }
 
-/// The local audio playback backend for RDPSND: real device playback on
-/// desktop platforms, a discarding no-op where native audio is unavailable
-/// (the second return value reports which one was provided).
+/// The local audio playback backend for RDPSND: the native CPAL backend
+/// (AAudio on Android). The boolean reports that native playback was
+/// provided; it is kept for call-site logging.
 pub fn rdp_audio_playback_handler() -> (Box<dyn RdpsndClientHandler>, bool) {
-    #[cfg(not(target_os = "android"))]
-    {
-        (
-            Box::new(ironrdp_rdpsnd_native::cpal::RdpsndBackend::with_config(
-                ironrdp_rdpsnd_native::cpal::PlaybackConfig::default(),
-            )),
-            true,
-        )
-    }
-    #[cfg(target_os = "android")]
-    {
-        (Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend), false)
-    }
+    (
+        Box::new(ironrdp_rdpsnd_native::cpal::RdpsndBackend::with_config(
+            ironrdp_rdpsnd_native::cpal::PlaybackConfig::default(),
+        )),
+        true,
+    )
 }
 
 /// Whether microphone capture can be attempted on this platform.

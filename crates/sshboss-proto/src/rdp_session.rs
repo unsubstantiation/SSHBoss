@@ -11,15 +11,17 @@ use ironrdp_connector::connection_activation::{ConnectionActivationFactory, Conn
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
-use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
+use ironrdp_dvc::pdu::SoftSyncTunnelType;
+use ironrdp_pdu::rdp::multitransport::{MultitransportRequestPdu, MultitransportResponsePdu, RequestedProtocol};
 use ironrdp_pdu::window::{ShowState, WindowOrderBody, WindowingOrder};
+use ironrdp_rdpeudp_tokio::UdpTransport;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
 use ironrdp_tokio::{single_sequence_step_read, FramedWrite, MovableTokioFramed};
-use tracing::{info, warn};
+use tracing::{info, trace, warn};
 
-use crate::rdp_connector::{RdpConnection, MAX_RDP_PIXELS};
+use crate::rdp_connector::{bootstrap_udp_transport, RdpConnection, RdpUdpBootstrap, UDP_BOOTSTRAP_TIMEOUT, MAX_RDP_PIXELS};
 use crate::rdp_transport::RdpSessionStream;
 use crate::ProtoError;
 
@@ -55,6 +57,13 @@ pub enum RdpUpdate {
     Frame(RdpFrame),
     NoFrame,
     Closed,
+}
+
+/// One unit of inbound work selected by the service actor: either a primary
+/// transport packet to process, or one multitransport tunnel payload.
+pub enum RdpReadEvent {
+    Packet(RdpPacket),
+    Udp(Vec<u8>),
 }
 
 /// Outcome of driving one Deactivation-Reactivation Sequence to completion.
@@ -190,6 +199,18 @@ pub struct RdpSession {
     sequence: u64,
     healthy: bool,
     packet_pending: bool,
+    /// A multitransport payload was read but not yet processed.
+    udp_pending: bool,
+    /// Established reliable-UDP tunnel transport, when the server accepted
+    /// the multitransport sideband (finalization or a late request).
+    udp_transport: Option<UdpTransport>,
+    /// Bootstrap parameters for honoring a late multitransport request.
+    udp_bootstrap: Option<RdpUdpBootstrap>,
+    /// Multitransport protocols already attempted; duplicates are refused.
+    attempted_protocols: Vec<RequestedProtocol>,
+    /// One tunnel payload buffered while its Soft-Sync request is still in
+    /// flight over the primary transport (the server may send on UDP first).
+    pending_udp_payload: Option<Vec<u8>>,
     id: u64,
     /// RemoteApp mode was requested by the saved site or open options.
     remote_app_requested: bool,
@@ -206,7 +227,10 @@ impl RdpSession {
     /// Attach to a previously verified and authenticated connection. Geometry
     /// was checked by the connector before allocating the framebuffer.
     pub fn new(connection: RdpConnection) -> Self {
-        let RdpConnection { result, framed, remote_app: remote_app_requested, .. } = connection;
+        let RdpConnection {
+            result, framed, remote_app: remote_app_requested,
+            udp_transport, udp_bootstrap, udp_attempted: attempted_protocols, ..
+        } = connection;
         let fastpath_input = result.input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
         let unicode_input = result.input_flags.contains(InputFlags::UNICODE);
         let size = result.desktop_size;
@@ -240,9 +264,21 @@ impl RdpSession {
         } else {
             Vec::new()
         };
+        let mut udp_transport = udp_transport;
+        if udp_transport.is_some() {
+            // The Initiate Multitransport Response was already sent during
+            // finalization; mark the tunnel available for Soft-Sync routing
+            // from the start. Without the DRDYNVC container it cannot be
+            // enabled — drop the sideband and continue over TCP.
+            if let Err(err) = stage.enable_reliable_udp_dvc_tunnel() {
+                warn!(%err, "could not enable the multitransport tunnel; continuing on the TCP transport");
+                udp_transport = None;
+            }
+        }
         Self { framed, stage, image, fastpath_input, unicode_input, user_channel_id, io_channel_id, share_id,
                activation_factory, refresh_rect_support, suppress_output_support, cursor_hidden: false,
-               sequence: 0, healthy: true, packet_pending: false,
+               sequence: 0, healthy: true, packet_pending: false, udp_pending: false,
+               udp_transport, udp_bootstrap, attempted_protocols, pending_udp_payload: None,
                id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
                remote_app_requested, remote_app, windows: HashMap::new(), window_z_counter: 0, composite }
     }
@@ -252,7 +288,7 @@ impl RdpSession {
     /// Process the returned packet before sending input or reading another.
     pub async fn read_packet(&mut self) -> Result<RdpPacket, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         let (action, bytes) = match self.framed.read_pdu().await {
             Ok(value) => value,
             Err(_) => { self.healthy = false; return Err(error("RDP connection closed while reading.")); }
@@ -273,27 +309,157 @@ impl RdpSession {
         self.healthy = false;
         let mut outputs = self.stage.process(&mut self.image, packet.action, &packet.bytes, packet.received_at)
             .map_err(|_| error("Invalid or unsupported RDP graphics packet."))?;
-        if self.stage.take_bitmap_recovery_request() {
-            // A malformed bitmap was discarded by the stage. Ask the server
-            // for a full redraw with whichever recovery PDU it advertised
-            // (Suppress Output toggle preferred, Refresh Rect otherwise);
-            // when it advertised neither, the session continues and the
-            // region repaints with the next ordinary update.
-            match self.stage.request_full_redraw(self.image.width(), self.image.height(), self.refresh_rect_support, self.suppress_output_support) {
-                Ok(frames) if frames.is_empty() => {
-                    warn!("RDP bitmap recovery requested but the server advertised no redraw mechanism; continuing with the last good frame");
+        outputs.extend(self.bitmap_recovery_outputs()?);
+        self.handle_outputs(outputs).await
+    }
+
+    /// When the stage discarded a malformed bitmap it queues a recovery
+    /// request: ask the server for a full redraw with whichever recovery PDU
+    /// it advertised (Suppress Output toggle preferred, Refresh Rect
+    /// otherwise). When it advertised neither, no frames are produced and
+    /// the region repaints with the next ordinary update. Shared by the TCP
+    /// and multitransport-tunnel packet paths.
+    fn bitmap_recovery_outputs(&mut self) -> Result<Vec<ActiveStageOutput>, ProtoError> {
+        if !self.stage.take_bitmap_recovery_request() {
+            return Ok(Vec::new());
+        }
+        match self.stage.request_full_redraw(self.image.width(), self.image.height(), self.refresh_rect_support, self.suppress_output_support) {
+            Ok(frames) if frames.is_empty() => {
+                warn!("RDP bitmap recovery requested but the server advertised no redraw mechanism; continuing with the last good frame");
+                Ok(Vec::new())
+            }
+            Ok(frames) => {
+                warn!("RDP requested a full redraw after a malformed bitmap; {} recovery frame(s) queued", frames.len());
+                Ok(frames.into_iter().map(ActiveStageOutput::ResponseFrame).collect())
+            }
+            Err(err) => {
+                warn!(%err, "could not encode the RDP full-redraw recovery request; closing the session");
+                Err(error("RDP graphics recovery request could not be encoded."))
+            }
+        }
+    }
+
+    /// Read the next inbound event from either transport. This operation is
+    /// cancellation-safe: the actor may select it against queued input
+    /// without cancelling response writes. Tunnel payloads received before
+    /// the server's Soft-Sync request switches a channel onto the tunnel
+    /// are buffered (one payload) and surface here once the tunnel is in
+    /// use; while one is buffered the tunnel is not polled, so further
+    /// payloads stay ordered inside the transport.
+    pub async fn read_event(&mut self) -> Result<RdpReadEvent, ProtoError> {
+        self.ensure_healthy()?;
+        if self.packet_pending || self.udp_pending {
+            return Err(error("A previous RDP packet has not been processed."));
+        }
+        if self.pending_udp_payload.is_some() && self.stage.reliable_udp_dvc_tunnel_in_use() {
+            self.udp_pending = true;
+            return Ok(RdpReadEvent::Udp(self.pending_udp_payload.take().expect("payload present")));
+        }
+        loop {
+            tokio::select! {
+                result = self.framed.read_pdu() => {
+                    let (action, bytes) = match result {
+                        Ok(value) => value,
+                        Err(_) => {
+                            self.healthy = false;
+                            return Err(error("RDP connection closed while reading."));
+                        }
+                    };
+                    self.packet_pending = true;
+                    return Ok(RdpReadEvent::Packet(RdpPacket {
+                        owner: self.id, action, bytes, received_at: self.framed.last_read_at(),
+                    }));
                 }
-                Ok(frames) => {
-                    warn!("RDP requested a full redraw after a malformed bitmap; {} recovery frame(s) queued", frames.len());
-                    outputs.extend(frames.into_iter().map(ActiveStageOutput::ResponseFrame));
-                }
-                Err(err) => {
-                    warn!(%err, "could not encode the RDP full-redraw recovery request; closing the session");
-                    return Err(error("RDP graphics recovery request could not be encoded."));
+                message = async {
+                    match (self.udp_transport.as_mut(), self.pending_udp_payload.is_none()) {
+                        (Some(transport), true) => transport.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                } => {
+                    match message {
+                        None => {
+                            if self.stage.reliable_udp_dvc_tunnel_in_use() {
+                                self.healthy = false;
+                                return Err(error("Reliable UDP multitransport tunnel closed."));
+                            }
+                            // The tunnel closed before any Soft-Sync switch:
+                            // drop the sideband and continue on TCP.
+                            self.udp_transport = None;
+                            if let Err(err) = self.stage.disable_reliable_udp_dvc_tunnel() {
+                                warn!(%err, "could not disable the reliable UDP tunnel after it closed");
+                            }
+                            warn!("Reliable UDP tunnel closed before Soft-Sync; continuing with the TCP transport");
+                            continue;
+                        }
+                        Some(payload) if payload.is_empty() => {
+                            trace!("ignoring reliable UDP tunnel PDU without higher-layer data");
+                            continue;
+                        }
+                        Some(payload) => {
+                            self.udp_pending = true;
+                            return Ok(RdpReadEvent::Udp(payload));
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Process one multitransport tunnel payload read by this session,
+    /// including mandatory protocol responses. Payloads arriving before the
+    /// tunnel is in use are buffered for [`Self::read_event`] to redeliver
+    /// once Soft-Sync switches a channel onto the tunnel. Cancelling or
+    /// failing a response write poisons the session.
+    pub async fn process_udp_message(&mut self, payload: Vec<u8>) -> Result<RdpUpdate, ProtoError> {
+        self.ensure_healthy()?;
+        if !self.udp_pending || self.packet_pending {
+            self.healthy = false;
+            return Err(error("RDP packet does not belong to this session."));
+        }
+        self.udp_pending = false;
+        if !self.stage.reliable_udp_dvc_tunnel_in_use() {
+            // The server sent on the tunnel before its Soft-Sync request
+            // arrived over the primary transport; buffer the payload.
+            self.pending_udp_payload = Some(payload);
+            return Ok(RdpUpdate::NoFrame);
+        }
+        self.healthy = false;
+        let (batch, mut outputs) = self.stage
+            .process_dvc_tunnel(&mut self.image, SoftSyncTunnelType::RELIABLE_UDP, &payload)
+            .map_err(|_| error("Invalid multitransport tunnel data."))?;
+        outputs.extend(self.bitmap_recovery_outputs()?);
+        // Dynamic-channel responses travel on the transport Soft-Sync
+        // selected for their channel, ahead of the associated outputs.
+        self.route_dvc_batch(batch).await?;
         self.handle_outputs(outputs).await
+    }
+
+    /// Send one dynamic-channel batch over the transport Soft-Sync selected
+    /// for its channel: unframed over the reliable UDP tunnel, or framed
+    /// over the primary TCP/TLS stream. The caller owns session health: a
+    /// failed write leaves `healthy` false.
+    async fn route_dvc_batch(&mut self, batch: ironrdp_dvc::DvcMessageBatch) -> Result<(), ProtoError> {
+        let channel_id = batch.channel_id();
+        if self.stage.dvc_tunnel_for_channel(channel_id) == Some(SoftSyncTunnelType::RELIABLE_UDP) {
+            let transport = self.udp_transport.as_ref()
+                .ok_or_else(|| error("Reliable UDP tunnel is unavailable for a Soft-Sync channel."))?;
+            for message in batch.into_messages() {
+                let payload = message.encode_unframed_pdu()
+                    .map_err(|_| error("Could not encode multitransport tunnel data."))?;
+                tokio::time::timeout(WRITE_TIMEOUT, transport.send(payload)).await
+                    .map_err(|_| error("RDP multitransport write timed out."))?
+                    .map_err(|_| error("Reliable UDP tunnel closed while writing."))?;
+            }
+            return Ok(());
+        }
+        let bytes = self.stage.encode_dvc_messages(batch.into_messages())
+            .map_err(|_| error("Could not encode dynamic-channel response."))?;
+        if !bytes.is_empty() {
+            tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
+                .map_err(|_| error("RDP write timed out."))?
+                .map_err(|_| error("RDP connection closed while writing."))?;
+        }
+        Ok(())
     }
 
     /// Process one packet without multiplexing; do not select this whole
@@ -309,7 +475,7 @@ impl RdpSession {
     /// Cancelling a write poisons the session.
     pub async fn send_input(&mut self, events: &[FastPathInputEvent]) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if events.len() > MAX_INPUT_BATCH { return Err(error("RDP input batch is too large.")); }
         if !self.unicode_input && events.iter().any(|event| matches!(event, FastPathInputEvent::UnicodeKeyboardEvent(..))) {
             return Err(error("The RDP server does not support Unicode keyboard input."));
@@ -339,7 +505,7 @@ impl RdpSession {
     /// existing pixel bound.
     pub async fn resize(&mut self, width: u32, height: u32) -> Result<bool, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if width == 0 || height == 0 {
             warn!("RDP resize requested with a zero dimension ({width}x{height}); ignoring");
             return Ok(false);
@@ -354,26 +520,28 @@ impl RdpSession {
             warn!("RDP resize {width}x{height} exceeds the {MAX_RDP_PIXELS}-pixel session bound; ignoring");
             return Ok(false);
         }
-        let Some(encoded) = self.stage.encode_resize(width, height, None, None) else {
+        let Some(prepared) = self.stage.prepare_resize(width, height, None, None) else {
             warn!("RDP resize to {width}x{height} could not be encoded: Display Control channel unavailable or awaiting server capabilities");
             return Ok(false);
         };
-        let bytes = encoded.map_err(|e| {
+        let batch = prepared.map_err(|e| {
             warn!("RDP resize to {width}x{height} failed to encode: {e}");
             error("Could not encode RDP resize.")
         })?;
         self.healthy = false;
-        match self.handle_outputs(vec![ActiveStageOutput::ResponseFrame(bytes)]).await? {
-            RdpUpdate::Closed => Ok(false),
-            _ => Ok(true),
-        }
+        // Route over whichever transport Soft-Sync selected for the Display
+        // Control channel (TCP normally, the reliable UDP tunnel when the
+        // server switched it). A failed write poisons the session.
+        self.route_dvc_batch(batch).await?;
+        self.healthy = true;
+        Ok(true)
     }
 
     /// Apply one local-clipboard event produced by the native clipboard
     /// backend. Failures are logged and dropped; the session continues.
     pub async fn apply_clipboard(&mut self, event: ClipboardMessage) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         let svc_messages = {
             let Some(client) = self.stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() else {
                 warn!("local clipboard event arrived but the CLIPRDR channel is not available; dropping it");
@@ -425,12 +593,16 @@ impl RdpSession {
     /// (microphone capture packets). Failures are logged and dropped.
     pub async fn apply_dvc_messages(&mut self, messages: Vec<SvcMessage>) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if messages.is_empty() { return Ok(RdpUpdate::NoFrame); }
         let bytes = match self.stage.encode_dvc_messages(messages) {
             Ok(bytes) => bytes,
             Err(err) => {
-                warn!("outbound dynamic-channel messages could not be encoded: {err}");
+                if self.stage.reliable_udp_dvc_tunnel_in_use() {
+                    warn!("outbound dynamic-channel messages dropped: their channel may be routed through the multitransport tunnel, which this path cannot use ({err})");
+                } else {
+                    warn!("outbound dynamic-channel messages could not be encoded: {err}");
+                }
                 return Ok(RdpUpdate::NoFrame);
             }
         };
@@ -446,7 +618,7 @@ impl RdpSession {
         value: &serde_json::Value,
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         let event = crate::kdrive_input::DesktopInputEvent::from_json(value).map_err(|_| error("Invalid RDP input event."))?;
         self.send_desktop_event(translator, &event).await
     }
@@ -458,7 +630,7 @@ impl RdpSession {
         value: &crate::kdrive_input::DesktopInputEvent,
     ) -> Result<RdpUpdate, ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         if matches!(value, crate::kdrive_input::DesktopInputEvent::Text { .. }) && !self.unicode_input {
             return Err(error("The RDP server does not support Unicode keyboard input."));
         }
@@ -473,7 +645,7 @@ impl RdpSession {
         translator: &mut crate::rdp_input::RdpInputTranslator,
     ) -> Result<(), ProtoError> {
         self.ensure_healthy()?;
-        if self.packet_pending { return Err(error("A previous RDP packet has not been processed.")); }
+        if self.packet_pending || self.udp_pending { return Err(error("A previous RDP packet has not been processed.")); }
         let events = translator.release_all();
         for batch in events.chunks(MAX_INPUT_BATCH) { self.send_input(batch).await?; }
         Ok(())
@@ -515,20 +687,7 @@ impl RdpSession {
                     // reports the change as a graphics region.
                 }
                 ActiveStageOutput::MultitransportRequest(request) => {
-                    // UDP sidebands are never attached (the transport here is
-                    // a single verified TCP/TLS stream, possibly tunnelled
-                    // over SSH). Decline explicitly so the server is not
-                    // left waiting; the session continues over TCP.
-                    warn!(request_id = request.request_id, "RDP server requested a multitransport UDP sideband; declining it and continuing on the TCP transport");
-                    match self.stage.encode_multitransport_response(&MultitransportResponsePdu::abort(request.request_id)) {
-                        Ok(bytes) if !bytes.is_empty() => {
-                            tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
-                                .map_err(|_| error("RDP write timed out."))?
-                                .map_err(|_| error("RDP connection closed while writing."))?;
-                        }
-                        Ok(_) => {}
-                        Err(err) => warn!(%err, "could not encode the multitransport decline; continuing on the TCP transport"),
-                    }
+                    self.handle_multitransport_request(request).await?;
                 }
                 ActiveStageOutput::WindowingOrders(orders) => {
                     if self.remote_app {
@@ -583,6 +742,84 @@ impl RdpSession {
         };
         self.healthy = true;
         Ok(update)
+    }
+
+    /// Handle a mid-session Initiate Multitransport Request. When no UDP
+    /// sideband was advertised for this connection (indirect route, standard
+    /// security, or no dynamic channels), decline explicitly so the server
+    /// is not left waiting; the session continues over TCP. Otherwise
+    /// bootstrap the reliable UDP tunnel (each protocol once), report the
+    /// outcome, and only then mark the tunnel available for Soft-Sync
+    /// routing. Bootstrap failures never fail the session.
+    async fn handle_multitransport_request(&mut self, request: MultitransportRequestPdu) -> Result<(), ProtoError> {
+        let Some(bootstrap) = self.udp_bootstrap.clone() else {
+            warn!(request_id = request.request_id, "RDP server requested a multitransport UDP sideband; declining it and continuing on the TCP transport");
+            let response = MultitransportResponsePdu::abort(request.request_id);
+            return self.write_multitransport_response(&response).await;
+        };
+        if self.attempted_protocols.contains(&request.requested_protocol) {
+            warn!(request_id = request.request_id, requested_protocol = ?request.requested_protocol, "Rejecting duplicate multitransport request");
+            return self.write_multitransport_outcome(
+                ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT),
+                request.request_id,
+            ).await;
+        }
+        self.attempted_protocols.push(request.requested_protocol);
+        let established = match tokio::time::timeout(UDP_BOOTSTRAP_TIMEOUT, bootstrap_udp_transport(request.clone(), bootstrap)).await {
+            Ok(Ok(transport)) => Some(transport),
+            Ok(Err(error)) => {
+                warn!(request_id = request.request_id, %error, "Reliable UDP bootstrap failed; continuing with TCP");
+                None
+            }
+            Err(_) => {
+                warn!(request_id = request.request_id, "Reliable UDP bootstrap timed out; continuing with TCP");
+                None
+            }
+        };
+        // Soft-Sync was advertised with the sideband, so the server always
+        // expects a response PDU for this request.
+        let outcome = if established.is_some() {
+            ironrdp_connector::MultitransportResult::Success
+        } else {
+            ironrdp_connector::MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT)
+        };
+        self.write_multitransport_outcome(outcome, request.request_id).await?;
+        if let Some(transport) = established {
+            self.udp_transport = Some(transport);
+            self.stage.enable_reliable_udp_dvc_tunnel()
+                .map_err(|_| error("Could not enable the multitransport tunnel."))?;
+            info!("RDP reliable-UDP multitransport tunnel established");
+        }
+        Ok(())
+    }
+
+    /// Write the Initiate Multitransport Response for one outcome. With
+    /// Soft-Sync advertised a response is always required.
+    async fn write_multitransport_outcome(&mut self, outcome: ironrdp_connector::MultitransportResult, request_id: u32) -> Result<(), ProtoError> {
+        if let Some(response) = outcome.response_pdu(request_id, true) {
+            self.write_multitransport_response(&response).await?;
+        }
+        Ok(())
+    }
+
+    /// Encode and write one multitransport response over the primary
+    /// transport. Encoding cannot realistically fail for this fixed-size
+    /// PDU; if it somehow does, the decline is logged and the session
+    /// continues (the server times the request out itself).
+    async fn write_multitransport_response(&mut self, response: &MultitransportResponsePdu) -> Result<(), ProtoError> {
+        match self.stage.encode_multitransport_response(response) {
+            Ok(bytes) if !bytes.is_empty() => {
+                tokio::time::timeout(WRITE_TIMEOUT, self.framed.write_all(&bytes)).await
+                    .map_err(|_| error("RDP write timed out."))?
+                    .map_err(|_| error("RDP connection closed while writing."))?;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(err) => {
+                warn!(%err, "could not encode the multitransport response; continuing on the TCP transport");
+                Ok(())
+            }
+        }
     }
 
     /// Apply RemoteApp windowing orders: window state, creation and
@@ -935,5 +1172,117 @@ mod remote_app_tests {
         blit_window_onto(&mut framebuffer, 1, 1, &window);
         // (200*128 + 100*127) / 255 = 150; (0*128 + 100*127) / 255 = 49.
         assert_eq!(&framebuffer[0..4], &[150, 49, 49, 255]);
+    }
+}
+
+/// Bitmap-recovery trigger coverage: a Fast-Path bitmap update that is
+/// malformed (truncated, or aimed outside the framebuffer) must be
+/// discarded by the stage — never an error — with the recovery flag
+/// raised so `RdpSession::bitmap_recovery_outputs` can ask the server
+/// for a full redraw. The PDUs are built with the IronRDP encoders the
+/// same way IronRDP's own stage tests build theirs.
+#[cfg(test)]
+mod bitmap_recovery_tests {
+    use super::*;
+    use ironrdp_pdu::Encode as _;
+    use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
+    use ironrdp_svc::StaticChannelSet;
+
+    fn test_stage() -> ActiveStage {
+        ActiveStageBuilder {
+            static_channels: StaticChannelSet::new(),
+            user_channel_id: 1001,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 1,
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+        }
+        .build()
+    }
+
+    fn encode_pdu<T: ironrdp_pdu::Encode>(pdu: &T) -> Vec<u8> {
+        let mut buf = vec![0u8; pdu.size()];
+        let mut cursor = ironrdp_pdu::WriteCursor::new(&mut buf);
+        pdu.encode(&mut cursor).expect("encode test PDU");
+        buf
+    }
+
+    fn fastpath_bitmap_frame(data: &[u8]) -> Vec<u8> {
+        let pdu = encode_pdu(&FastPathUpdatePdu {
+            fragmentation: Fragmentation::Single,
+            update_code: UpdateCode::Bitmap,
+            compression_flags: None,
+            compression_type: None,
+            data,
+        });
+        let mut frame = encode_pdu(&FastPathHeader::new(EncryptionFlags::empty(), pdu.len()));
+        frame.extend_from_slice(&pdu);
+        frame
+    }
+
+    /// One uncompressed 32-bpp rectangle of TS_FASTPATH_BITMAP_UPDATE data:
+    /// updateType, rectangleCount, then TS_BITMAP_DATA (inclusive rect,
+    /// width, height, bpp, flags, data length, pixels).
+    fn bitmap_update_data(rect: (u16, u16, u16, u16), width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&1u16.to_le_bytes()); // BITMAP_UPDATE_TYPE
+        data.extend_from_slice(&1u16.to_le_bytes()); // rectangle count
+        for value in [rect.0, rect.1, rect.2, rect.3] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(&32u16.to_le_bytes()); // bitsPerPixel
+        data.extend_from_slice(&0u16.to_le_bytes()); // compressionFlags: uncompressed
+        data.extend_from_slice(&(pixels.len() as u16).to_le_bytes());
+        data.extend_from_slice(pixels);
+        data
+    }
+
+    #[test]
+    fn malformed_fastpath_bitmaps_request_recovery_and_the_session_survives() {
+        let mut stage = test_stage();
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, 64, 64);
+        let valid_pixels = [0x11u8; 16]; // 2x2 at 32 bpp
+
+        // A well-formed bitmap applies and raises no recovery.
+        let valid = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 1, 1), 2, 2, &valid_pixels));
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
+        assert!(!stage.take_bitmap_recovery_request());
+
+        // A bitmap aimed outside the framebuffer is discarded and flags
+        // recovery; processing continues without error.
+        let out_of_bounds = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 500, 1), 2, 2, &valid_pixels));
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &out_of_bounds, None).is_ok());
+        assert!(stage.take_bitmap_recovery_request(), "out-of-bounds bitmap must request recovery");
+        assert!(!stage.take_bitmap_recovery_request(), "recovery flag is consumed once");
+
+        // A truncated bitmap payload (header promises one rectangle, the
+        // bytes stop after the rectangle) likewise flags recovery.
+        let mut truncated_data = bitmap_update_data((0, 0, 1, 1), 2, 2, &valid_pixels);
+        truncated_data.truncate(6);
+        let truncated = fastpath_bitmap_frame(&truncated_data);
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &truncated, None).is_ok());
+        assert!(stage.take_bitmap_recovery_request(), "truncated bitmap must request recovery");
+
+        // A frame whose header declares far more bytes than arrive is
+        // also discarded with recovery, not an error.
+        let mut short_frame = encode_pdu(&FastPathHeader::new(EncryptionFlags::empty(), 100));
+        short_frame.push(UpdateCode::Bitmap.as_u8());
+        short_frame.extend_from_slice(&[0u8; 4]);
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &short_frame, None).is_ok());
+        assert!(stage.take_bitmap_recovery_request(), "short frame must request recovery");
+
+        // The session is still healthy: the next valid bitmap applies.
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
+        assert!(!stage.take_bitmap_recovery_request());
+
+        // Redraw preference, mirroring what bitmap_recovery_outputs sends:
+        // Suppress Output toggle pair, else one Refresh Rect, else nothing.
+        assert_eq!(stage.request_full_redraw(64, 64, true, true).expect("encode redraw").len(), 2);
+        assert_eq!(stage.request_full_redraw(64, 64, true, false).expect("encode redraw").len(), 1);
+        assert!(stage.request_full_redraw(64, 64, false, false).expect("encode redraw").is_empty());
     }
 }

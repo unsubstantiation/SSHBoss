@@ -1,0 +1,100 @@
+name: Windows RDP integration
+
+# Interop against a real Microsoft RDP server: the runner's own
+# TermService, reached over verified TLS with the fixture exporting the
+# server certificate as the trust anchor. This complements the xrdp
+# fixture (a permissive open-source server) with the production stack
+# SSHBoss users actually connect to.
+#
+# Dispatch + weekly schedule rather than push: provisioning TermService
+# depends on the runner image, so the job is best-effort signal instead
+# of a gate on every push. The xrdp job remains the push-time gate.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  windows-rdp:
+    name: Windows RDP verified TLS interoperability
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-rdp-fixture
+          cache-on-failure: true
+      # Compiled in a step of its own so the fixture steps' short bounds
+      # measure only the fixture.
+      - name: Build the CI tooling
+        run: cargo build -q --locked -p sshboss-xtask
+      - name: Compile the live RDP test
+        timeout-minutes: 10
+        run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp --no-run
+      # The credentials below are a disposable fixture account on an
+      # ephemeral runner, in the same spirit as the xrdp fixture's
+      # rdptest user; they must never be reused anywhere else.
+      - name: Provision disposable local Windows RDP
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Allow RDP connections, without requiring NLA so the client's
+          # TLS-only (PROTOCOL_SSL) negotiation is accepted, and open the
+          # firewall group the service registers.
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 0
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          $password = ConvertTo-SecureString 'Fixture-Passw0rd-2026!' -AsPlainText -Force
+          if (-not (Get-LocalUser -Name 'rdptest' -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name 'rdptest' -Password $password -PasswordNeverExpires -AccountNeverExpires -Description 'SSHBOSS disposable RDP fixture' | Out-Null
+          }
+          Add-LocalGroupMember -Group 'Administrators' -Member 'rdptest' -ErrorAction SilentlyContinue
+          Restart-Service TermService -Force
+          # Export the server's own certificate as the fixture trust
+          # anchor: the Terminal Server authentication EKU, falling back
+          # to a certificate issued for this machine's name.
+          $cert = Get-ChildItem Cert:\LocalMachine\My |
+            Where-Object { $_.EnhancedKeyUsageList.ObjectId -contains '1.3.6.1.4.1.311.10.1.1' } |
+            Select-Object -First 1
+          if (-not $cert) {
+            $cert = Get-ChildItem Cert:\LocalMachine\My |
+              Where-Object { $_.Subject -like "*CN=$env:COMPUTERNAME*" } |
+              Select-Object -First 1
+          }
+          if (-not $cert) { throw 'no Remote Desktop server certificate found in Cert:\LocalMachine\My' }
+          $pem = $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::CertPem)
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\rdp-ca.pem", $pem)
+          "Exported $($cert.Subject) as the fixture CA."
+          # Wait until the listener actually accepts connections.
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline) {
+            if (Test-NetConnection -ComputerName 127.0.0.1 -Port 3389 -InformationLevel Quiet -WarningAction SilentlyContinue) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 3389 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+            throw 'TermService is not listening on 3389 after provisioning'
+          }
+      - name: Verify windows RDP verified-TLS frames
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          SSHBOSS_RDP_WINDOWS_USER: rdptest
+          SSHBOSS_RDP_WINDOWS_PASSWORD: 'Fixture-Passw0rd-2026!'
+          SSHBOSS_RDP_CA: ${{ runner.temp }}\rdp-ca.pem
+        run: |
+          $env:SSHBOSS_RDP_WINDOWS_HOST = $env:COMPUTERNAME
+          ./target/debug/sshboss-xtask run-cargo-ci cargo test --locked -p sshboss-proto --test live_rdp windows_rdp_verified_tls_frames -- --nocapture

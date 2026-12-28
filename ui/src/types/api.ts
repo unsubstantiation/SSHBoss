@@ -212,6 +212,7 @@ export interface HostCapabilitiesResponse {
   backgroundTransfers: boolean;
   sshAgent: boolean;
   nx3: boolean;
+  nxViewer: boolean;
   biometrics: boolean;
 }
 

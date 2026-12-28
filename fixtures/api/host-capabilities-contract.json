@@ -15,6 +15,7 @@
       "backgroundTransfers": true,
       "sshAgent": true,
       "nx3": true,
+      "nxViewer": true,
       "biometrics": true
     },
     "windows": {
@@ -32,6 +33,7 @@
       "backgroundTransfers": true,
       "sshAgent": true,
       "nx3": true,
+      "nxViewer": false,
       "biometrics": true
     },
     "android": {
@@ -49,6 +51,7 @@
       "backgroundTransfers": true,
       "sshAgent": false,
       "nx3": false,
+      "nxViewer": false,
       "biometrics": true
     }
   }

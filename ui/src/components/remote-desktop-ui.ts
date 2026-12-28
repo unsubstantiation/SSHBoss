@@ -105,11 +105,40 @@ export interface RemoteDesktopCoreGlobals {
       onSelectionDemand?: (selection: number) => void;
       onError?: () => void;
       ariaLabel?: string;
+      inputAriaLabel?: string;
     },
   ) => {
     close(): void;
     resize?(w: number, h: number): Promise<void> | void;
     receiveIpc(message: unknown): Promise<void>;
+    readonly supportsKeyboard: boolean;
+    showKeyboard(): void;
+    setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
+  };
+  NxViewerSession?: new (
+    surface: unknown,
+    transport: {
+      sendInput(event: unknown): Promise<void>;
+      resize(w: number, h: number): Promise<void>;
+      close(failed?: boolean): void;
+      requestMainImage(): Promise<void>;
+    },
+    callbacks: {
+      onSelection?: (text: string) => void;
+      onSelectionDemand?: (selection: number) => void;
+      onError?: () => void;
+      ariaLabel?: string;
+      inputAriaLabel?: string;
+    },
+  ) => {
+    close(): void;
+    resize?(w: number, h: number): Promise<void> | void;
+    receiveIpc(message: unknown): Promise<void>;
+    readonly supportsKeyboard: boolean;
+    showKeyboard(): void;
+    setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
   };
 }
 
@@ -117,7 +146,7 @@ export interface RemoteDesktopDeps {
   $(id: string): RemoteDesktopElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
   state: { tabs?: RemoteDesktopTabLike[]; activeTab?: number | string | null };
-  hostCaps(): { platform?: string; desktopLaunchers?: boolean; nx3?: boolean } | null | undefined;
+  hostCaps(): { platform?: string; desktopLaunchers?: boolean; nx3?: boolean; nxViewer?: boolean } | null | undefined;
   setScriptEditorValue(id: string, value: string): void;
   getScriptEditorValue(id: string): string;
   normalizeScriptText(text: string): string;
@@ -189,6 +218,10 @@ interface X2GoViewerRun {
     close(): void;
     resize?(w: number, h: number): Promise<void> | void;
     receiveIpc(message: unknown): Promise<void>;
+    readonly supportsKeyboard: boolean;
+    showKeyboard(): void;
+    setTouchScrollMode(enabled: boolean): void;
+    setTouchRightClickMode(enabled: boolean): void;
   } | null;
   writes: Promise<void>;
   allowClipboard: boolean;
@@ -198,6 +231,8 @@ interface X2GoViewerRun {
   removeResizeListener: (() => void) | null;
   width: number;
   height: number;
+  touchScrollMode: boolean;
+  touchRightClickMode: boolean;
 }
 
 export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
@@ -865,14 +900,13 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const domain = $('rdpDomain'); if (domain && typeof saved.rdp_domain === 'string') domain.value = saved.rdp_domain;
       // A site saved with TLS security pre-selects TLS-only mode. The viewer
       // never falls back to it automatically after an NLA failure. Standard
-      // RDP security (`rdp`) connects unencrypted and warns at connect time;
-      // external (RDSTLS, `ext`) security cannot be initiated by the viewer.
+      // RDP security (`rdp`) connects unencrypted and warns at connect time.
+      // External (RDSTLS, `ext`) security also runs over TLS, so it
+      // pre-selects the same box; the service refuses an ext attempt made
+      // with the box unchecked, rather than falling back to plain TLS.
       if (tlsOnly && typeof saved.rdp_security === 'string') {
         const security = saved.rdp_security.toLowerCase();
-        tlsOnly.checked = security === 'tls';
-        if (security === 'ext') {
-          toast(t('This site\'s saved RDP security mode (external) cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.'), true);
-        }
+        tlsOnly.checked = security === 'tls' || security === 'ext';
       }
       const savedWidth = String(saved.rdp_width || '1024');
       const savedHeight = String(saved.rdp_height || '768');
@@ -944,6 +978,36 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     }
     rdpViewerRun.viewer.setTouchRightClickMode(rdpTouchRightClickMode);
     getDoc().getElementById('rdpRightClickBtn')?.setAttribute('aria-pressed', String(rdpTouchRightClickMode));
+  }
+
+  function showX2GoKeyboard(): void {
+    x2goViewerRun?.viewer?.showKeyboard();
+  }
+
+  function toggleX2GoScrollMode(): void {
+    const run = x2goViewerRun;
+    if (!run?.viewer) return;
+    run.touchScrollMode = !run.touchScrollMode;
+    if (run.touchScrollMode && run.touchRightClickMode) {
+      run.touchRightClickMode = false;
+      run.viewer.setTouchRightClickMode(false);
+      getDoc().getElementById('x2goRightClickBtn')?.setAttribute('aria-pressed', 'false');
+    }
+    run.viewer.setTouchScrollMode(run.touchScrollMode);
+    getDoc().getElementById('x2goScrollBtn')?.setAttribute('aria-pressed', String(run.touchScrollMode));
+  }
+
+  function toggleX2GoRightClickMode(): void {
+    const run = x2goViewerRun;
+    if (!run?.viewer) return;
+    run.touchRightClickMode = !run.touchRightClickMode;
+    if (run.touchRightClickMode && run.touchScrollMode) {
+      run.touchScrollMode = false;
+      run.viewer.setTouchScrollMode(false);
+      getDoc().getElementById('x2goScrollBtn')?.setAttribute('aria-pressed', 'false');
+    }
+    run.viewer.setTouchRightClickMode(run.touchRightClickMode);
+    getDoc().getElementById('x2goRightClickBtn')?.setAttribute('aria-pressed', String(run.touchRightClickMode));
   }
 
   async function connectBuiltinRdp(): Promise<void> {
@@ -1174,6 +1238,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       removeResizeListener: null,
       width,
       height,
+      touchScrollMode: false,
+      touchRightClickMode: false,
     };
     x2goViewerRun = run;
     closeModal('remoteDesktopModal');
@@ -1222,6 +1288,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         onSelection: allowClipboard ? text => { void receiveX2GoClipboard(text); } : undefined,
         onSelectionDemand: allowClipboard ? selection => { void sendX2GoClipboard(selection); } : undefined,
         ariaLabel: t('Remote desktop'),
+        inputAriaLabel: t('Remote desktop text input'),
         onError: () => {
           if (!run.cancelled) {
             toast(t('The X2Go viewer session ended.'), true);
@@ -1252,6 +1319,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         error?: string;
         generation?: string;
         resumed?: boolean;
+        viewer?: string;
       }>('/api/x2go/open', openPayload);
       if (opened && opened.success && typeof opened.generation === 'string' && /^[1-9][0-9]*$/.test(opened.generation)) {
         run.opened = true;
@@ -1264,7 +1332,30 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         return;
       }
       if (!run.opened) throw new Error((opened && opened.error) || t('Could not open X2Go.'));
-      if (backend === 'nx') {
+      if (backend === 'nx' && opened.viewer === 'browser') {
+        // The service renders this NX session into a private Xvfb display
+        // and streams frames like KDrive; the viewer below is created with
+        // a no-op resize because the display size is fixed at open.
+        const NxViewer = w.SSHBossCore?.NxViewerSession;
+        if (!NxViewer) throw new Error(t('This window cannot decode X2Go desktop images.'));
+        run.viewer = new NxViewer(surfaceEl, {
+          sendInput: event => postInput({ event }),
+          resize: () => Promise.resolve(),
+          close: closeRemote,
+          requestMainImage: () => Promise.resolve(),
+        }, {
+          onSelection: allowClipboard ? text => { void receiveX2GoClipboard(text); } : undefined,
+          onSelectionDemand: allowClipboard ? selection => { void sendX2GoClipboard(selection); } : undefined,
+          ariaLabel: t('Remote desktop'),
+          inputAriaLabel: t('Remote desktop text input'),
+          onError: () => {
+            if (!run.cancelled) {
+              toast(t('The X2Go viewer session ended.'), true);
+              closeX2GoViewer(true);
+            }
+          },
+        });
+      } else if (backend === 'nx') {
         // The desktop is drawn by the local nxproxy process, not into this
         // page; poll slowly only to notice when that session ends.
         if (statusEl) statusEl.textContent = t('NX session running — the desktop is shown by nxproxy in a window on this computer. Use Suspend to resume it later or Close to terminate it.');
@@ -1295,6 +1386,19 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         return;
       }
       const fitBtnK = $('x2goFitWindowBtn'); if (fitBtnK) fitBtnK.hidden = false;
+      // Touch input is available for the KDrive desktop; reveal the same
+      // touch/keyboard controls RDP exposes. The keyboard button also needs a
+      // viewer that reports text support.
+      const x2goKb = $('x2goKeyboardBtn');
+      const x2goScroll = getDoc().getElementById('x2goScrollBtn');
+      const x2goRight = getDoc().getElementById('x2goRightClickBtn');
+      if (x2goKb) x2goKb.hidden = !run.viewer?.supportsKeyboard;
+      if (x2goScroll) { x2goScroll.hidden = false; x2goScroll.setAttribute('aria-pressed', 'false'); }
+      if (x2goRight) { x2goRight.hidden = false; x2goRight.setAttribute('aria-pressed', 'false'); }
+      if (run.viewer && (run.touchScrollMode || run.touchRightClickMode)) {
+        run.viewer.setTouchScrollMode(run.touchScrollMode);
+        run.viewer.setTouchRightClickMode(run.touchRightClickMode);
+      }
       watchX2GoResize(run);
       if (statusEl) statusEl.textContent = t('Waiting for the remote desktop…');
       const poll = async (): Promise<void> => {
@@ -1442,6 +1546,9 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     showRdpKeyboard,
     toggleRdpScrollMode,
     toggleRdpRightClickMode,
+    showX2GoKeyboard,
+    toggleX2GoScrollMode,
+    toggleX2GoRightClickMode,
     closeX2GoViewer,
     suspendX2GoViewer,
     fitX2GoViewer,
