@@ -884,7 +884,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
         let (mut socket, _) = listener.accept().await.unwrap();
-        let config = desktop_config("user".into(), "password".into(), None, 2049, 1024);
+        let config = desktop_config("user".into(), "password".into(), None, 4097, 4096);
         assert!(negotiate_desktop(stream, config, None, Duration::from_secs(1)).await.is_err());
         let mut data = [0; 1];
         assert_eq!(socket.read(&mut data).await.unwrap(), 0);
@@ -901,11 +901,11 @@ mod tests {
             if tls_only { config.enable_tls = true; config.enable_credssp = false; config.autologon = true; }
             let negotiation = tokio::spawn(negotiate_desktop(stream, config, None, Duration::from_secs(5)));
             let mut header = [0; 4];
-            socket.read_exact(&mut header).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut header)).await.unwrap().unwrap();
             let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
             assert!((12..=4096).contains(&length));
             let mut packet = vec![0; length - 4];
-            socket.read_exact(&mut packet).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut packet)).await.unwrap().unwrap();
             let flags = u32::from_le_bytes(packet[packet.len()-4..].try_into().unwrap());
             if tls_only {
                 assert_eq!(flags & 1, 1, "TLS must be requested");
@@ -1065,11 +1065,11 @@ mod tests {
             negotiate_with_channels(stream, config, &RdpChannelOptions::desktop_only(), None, true, None, None, Duration::from_secs(5)).await
         });
         let mut header = [0; 4];
-        socket.read_exact(&mut header).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut header)).await.unwrap().unwrap();
         let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
         assert!((12..=4096).contains(&length));
         let mut packet = vec![0; length - 4];
-        socket.read_exact(&mut packet).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut packet)).await.unwrap().unwrap();
         let flags = u32::from_le_bytes(packet[packet.len()-4..].try_into().unwrap());
         assert_eq!(flags & 8, 8, "RDSTLS must be requested");
         assert_eq!(flags & 1, 1, "SSL must be requested alongside RDSTLS");
