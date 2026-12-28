@@ -1519,6 +1519,8 @@ mod tests {
         assert_eq!(spec2.raw_fields.get(&marker).map(String::as_str), Some("1"));
         let mut fields = spec2.raw_fields.clone();
         assert!(sshboss_engine::jump_keys::resolve_hop_keep_markers(&mut fields, &|_| None).is_err());
+        // The failed resolution consumed the marker from that clone; retry fresh.
+        let mut fields = spec2.raw_fields.clone();
         sshboss_engine::jump_keys::resolve_hop_keep_markers(
             &mut fields,
             &|f| (f == field).then(|| "hop-secret-value".to_string()),
