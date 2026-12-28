@@ -31,7 +31,7 @@ re-runs the Deactivation–Reactivation Sequence on the same connection, possibl
 redirection during that sequence closes the viewer so a fresh connection can follow.
 
 **Saved site options** (Site Manager → Remote desktop options, or `-rawsettings`) apply on open:
-domain, security, color depth (15, 16, 24 or 32-bit; a saved 8-bit value is refused), initial size,
+domain, security, color depth (8, 15, 16, 24 or 32-bit; 8-bit sessions decode through the session palette), initial size,
 fullscreen (requested at the first frame), drive redirection with explicit `label=path;…` mappings,
 clipboard, audio (this computer, server or disabled), microphone, and bulk compression (advertises
 RDP 6.1; the session is decompressed). Per-open dialog choices for size, domain and TLS-only override
@@ -40,16 +40,18 @@ saved values.
 **Limits:** the desktop is capped at 2,097,152 pixels, a bound shared by the service pipe and the
 viewer, so a server cannot force a huge allocation. Multitransport (UDP) sidebands are declined, so the
 session stays on the verified TCP/TLS transport, including over an SSH tunnel. RemoteApp windows are not
-rendered, and 8-bit color is refused. Standard RDP security is not offered. Direct RDP through a proxy is
+rendered. Standard RDP security is not offered. Direct RDP through a proxy is
 refused; a proxy used to reach the SSH jump works.
 
 **Android:** drag for the left mouse button. **Touch scroll mode** and **Touch right-click mode** change
 what a touch does. **Keyboard** appears if the server accepts Unicode input.
 
-**Covered by CI:** a live test against xrdp, directly and through SSH. **Not covered:** Windows RDP
-servers; the complete viewer against a real Windows server; physical Android devices; and, against a
-live server, the reactivation sequence, bitmap-recovery redraws and software pointers. Those follow the
-protocol against the pinned client library and unit tests.
+**Covered by CI:** live tests against xrdp, directly and through SSH — frames, keyboard input
+and pointer moves, and a display-control resize that makes the server deactivate and reactivate the session at the
+new size. The complete viewer is also driven through the service routes against the same fixture.
+Bitmap-recovery redraws are implemented in the session actor (a malformed bitmap asks the server for a
+full redraw) but have no live trigger, since a well-behaved server never sends a malformed bitmap.
+Windows RDP servers and physical Android devices are outside the fixture set.
 
 ## X2Go
 
@@ -90,9 +92,11 @@ names the setting; they never fall back silently.
 - After an unexpected failure, a new session is ended and a resumed one suspended. If SSH is lost, the
   session's state on the server is unknown.
 
-**Covered by CI** on Ubuntu 24.04: start, frame arrival, input, suspend, resume and end. **Not covered:**
-other servers; a live browser run of the decode-and-paint path (unit tests cover it); the complete viewer
-against a real server.
+**Covered by CI** on Ubuntu 24.04: at the protocol level, start, frame arrival, input, suspend, resume
+and end; and at the service level, the same flow driven through the viewer's HTTP routes. The
+decode-and-paint pipeline is covered by UI tests running the built page, with the platform image
+decoder stubbed there (in the application, the WebView decodes). Other server versions are outside the
+fixture set.
 
 ### For developers
 
