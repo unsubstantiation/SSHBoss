@@ -1,6 +1,6 @@
 # Remote desktop viewers
 
-Both viewers run inside SSHBoss and are **experimental**.
+Both viewers run inside SSHBoss.
 
 ## RDP
 
