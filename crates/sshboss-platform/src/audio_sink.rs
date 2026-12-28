@@ -1,0 +1,209 @@
+//! Shared PCM16 playback sink used by protocol audio that arrives as
+//! host-decoded samples (X2Go's ESD sound today). The caller owns the
+//! sample queue; this module owns the native output thread.
+//!
+//! Real output requires the `rdp-backends` feature on non-Android
+//! targets (the same gate as the RDPSND native backend, so host tools
+//! never acquire audio-device dependencies by linking this crate).
+//! Everywhere else the sink is inert: samples stay queued (callers cap
+//! the queue) and dropping the guard is a no-op.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Keeps one playback thread alive; dropping it stops and joins the
+/// thread.
+pub struct AudioSinkGuard {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AudioSinkGuard {
+    /// A guard with no thread (tests, unsupported targets).
+    pub fn noop() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(true)),
+            thread: None,
+        }
+    }
+}
+
+impl Drop for AudioSinkGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts consuming `queue` (source-format PCM16) on a dedicated
+/// thread, converting to the output device layout as needed.
+pub fn spawn_pcm16_sink(
+    queue: Arc<Mutex<VecDeque<i16>>>,
+    channels: u16,
+    sample_rate: u32,
+) -> AudioSinkGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
+        .name("sshboss-pcm-playback".to_string())
+        .spawn(move || playback_thread_main(queue, thread_stop, channels, sample_rate))
+        .ok();
+    AudioSinkGuard { stop, thread }
+}
+
+#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+fn playback_thread_main(
+    queue: Arc<Mutex<VecDeque<i16>>>,
+    stop: Arc<AtomicBool>,
+    channels: u16,
+    sample_rate: u32,
+) {
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        return;
+    };
+    // Prefer the stream's own format; fall back to the device default and
+    // let the callback convert (mono<->stereo, nearest-neighbour rate).
+    let wanted = cpal::StreamConfig {
+        channels,
+        sample_rate,
+        buffer_size: cpal::BufferSize::Default,
+    };
+    if let Some(stream) = open_pcm_stream(&device, &wanted, channels, sample_rate, &queue) {
+        let _stream = stream;
+        wait_for_stop(&stop);
+        return;
+    }
+    if let Ok(default_config) = device.default_output_config() {
+        let config = default_config.config();
+        if let Some(stream) = open_pcm_stream(&device, &config, channels, sample_rate, &queue) {
+            let _stream = stream;
+            wait_for_stop(&stop);
+        }
+    }
+}
+
+#[cfg(not(all(feature = "rdp-backends", not(target_os = "android"))))]
+fn playback_thread_main(
+    _queue: Arc<Mutex<VecDeque<i16>>>,
+    _stop: Arc<AtomicBool>,
+    _channels: u16,
+    _sample_rate: u32,
+) {
+    // No native audio on this target/feature set; the queue is drained
+    // by nobody and the caller's cap keeps it bounded.
+}
+
+#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+fn open_pcm_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    source_channels: u16,
+    source_rate: u32,
+    queue: &Arc<Mutex<VecDeque<i16>>>,
+) -> Option<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+
+    let stream = device
+        .build_output_stream_raw(
+            config,
+            cpal::SampleFormat::I16,
+            make_callback(
+                Arc::clone(queue),
+                source_channels,
+                source_rate,
+                config.channels,
+                config.sample_rate,
+            ),
+            |_| {},
+            None,
+        )
+        .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+fn wait_for_stop(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Builds the cpal data callback: pulls source-format frames from the
+/// queue and converts them to the device layout with a persistent
+/// accumulator (nearest-neighbour rate conversion, mono duplicated /
+/// stereo averaged when channel counts differ). Runs on the audio
+/// thread; a contended lock yields silence for that period instead of
+/// blocking it.
+#[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
+fn make_callback(
+    queue: Arc<Mutex<VecDeque<i16>>>,
+    source_channels: u16,
+    source_rate: u32,
+    device_channels: u16,
+    device_rate: u32,
+) -> impl FnMut(&mut cpal::Data, &cpal::OutputCallbackInfo) + Send {
+    let mut last_frame = [0i16; 2];
+    let mut started = false;
+    let mut accumulator: u64 = 0;
+    move |data: &mut cpal::Data, _info: &cpal::OutputCallbackInfo| {
+        let Some(samples) = data.as_slice_mut::<i16>() else {
+            return;
+        };
+        let Ok(mut queue) = queue.try_lock() else {
+            samples.fill(0);
+            return;
+        };
+        samples.fill(0);
+        let device_channels = usize::from(device_channels.max(1));
+        let source_channels = usize::from(source_channels.max(1));
+        let total_frames = samples.len() / device_channels;
+        for frame in 0..total_frames {
+            accumulator += u64::from(source_rate.max(1));
+            let mut consumed = false;
+            while accumulator >= u64::from(device_rate.max(1)) {
+                accumulator -= u64::from(device_rate.max(1));
+                if queue.len() >= source_channels {
+                    last_frame[0] = queue.pop_front().unwrap_or(0);
+                    last_frame[1] = if source_channels > 1 {
+                        queue.pop_front().unwrap_or(0)
+                    } else {
+                        last_frame[0]
+                    };
+                    consumed = true;
+                } else {
+                    // Starved mid-period: drop the fractional debt and emit
+                    // the held frame (or silence before the first frame).
+                    accumulator = 0;
+                    break;
+                }
+            }
+            if consumed {
+                started = true;
+            }
+            if !started {
+                continue;
+            }
+            let (left, right) = match (source_channels, device_channels) {
+                (2, 1) => {
+                    let mixed = (i32::from(last_frame[0]) + i32::from(last_frame[1])) / 2;
+                    (mixed as i16, mixed as i16)
+                }
+                (1, _) => (last_frame[0], last_frame[0]),
+                _ => (last_frame[0], last_frame[1]),
+            };
+            let base = frame * device_channels;
+            samples[base] = left;
+            if device_channels > 1 {
+                samples[base + 1] = right;
+            }
+        }
+    }
+}

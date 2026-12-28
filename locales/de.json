@@ -277,7 +277,7 @@
     "ADSL": "ADSL",
     "ASCII (convert line ends)": "ASCII (Zeilenenden umwandeln)",
     "ASCII line endings:": "ASCII-Zeilenenden:",
-    "Absolute local folder paths separated by ';'.": "Absolute local folder paths separated by ';'.",
+    "Absolute local folder paths separated by ';'.": "Absolute lokale Ordnerpfade, getrennt durch ';'.",
     "Accepted the host key {key} without checking it (session \"{name}\").": "Der Hostschlüssel {key} wurde ohne Prüfung akzeptiert (Sitzung \"{name}\").",
     "Action": "Aktion",
     "Action categories": "Aktionskategorien",

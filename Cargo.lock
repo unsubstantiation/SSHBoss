@@ -5632,6 +5632,7 @@ name = "sshboss-platform"
 version = "2026.11.15"
 dependencies = [
  "base64 0.23.1",
+ "cpal",
  "dbus",
  "ironrdp-cliprdr",
  "ironrdp-cliprdr-native",
@@ -5665,7 +5666,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
- "cpal",
  "flate2",
  "futures-core",
  "http",

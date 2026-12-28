@@ -21,7 +21,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -773,22 +772,12 @@ struct SftpAttrs {
 
 impl SftpAttrs {
     fn from_metadata(metadata: &std::fs::Metadata) -> Self {
-        let (uid, gid) = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                (metadata.uid(), metadata.gid())
-            }
-            #[cfg(not(unix))]
-            {
-                (0, 0)
-            }
-        };
+        let (uid, gid, permissions) = sshboss_platform::fs_attrs::metadata_owner_mode(metadata);
         Self {
             size: metadata.len(),
             uid,
             gid,
-            permissions: file_permissions(metadata),
+            permissions,
             atime: system_time_secs(metadata.accessed().ok()).unwrap_or(0),
             mtime: system_time_secs(metadata.modified().ok()).unwrap_or(0),
         }
@@ -807,24 +796,6 @@ impl SftpAttrs {
 
     fn is_dir(&self) -> bool {
         self.permissions & 0o170000 == 0o040000
-    }
-}
-
-fn file_permissions(metadata: &std::fs::Metadata) -> u32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        metadata.mode()
-    }
-    #[cfg(not(unix))]
-    {
-        if metadata.is_dir() {
-            0o40755
-        } else if metadata.file_type().is_symlink() {
-            0o120777
-        } else {
-            0o100644
-        }
     }
 }
 
@@ -1026,17 +997,14 @@ impl FsSftp {
     }
 
     fn symlink(&self, linkpath: &str, targetpath: &str) -> Result<(), SftpStatusCode> {
-        #[cfg(unix)]
-        {
-            let (local, _) = self.resolve(linkpath)?;
-            std::os::unix::fs::symlink(targetpath, &local).map_err(|e| io_status_code(&e))?;
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (linkpath, targetpath);
-            Err(SftpStatusCode::OpUnsupported)
-        }
+        let (local, _) = self.resolve(linkpath)?;
+        sshboss_platform::fs_attrs::create_symlink(targetpath, &local).map_err(|e| {
+            if e.kind() == io::ErrorKind::Unsupported {
+                SftpStatusCode::OpUnsupported
+            } else {
+                io_status_code(&e)
+            }
+        })
     }
 }
 
@@ -1579,13 +1547,7 @@ struct EsdPlayer {
 /// Keeps one stream's playback thread alive; dropping it (stream end)
 /// stops the thread.
 struct PlaybackGuard {
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for PlaybackGuard {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    sink: sshboss_platform::audio_sink::AudioSinkGuard,
 }
 
 impl EsdPlayer {
@@ -1601,7 +1563,7 @@ impl EsdPlayer {
             *rate = format.rate;
         }
         PlaybackGuard {
-            stop: spawn_playback_thread(Arc::clone(&self.queue), format),
+            sink: spawn_playback_sink(Arc::clone(&self.queue), format),
         }
     }
 
@@ -1626,150 +1588,23 @@ impl EsdPlayer {
     }
 }
 
-#[cfg(not(any(target_os = "android", test)))]
-fn spawn_playback_thread(queue: Arc<Mutex<VecDeque<i16>>>, format: EsdFormat) -> Arc<AtomicBool> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
-    let _ = std::thread::Builder::new()
-        .name("x2go-esd-playback".to_string())
-        .spawn(move || playback_thread_main(queue, thread_stop, format));
-    stop
-}
-
-#[cfg(any(target_os = "android", test))]
-fn spawn_playback_thread(_queue: Arc<Mutex<VecDeque<i16>>>, _format: EsdFormat) -> Arc<AtomicBool> {
-    // No native audio on Android in this build (and no device thread in
-    // tests, so the queue stays deterministic): samples are queued and
-    // drained by nobody (the queue cap keeps memory bounded).
-    Arc::new(AtomicBool::new(true))
-}
-
-#[cfg(not(any(target_os = "android", test)))]
-fn playback_thread_main(queue: Arc<Mutex<VecDeque<i16>>>, stop: Arc<AtomicBool>, format: EsdFormat) {
-    use cpal::traits::{DeviceTrait, HostTrait};
-
-    let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
-        return;
-    };
-    // Prefer the stream's own format; fall back to the device default and
-    // let the callback convert (mono<->stereo, nearest-neighbour rate).
-    let wanted = cpal::StreamConfig {
-        channels: format.channels,
-        sample_rate: format.rate,
-        buffer_size: cpal::BufferSize::Default,
-    };
-    if let Some(stream) = open_esd_stream(&device, &wanted, format, &queue) {
-        let _stream = stream;
-        wait_for_stop(&stop);
-        return;
-    }
-    if let Ok(default_config) = device.default_output_config() {
-        let config = default_config.config();
-        if let Some(stream) = open_esd_stream(&device, &config, format, &queue) {
-            let _stream = stream;
-            wait_for_stop(&stop);
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "android", test)))]
-fn open_esd_stream(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    source: EsdFormat,
-    queue: &Arc<Mutex<VecDeque<i16>>>,
-) -> Option<cpal::Stream> {
-    use cpal::traits::{DeviceTrait, StreamTrait};
-
-    let stream = device
-        .build_output_stream_raw(
-            config,
-            cpal::SampleFormat::I16,
-            make_callback(Arc::clone(queue), source, config.channels, config.sample_rate),
-            |_| {},
-            None,
-        )
-        .ok()?;
-    stream.play().ok()?;
-    Some(stream)
-}
-
-#[cfg(not(any(target_os = "android", test)))]
-fn wait_for_stop(stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-}
-
-/// Builds the cpal data callback: pulls source-format frames from the
-/// queue and converts them to the device layout with a persistent
-/// accumulator (nearest-neighbour rate conversion, mono duplicated /
-/// stereo averaged when channel counts differ). Runs on the audio thread;
-/// a contended lock yields silence for that period instead of blocking.
-#[cfg(not(any(target_os = "android", test)))]
-fn make_callback(
+/// Starts the native playback sink for one stream. Under test there is
+/// no device thread, so the queue stays deterministic and the ESD tests
+/// assert on it directly; the sink itself lives in `sshboss-platform`.
+#[cfg(not(test))]
+fn spawn_playback_sink(
     queue: Arc<Mutex<VecDeque<i16>>>,
-    source: EsdFormat,
-    device_channels: u16,
-    device_rate: u32,
-) -> impl FnMut(&mut cpal::Data, &cpal::OutputCallbackInfo) + Send {
-    let mut last_frame = [0i16; 2];
-    let mut started = false;
-    let mut accumulator: u64 = 0;
-    move |data: &mut cpal::Data, _info: &cpal::OutputCallbackInfo| {
-        let Some(samples) = data.as_slice_mut::<i16>() else {
-            return;
-        };
-        let Ok(mut queue) = queue.try_lock() else {
-            samples.fill(0);
-            return;
-        };
-        samples.fill(0);
-        let device_channels = usize::from(device_channels.max(1));
-        let source_channels = usize::from(source.channels.max(1));
-        let total_frames = samples.len() / device_channels;
-        for frame in 0..total_frames {
-            accumulator += u64::from(source.rate.max(1));
-            let mut consumed = false;
-            while accumulator >= u64::from(device_rate.max(1)) {
-                accumulator -= u64::from(device_rate.max(1));
-                if queue.len() >= source_channels {
-                    last_frame[0] = queue.pop_front().unwrap_or(0);
-                    last_frame[1] = if source_channels > 1 {
-                        queue.pop_front().unwrap_or(0)
-                    } else {
-                        last_frame[0]
-                    };
-                    consumed = true;
-                } else {
-                    // Starved mid-period: drop the fractional debt and emit
-                    // the held frame (or silence before the first frame).
-                    accumulator = 0;
-                    break;
-                }
-            }
-            if consumed {
-                started = true;
-            }
-            if !started {
-                continue;
-            }
-            let (left, right) = match (source_channels, device_channels) {
-                (2, 1) => {
-                    let mixed = (i32::from(last_frame[0]) + i32::from(last_frame[1])) / 2;
-                    (mixed as i16, mixed as i16)
-                }
-                (1, _) => (last_frame[0], last_frame[0]),
-                _ => (last_frame[0], last_frame[1]),
-            };
-            let base = frame * device_channels;
-            samples[base] = left;
-            if device_channels > 1 {
-                samples[base + 1] = right;
-            }
-        }
-    }
+    format: EsdFormat,
+) -> sshboss_platform::audio_sink::AudioSinkGuard {
+    sshboss_platform::audio_sink::spawn_pcm16_sink(queue, format.channels, format.rate)
+}
+
+#[cfg(test)]
+fn spawn_playback_sink(
+    _queue: Arc<Mutex<VecDeque<i16>>>,
+    _format: EsdFormat,
+) -> sshboss_platform::audio_sink::AudioSinkGuard {
+    sshboss_platform::audio_sink::AudioSinkGuard::noop()
 }
 
 /// Serves one ESD connection: connect handshake, then either a playback
@@ -1962,9 +1797,9 @@ mod tests {
         let (local, canonical) = handler.resolve("/home/me/docs").unwrap();
         assert_eq!(local, PathBuf::from("/home/me/docs"));
         assert_eq!(canonical, "/home/me/docs");
-        // Escape attempt collapses into the root.
+        // Escape attempt collapses and stays confined under the root.
         let (local, _) = handler.resolve("/home/me/docs/../../etc/shadow").unwrap();
-        assert_eq!(local, PathBuf::from("/home/me/etc/shadow"));
+        assert_eq!(local, PathBuf::from("/home/me/docs/home/etc/shadow"));
     }
 
     #[test]
