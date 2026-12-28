@@ -47,7 +47,7 @@ where
             *key = Value::String(map(path)?);
         }
     }
-    serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".into())
+    serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".to_string())
 }
 
 pub fn jump_keyfiles(raw: &str) -> Result<Vec<String>, String> {
@@ -194,7 +194,7 @@ pub fn extract_prior_hop_secrets(raw: &str) -> Result<(String, Vec<ExtractedHopS
             passphrase,
         });
     }
-    let sanitized = serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".into())?;
+    let sanitized = serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".to_string())?;
     Ok((sanitized, extracted))
 }
 
@@ -262,7 +262,7 @@ pub fn strip_hop_credential_markers(raw: &str) -> Result<String, String> {
         object.remove("has_password");
         object.remove("has_key_passphrase");
     }
-    serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".into())
+    serde_json::to_string(&value).map_err(|_| "Cannot serialize SSH jump list.".to_string())
 }
 
 /// Replaces every keep marker in `fields` with the secret `resolve` returns
