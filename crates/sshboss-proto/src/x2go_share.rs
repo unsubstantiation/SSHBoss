@@ -1547,7 +1547,7 @@ struct EsdPlayer {
 /// Keeps one stream's playback thread alive; dropping it (stream end)
 /// stops the thread.
 struct PlaybackGuard {
-    sink: sshboss_platform::audio_sink::AudioSinkGuard,
+    _sink: sshboss_platform::audio_sink::AudioSinkGuard,
 }
 
 impl EsdPlayer {
@@ -1563,7 +1563,7 @@ impl EsdPlayer {
             *rate = format.rate;
         }
         PlaybackGuard {
-            sink: spawn_playback_sink(Arc::clone(&self.queue), format),
+            _sink: spawn_playback_sink(Arc::clone(&self.queue), format),
         }
     }
 
