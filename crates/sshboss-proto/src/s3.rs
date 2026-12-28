@@ -994,7 +994,7 @@ impl S3Session {
         self.cfg.effective_access_key_id = Some(refreshed.access_key_id.clone());
         self.cfg.effective_secret_access_key =
             Some(Zeroizing::new(refreshed.secret_access_key.as_str().to_string()));
-        self.cfg.session_token = Some(refreshed.session_token.as_str().to_string());
+        self.cfg.session_token = Some(Zeroizing::new(refreshed.session_token.as_str().to_string()));
         self.cfg.session_token_expires_at_ms = Some(refreshed.expires_at_ms);
         if let Some(callback) = self.cfg.on_credentials_refreshed.as_ref() {
             callback(&refreshed);
