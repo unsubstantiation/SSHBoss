@@ -802,6 +802,7 @@
     "Export encrypted backup": "Verschlüsselte Sicherung exportieren",
     "Export failed": "Exportieren fehlgeschlagen",
     "Exporting…": "Wird exportiert…",
+    "External (RDSTLS)": "Extern (RDSTLS)",
     "External ({editor}): {count} sync(s)": "Extern ({editor}): {count} Synchronisierung(en)",
     "External SSH key paths omitted for uploaded file: {names}": "Externe SSH-Schlüsselpfade für hochgeladene Datei ausgelassen: {names}",
     "External editor": "Externer Editor",

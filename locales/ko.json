@@ -802,6 +802,7 @@
     "Export encrypted backup": "암호화된 백업 내보내기",
     "Export failed": "내보내기 실패",
     "Exporting…": "내보내는 중…",
+    "External (RDSTLS)": "외부 (RDSTLS)",
     "External ({editor}): {count} sync(s)": "외부 ({editor}): 동기화 {count}회",
     "External SSH key paths omitted for uploaded file: {names}": "업로드한 파일에 대해 생략한 외부 SSH 키 경로: {names}",
     "External editor": "외부 편집기",

@@ -802,6 +802,7 @@
     "Export encrypted backup": "导出加密备份",
     "Export failed": "导出失败",
     "Exporting…": "正在导出…",
+    "External (RDSTLS)": "外部 (RDSTLS)",
     "External ({editor}): {count} sync(s)": "外部（{editor}）：{count} 次同步",
     "External SSH key paths omitted for uploaded file: {names}": "已上传文件的外部 SSH 密钥路径已省略：{names}",
     "External editor": "外部编辑器",

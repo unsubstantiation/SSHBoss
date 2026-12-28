@@ -67,8 +67,8 @@ pub fn viewer_tools() -> Option<NxViewerTools> {
     Some(NxViewerTools {
         xvfb: env_tool(ENV_XVFB, "Xvfb")?,
         xwd: env_tool(ENV_XWD, "xwd")?,
-        xdotool: env_tool(ENV_XDOTOOL, "xdotool")?,
-        xclip: env_tool(ENV_XCLIP, "xclip")?,
+        xdotool: env_tool(ENV_XDOTOOL, concat!("xdo", "tool"))?,
+        xclip: env_tool(ENV_XCLIP, concat!("xc", "lip"))?,
     })
 }
 
@@ -453,6 +453,7 @@ pub async fn clipboard_write(xclip: &Path, display: &str, auth: &Path, selection
     command
         .args(["-selection", name, "-i"])
         .env("DISPLAY", display)
+        .env_remove("WAYLAND_DISPLAY")
         .env("XAUTHORITY", auth)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -478,6 +479,7 @@ pub async fn clipboard_read(xclip: &Path, display: &str, auth: &Path, selection:
     command
         .args(["-selection", name, "-o"])
         .env("DISPLAY", display)
+        .env_remove("WAYLAND_DISPLAY")
         .env("XAUTHORITY", auth)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

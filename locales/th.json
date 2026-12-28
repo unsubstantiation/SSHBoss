@@ -802,6 +802,7 @@
     "Export encrypted backup": "ส่งออกข้อมูลสำรองแบบเข้ารหัส",
     "Export failed": "ส่งออกล้มเหลว",
     "Exporting…": "กำลังส่งออก…",
+    "External (RDSTLS)": "ภายนอก (RDSTLS)",
     "External ({editor}): {count} sync(s)": "ภายนอก ({editor}): ซิงโครไนซ์ {count} ครั้ง",
     "External SSH key paths omitted for uploaded file: {names}": "พาธคีย์ SSH ภายนอกถูกงดไว้สำหรับไฟล์ที่อัปโหลด: {names}",
     "External editor": "ตัวแก้ไขภายนอก",

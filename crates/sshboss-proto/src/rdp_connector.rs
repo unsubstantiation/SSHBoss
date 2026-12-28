@@ -1071,9 +1071,10 @@ mod tests {
         let mut packet = vec![0; length - 4];
         tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut packet)).await.unwrap().unwrap();
         let flags = u32::from_le_bytes(packet[packet.len()-4..].try_into().unwrap());
-        assert_eq!(flags & 8, 8, "RDSTLS must be requested");
+        assert_eq!(flags & 4, 4, "RDSTLS must be requested");
         assert_eq!(flags & 1, 1, "SSL must be requested alongside RDSTLS");
         assert_eq!(flags & 2, 0, "NLA must not be requested for RDSTLS initiation");
+        assert_eq!(flags & 8, 0, "CredSSP hybrid-ex must not be requested for RDSTLS initiation");
         negotiation.abort();
     }
 

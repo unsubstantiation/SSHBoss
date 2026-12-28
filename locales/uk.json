@@ -802,6 +802,7 @@
     "Export encrypted backup": "Експортувати зашифровану резервну копію",
     "Export failed": "Експорт не вдався",
     "Exporting…": "Експорт…",
+    "External (RDSTLS)": "Зовнішній (RDSTLS)",
     "External ({editor}): {count} sync(s)": "Зовнішній ({editor}): синхронізацій: {count}",
     "External SSH key paths omitted for uploaded file: {names}": "Зовнішні шляхи ключів SSH для відправленого файлу пропущено: {names}",
     "External editor": "Зовнішній редактор",

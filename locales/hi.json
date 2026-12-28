@@ -802,6 +802,7 @@
     "Export encrypted backup": "एन्क्रिप्टेड बैकअप निर्यात करें",
     "Export failed": "निर्यात विफल रहा",
     "Exporting…": "निर्यात किया जा रहा है…",
+    "External (RDSTLS)": "बाहरी (RDSTLS)",
     "External ({editor}): {count} sync(s)": "बाहरी ({editor}): {count} सिंक",
     "External SSH key paths omitted for uploaded file: {names}": "अपलोड की गई फ़ाइल के लिए बाहरी SSH कुंजी पथ छोड़े गए: {names}",
     "External editor": "बाहरी एडिटर",

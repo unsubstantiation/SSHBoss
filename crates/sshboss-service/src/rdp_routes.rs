@@ -816,7 +816,7 @@ mod tests {
     async fn open_bounds_initial_desktop_dimensions_before_connecting() {
         let temp = tempfile::tempdir().unwrap();
         let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
-        for (width, height) in [(0, 768), (8193, 1), (1920, 1200)] {
+        for (width, height) in [(0, 768), (8193, 1), (4097, 4096)] {
             let reply = service.dispatch_async(req("POST", "/api/rdp/open", json!({
                 "tab":7, "host":"example.invalid", "username":"u", "password":"secret", "width":width, "height":height
             }))).await;
