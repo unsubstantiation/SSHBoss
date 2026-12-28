@@ -432,7 +432,10 @@ pub fn parse_gui_session_spec(
                 stored_base.as_ref().and_then(|b| b.password.clone())
             }
         }
-        None => stored_base.as_ref().and_then  let keyfile = {
+        None => stored_base.as_ref().and_then(|b| b.password.clone()),
+    };
+
+    let keyfile = {
         let k = text_field(session, "keyfile").to_string();
         if !k.trim().is_empty() {
             Some(k.trim().to_string())
