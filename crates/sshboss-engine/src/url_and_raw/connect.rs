@@ -1086,7 +1086,10 @@ mod jump_chain_tests {
         validate_ssh_connection_policy(&spec).unwrap();
         let site = stored_site_from_spec("chain", &spec);
         let restored = site_spec_from_stored(&site).unwrap();
-        assert_eq!(restored.raw_fields.get("tunnel_prior_hops").map(String::as_str), Some(hops));
+        // Secret extraction re-serializes the list, so compare values, not key order.
+        let restored_hops: serde_json::Value = serde_json::from_str(restored.raw_fields.get("tunnel_prior_hops").expect("kept hop list")).unwrap();
+        let expected_hops: serde_json::Value = serde_json::from_str(hops).unwrap();
+        assert_eq!(restored_hops, expected_hops);
         assert_eq!(prior_jumps(&restored).unwrap().len(), 1);
     }
 

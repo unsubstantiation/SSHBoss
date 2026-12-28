@@ -1447,7 +1447,12 @@ mod tests {
             "tunnel_host":"last.example", "tunnel_prior_hops":hops});
         let (spec, _) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         let stored = stored_site_from_spec("jump test", &spec);
-        assert_eq!(stored_site_to_gui_json(&stored)["tunnel_prior_hops"], hops);
+        // Secret extraction re-serializes the list, so compare values, not key order.
+        let gui_hops = stored_site_to_gui_json(&stored)["tunnel_prior_hops"].as_str().unwrap().to_string();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&gui_hops).unwrap(),
+            serde_json::from_str::<serde_json::Value>(hops).unwrap()
+        );
         session["tunnel_prior_hops"] = json!([]);
         assert!(parse_gui_session_spec(&session, None, &dir, &vault).is_err(), "a non-string chain must not be ignored");
         session["tunnel_prior_hops"] = json!(hops);
