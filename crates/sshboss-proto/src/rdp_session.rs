@@ -1276,43 +1276,52 @@ mod bitmap_recovery_tests {
 
     #[test]
     fn malformed_fastpath_bitmaps_request_recovery_and_the_session_survives() {
-        let mut stage = test_stage();
-        let mut image = DecodedImage::new(PixelFormat::RgbA32, 64, 64);
         let valid_pixels = [0x11u8; 16]; // 2x2 at 32 bpp
-
-        // A well-formed bitmap applies and raises no recovery.
         let valid = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 1, 1), 2, 2, &valid_pixels));
-        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
-        assert!(!stage.take_bitmap_recovery_request());
+
+        // Upstream's recovery flag is one-shot per processor: once a malformed
+        // bitmap has requested recovery, later ones do not re-flag it. Each
+        // malformed case therefore starts from a fresh stage that has just
+        // applied a well-formed bitmap without requesting recovery.
+        fn applied_stage(valid: &[u8]) -> (ActiveStage, DecodedImage) {
+            let mut stage = test_stage();
+            let mut image = DecodedImage::new(PixelFormat::RgbA32, 64, 64);
+            assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, valid, None).is_ok());
+            assert!(!stage.take_bitmap_recovery_request(), "valid bitmap must not request recovery");
+            (stage, image)
+        }
 
         // A bitmap aimed outside the framebuffer is discarded and flags
-        // recovery; processing continues without error.
+        // recovery; processing continues without error, the flag is consumed
+        // once, and the next valid bitmap still applies.
+        let (mut stage, mut image) = applied_stage(&valid);
         let out_of_bounds = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 500, 1), 2, 2, &valid_pixels));
         assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &out_of_bounds, None).is_ok());
         assert!(stage.take_bitmap_recovery_request(), "out-of-bounds bitmap must request recovery");
         assert!(!stage.take_bitmap_recovery_request(), "recovery flag is consumed once");
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
 
         // A truncated Fast-Path bitmap PDU (the update length field promises
         // far more bytes than the frame carries) is discarded and flags
         // recovery — the same construction upstream's own regression test
         // uses against this stage.
+        let (mut stage, mut image) = applied_stage(&valid);
         let mut truncated = encode_pdu(&FastPathHeader::new(EncryptionFlags::empty(), 1 + 2 + 3200));
         truncated.push(UpdateCode::Bitmap.as_u8());
         truncated.extend_from_slice(&48_788u16.to_le_bytes());
         truncated.resize(truncated.len() + 3200, 0);
         assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &truncated, None).is_ok());
         assert!(stage.take_bitmap_recovery_request(), "truncated bitmap must request recovery");
+        assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
 
         // A well-formed rectangle whose pixel bytes are missing (the data
         // length field is zero for a 1x1 32-bpp bitmap) likewise flags
         // recovery without ending the session.
+        let (mut stage, mut image) = applied_stage(&valid);
         let empty_pixels = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 0, 0), 1, 1, &[]));
         assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &empty_pixels, None).is_ok());
         assert!(stage.take_bitmap_recovery_request(), "empty bitmap payload must request recovery");
-
-        // The session is still healthy: the next valid bitmap applies.
         assert!(stage.process(&mut image, ironrdp_pdu::Action::FastPath, &valid, None).is_ok());
-        assert!(!stage.take_bitmap_recovery_request());
 
         // Redraw preference, mirroring what bitmap_recovery_outputs sends:
         // Suppress Output toggle pair, else one Refresh Rect, else nothing.

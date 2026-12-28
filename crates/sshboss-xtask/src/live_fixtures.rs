@@ -381,8 +381,10 @@ fn provision_rdp() -> Result<(), String> {
 /// Prints `SSHBOSS_RDP_CA=` and `SSHBOSS_RDP_WINDOWS_PASSWORD=` lines to
 /// stdout for the workflow to append to `$GITHUB_ENV`; all other output and
 /// the provisioning script's own output go to stderr.
-#[cfg(windows)]
 fn provision_windows_rdp() -> Result<(), String> {
+    if std::env::consts::OS != "windows" {
+        return Err("live-windows-rdp-provision only runs on a Windows fixture runner".to_string());
+    }
     // Windows local-account password policy enforces complexity, unlike the
     // Linux lanes: the fixture password must mix cases, a digit and a symbol.
     const WINDOWS_FIXTURE_PASSWORD: &str = "SshBoss-Fixture-9";
@@ -449,11 +451,6 @@ while ($true) {
     println!("SSHBOSS_RDP_CA={fixture}\\ca.pem");
     println!("SSHBOSS_RDP_WINDOWS_PASSWORD={WINDOWS_FIXTURE_PASSWORD}");
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn provision_windows_rdp() -> Result<(), String> {
-    Err("live-windows-rdp-provision only runs on a Windows fixture runner".to_string())
 }
 
 /// Runs one fixture subcommand. These rewrite apt sources, create accounts with
