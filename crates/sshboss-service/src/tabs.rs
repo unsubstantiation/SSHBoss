@@ -1638,6 +1638,3 @@ mod tests {
         assert_eq!(gui["initial_dir"], "/var/www/app");
     }
 }
-ial_dir"], "/var/www/app");
-    }
-}
