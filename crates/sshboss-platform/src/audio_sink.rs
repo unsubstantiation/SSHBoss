@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// Keeps one playback thread alive; dropping it stops and joins the
 /// thread.
@@ -131,6 +130,8 @@ fn open_pcm_stream(
 
 #[cfg(all(feature = "rdp-backends", not(target_os = "android")))]
 fn wait_for_stop(stop: &AtomicBool) {
+    use std::time::Duration;
+
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(25));
     }
