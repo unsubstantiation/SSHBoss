@@ -84,7 +84,7 @@ export interface RemoteDesktopCoreGlobals {
     options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
     onWarning?: (message: string) => void,
   ) => {
-    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean }): Promise<void>;
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean; save_password?: boolean }): Promise<void>;
     close(): void;
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
@@ -890,6 +890,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     rdpViewerRun = { tab, host, port, viaSsh: !!$('remoteDesktopTunnel')?.checked, viewer: null };
     for (const id of ['rdpUsername', 'rdpPassword', 'rdpDomain', 'rdpCaPem']) { const field = $(id); if (field) field.value = ''; }
     const tlsOnly = $('rdpTlsOnly'); if (tlsOnly) tlsOnly.checked = false;
+    const savePassword = $('rdpSavePassword'); if (savePassword) savePassword.checked = false;
     const width = $('rdpWidth'); if (width) width.value = '1024';
     const height = $('rdpHeight'); if (height) height.value = '768';
     // Saved identity and display settings belong only to the exact RDP target,
@@ -1058,7 +1059,8 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
       await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
         width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined,
-        color_depth: run.colorDepth, compression: run.compression, fullscreen: run.fullscreen });
+        color_depth: run.colorDepth, compression: run.compression, fullscreen: run.fullscreen,
+        save_password: !!$('rdpSavePassword')?.checked });
       if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
     } catch (error) {
       if (rdpViewerRun !== run) return;

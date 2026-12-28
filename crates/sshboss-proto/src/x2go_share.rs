@@ -267,6 +267,9 @@ async fn start_folder_sharing(
             Err(_) => skipped.push(format!("{} (does not exist)", dir.display())),
         }
     }
+    for dir in share_dirs.iter().skip(MAX_SHARED_DIRS) {
+        skipped.push(format!("{} (exceeds the {MAX_SHARED_DIRS}-folder limit)", dir.display()));
+    }
     if !skipped.is_empty() {
         tracing::warn!("X2Go folder sharing skipped: {}", skipped.join("; "));
     }

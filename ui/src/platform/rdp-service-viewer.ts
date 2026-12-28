@@ -23,6 +23,7 @@ export interface RdpOpenOptions {
   color_depth?: number;
   compression?: boolean;
   fullscreen?: boolean;
+  save_password?: boolean;
 }
 const CHUNK_BYTES = 512 * 1024;
 

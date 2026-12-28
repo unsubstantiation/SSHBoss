@@ -6,8 +6,8 @@ Both viewers run inside SSHBoss.
 
 1. Create a site or open a session, choose **Remote desktop (RDP)**, and enter the host and port.
    To go through SSH, turn on **Use SSH tunnel** for the site, or select a connected SSH tab in the dialog.
-2. Open **RDP** and enter the user name, password and optional domain. The viewer does not save
-   them. The initial size comes from the dialog or the saved site. Later window changes request a
+2. Open **RDP** and enter the user name, password and optional domain (or reuse the saved password
+   stored in the vault when the site has one). The initial size comes from the dialog or the saved site. Later window changes request a
    new size from the server, and a refusal is logged.
 3. The server's certificate must be trusted and match the host you entered, even over SSH. For a
    private authority, paste its certificate under **Additional CA certificate** after verifying it.
@@ -50,7 +50,7 @@ of a desktop session: the server's windows are composited into the viewer surfac
 positions and stacking order, with the usual keyboard and mouse input. Windows have no client-drawn
 title bars; showing, hiding and ordering are driven by the server.
 
-**Limits:** the desktop is capped at 16,777,216 pixels (the same bound KDrive and the viewer use;
+**Bounds and transport:** the desktop is capped at 16,777,216 pixels (the same bound KDrive and the viewer use;
 16.7 megapixels of RGBA is a 64 MiB frame), shared by the service pipe and the viewer, so a server
 cannot force an unbounded allocation. At most two RDP viewers may be open at once. The reliable-UDP multitransport sideband
 (RDPEUDP2 + TLS over MS-RDPEMT, with Soft-Sync) is advertised only on direct routes with a
@@ -81,9 +81,7 @@ RDSTLS (`ext`) initiation is covered by unit tests for the advertised protocol s
 validation, plus a live assertion that initiating it against xrdp is refused instead of downgraded; no
 fixture server offers RDSTLS itself. The Windows job (`windows-rdp-integration.yml`, weekly on
 Mondays at 06:00 UTC and on demand) additionally verifies verified-TLS frames against the runner's
-own Microsoft RDP server, provisioned by the `live-windows-rdp-provision` xtask fixture. Physical Android devices
-remain outside the fixture set — the emulator smoke covers app startup, but on-device audio/touch
-behavior needs a real device.
+own Microsoft RDP server, provisioned by the `live-windows-rdp-provision` xtask fixture.
 
 ## X2Go
 
@@ -157,8 +155,7 @@ names the setting; they never fall back silently.
 **Covered by CI** on Ubuntu 24.04: at the protocol level, start, frame arrival, input, suspend, resume
 and end; and at the service level, the same flow driven through the viewer's HTTP routes. Sound and
 folder sharing are covered by unit tests for the embedded server's path confinement and the ESD
-stream handling; a live sound/folder round trip still needs runtime verification on a real X2Go
-server. The
+stream handling. The
 decode-and-paint pipeline is covered by UI tests running the built page, with the platform image
 decoder stubbed there (in the application, the WebView decodes). Other server versions are outside the
 fixture set.
@@ -185,8 +182,5 @@ fixture set.
 [Casement KDrive client](https://github.com/Inkbraid/casement-plugin-x2go). This is an independent
 implementation; no code or captured data was copied, and it must stay that way. NX sessions carry X11
 drawing commands, which SSHBoss does not implement. Instead it launches the user's own installed
-`nxproxy` (GPL-2.0-only [`nxcomp`](https://github.com/ArcticaProject/nx-libs), kept outside this
-codebase as an external process) and tunnels its connection over SSH, as x2goclient does.
-aunches the user's own installed
 `nxproxy` (GPL-2.0-only [`nxcomp`](https://github.com/ArcticaProject/nx-libs), kept outside this
 codebase as an external process) and tunnels its connection over SSH, as x2goclient does.
