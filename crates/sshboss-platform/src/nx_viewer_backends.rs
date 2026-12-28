@@ -618,18 +618,18 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(u16::from_be_bytes(bytes[0..2].try_into().unwrap()), u16::MAX);
-        let mut offset = 2usize;
-        let mut field = |bytes: &[u8]| -> &[u8] {
-            let len = u16::from_be_bytes(bytes[offset..offset + 2].try_into().unwrap()) as usize;
-            offset += 2;
-            let data = &bytes[offset..offset + len];
-            offset += len;
+        fn field<'a>(bytes: &'a [u8], offset: &mut usize) -> &'a [u8] {
+            let len = u16::from_be_bytes(bytes[*offset..*offset + 2].try_into().unwrap()) as usize;
+            *offset += 2;
+            let data = &bytes[*offset..*offset + len];
+            *offset += len;
             data
-        };
-        assert_eq!(field(&bytes), b"");
-        assert_eq!(field(&bytes), b"");
-        assert_eq!(field(&bytes), b"MIT-MAGIC-COOKIE-1");
-        assert_eq!(field(&bytes).len(), 16);
+        }
+        let mut offset = 2usize;
+        assert_eq!(field(&bytes, &mut offset), b"");
+        assert_eq!(field(&bytes, &mut offset), b"");
+        assert_eq!(field(&bytes, &mut offset), b"MIT-MAGIC-COOKIE-1");
+        assert_eq!(field(&bytes, &mut offset).len(), 16);
         assert_eq!(offset, bytes.len());
     }
 }

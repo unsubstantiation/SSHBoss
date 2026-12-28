@@ -617,7 +617,7 @@ pub async fn negotiate_with_channels(
                 debug!("RDSTLS redirection credentials take precedence over fresh RDSTLS initiation");
             } else {
                 info!("RDSTLS (external) security initiation requested; presenting credentials with a zero redirection GUID");
-                connector = connector.with_rdstls_redirection(vec![0u8; 16], password);
+                connector = connector.with_rdstls_redirection(vec![0u8; 16], password.into_bytes());
             }
         }
 
