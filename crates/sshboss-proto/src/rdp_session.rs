@@ -604,14 +604,21 @@ impl RdpSession {
                 warn!("outbound dynamic-channel messages dropped: channel {channel_id} is tunneled but the UDP transport is unavailable");
                 return Ok(RdpUpdate::NoFrame);
             };
+            // Encode every message to owned bytes first: SvcMessage is
+            // not Sync, so references to it must not live across awaits
+            // (this future has to stay Send for the bridge driver).
+            let mut payloads = Vec::with_capacity(messages.len());
             for message in &messages {
-                let payload = match message.encode_unframed_pdu() {
-                    Ok(payload) => payload,
+                match message.encode_unframed_pdu() {
+                    Ok(payload) => payloads.push(payload),
                     Err(err) => {
                         warn!("outbound dynamic-channel message could not be encoded for the tunnel: {err}");
                         return Ok(RdpUpdate::NoFrame);
                     }
-                };
+                }
+            }
+            drop(messages);
+            for payload in payloads {
                 match tokio::time::timeout(WRITE_TIMEOUT, transport.send(payload)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => {
