@@ -587,15 +587,23 @@ mod handshake_tests {
     }
 
     #[tokio::test]
-    async fn malformed_and_duplicate_version_messages_fail_closed() {
-        for header in [server_header(5, 8), server_header(0xffffffff, 0)] {
-            let (client, mut server) = tokio::io::duplex(1024);
-            let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
-            let (mut reader, _writer) = channel.into_halves();
-            server.write_all(&header).await.unwrap();
-            assert!(reader.next_message().await.is_err());
-            assert!(reader.next_message().await.is_err());
-        }
+    async fn duplicate_version_messages_are_skipped_and_malformed_input_fails_closed() {
+        // A repeated ServerVersion after the handshake is informational: the
+        // reader skips it and delivers the following message.
+        let (client, mut server) = tokio::io::duplex(1024);
+        let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
+        let (mut reader, _writer) = channel.into_halves();
+        server.write_all(&server_header(5, 8)).await.unwrap();
+        server.write_all(&server_header(9, 0)).await.unwrap();
+        assert!(matches!(reader.next_message().await.unwrap(), Message::Keepalive));
+
+        // Malformed wire data still closes the reader permanently.
+        let (client, mut server) = tokio::io::duplex(1024);
+        let channel = KDriveChannel { stream: Box::new(client), decoder: Decoder::new(), server_version: 8 };
+        let (mut reader, _writer) = channel.into_halves();
+        server.write_all(&server_header(0xffffffff, 0)).await.unwrap();
+        assert!(reader.next_message().await.is_err());
+        assert!(reader.next_message().await.is_err());
     }
 
     #[tokio::test]
