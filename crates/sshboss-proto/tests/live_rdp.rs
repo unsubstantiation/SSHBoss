@@ -132,5 +132,56 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     };
     assert_eq!((frame.width, frame.height), (800, 600));
     drop(session);
+
+    // Resize phase: with the EGFX/Display Control channels attached, asking
+    // for a new desktop size makes xrdp answer with Deactivate All and a
+    // reactivation at the new size, exercising the
+    // Deactivation-Reactivation Sequence against a live server. A pointer
+    // move first exercises server pointer updates, which the session
+    // software-renders into the framebuffer when the server sends them.
+    let mut egfx_config = desktop_config("rdptest".into(), "fixture-password".into(), None, 800, 600);
+    egfx_config.enable_tls = true; egfx_config.enable_credssp = false; egfx_config.autologon = true;
+    let mut egfx_channels = RdpChannelOptions::desktop_only();
+    egfx_channels.egfx = true;
+    let egfx_stream = rdp_transport::connect("127.0.0.1", 3389, RdpRoute::Direct, Duration::from_secs(10)).await.expect("open EGFX resize-phase stream");
+    let connection = negotiate_with_channels(egfx_stream, egfx_config, &egfx_channels, None, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS EGFX connection");
+    let mut session = RdpSession::new(connection);
+    let mut translator = RdpInputTranslator::default();
+    let mut pointer_sent = false;
+    let mut pointer_attempts = 0;
+    let mut saw_resized_frame = false;
+    if tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            tokio::select! {
+                biased;
+                packet = session.read_packet() => match session.process_packet(packet.expect("read xrdp graphics in resize phase")).await.expect("process xrdp graphics in resize phase") {
+                    RdpUpdate::Frame(frame) => {
+                        if (frame.width, frame.height) == (1024, 768) { saw_resized_frame = true; break; }
+                    }
+                    RdpUpdate::Closed => panic!("xrdp closed during the resize phase"),
+                    RdpUpdate::NoFrame => {}
+                },
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    // No packet is pending in this branch (biased select
+                    // drained ready packets first), so input and resize
+                    // writes are safe; either may still be refused until
+                    // the server finishes capability exchange, so retry.
+                    if !pointer_sent {
+                        pointer_attempts += 1;
+                        if session.send_desktop_input(&mut translator, &json!({"type":"pointer", "x":400, "y":300})).await.is_ok() || pointer_attempts >= 5 {
+                            pointer_sent = true;
+                        }
+                    } else if let Ok(true) = session.resize(1024, 768).await {
+                        // Request accepted; frames at the new size follow
+                        // the server's Deactivate All reactivation.
+                    }
+                }
+            }
+        }
+    }).await.is_err() {
+        panic!("timed out waiting for xrdp to reactivate at 1024x768 after resize (pointer_sent={pointer_sent})\n{}", fixture_diagnostics());
+    }
+    assert!(saw_resized_frame, "xrdp never sent a frame at the resized desktop size");
+    drop(session);
     jump.disconnect().await.expect("disconnect SSH jump");
 }

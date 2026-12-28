@@ -274,9 +274,9 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
 /// Apply the saved/per-open desktop display options to a connector config:
 /// the requested bitmap color depth and bulk-compression advertisement.
 ///
-/// A color depth of `8` can still appear in older saved sites; the connector
-/// supports only 15/16/24/32, so [`negotiate_with_channels`] refuses `8`
-/// (and any other unsupported depth) before any byte is sent. Compression
+/// Supported depths are 8, 15, 16, 24 and 32 (8-bit sessions are decoded
+/// through the session palette); [`negotiate_with_channels`] refuses any
+/// other depth before any byte is sent. Compression
 /// advertises RDP 6.1 bulk compression; the negotiated type comes back on
 /// the connection result and the session stage decompresses with it.
 pub fn apply_desktop_options(config: &mut Config, color_depth: Option<u8>, compression: bool) {
@@ -399,9 +399,9 @@ pub async fn negotiate_with_channels(
         warn!("RDP multitransport requested but no UDP sideband transport is attached; refusing the attempt");
     }
     if let Some(bitmap) = &config.bitmap {
-        if !matches!(bitmap.color_depth, 15 | 16 | 24 | 32) {
+        if !matches!(bitmap.color_depth, 8 | 15 | 16 | 24 | 32) {
             return Err(NegotiateFailure::Failed(ProtoError::Transport(format!(
-                "Unsupported RDP color depth {} (supported: 15, 16, 24, 32).",
+                "Unsupported RDP color depth {} (supported: 8, 15, 16, 24, 32).",
                 bitmap.color_depth
             ))));
         }
@@ -653,6 +653,8 @@ mod tests {
         apply_desktop_options(&mut config, Some(24), true);
         assert_eq!(config.bitmap.as_ref().map(|bitmap| bitmap.color_depth), Some(24));
         assert_eq!(config.compression_type, Some(CompressionType::Rdp61));
+        apply_desktop_options(&mut config, Some(8), false);
+        assert_eq!(config.bitmap.as_ref().map(|bitmap| bitmap.color_depth), Some(8));
     }
 
     #[tokio::test]
@@ -662,7 +664,7 @@ mod tests {
         let stream = rdp_transport::connect("127.0.0.1", port, RdpRoute::Direct, Duration::from_secs(5)).await.unwrap();
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut config = desktop_config("user".into(), "password".into(), None, 800, 600);
-        apply_desktop_options(&mut config, Some(8), false);
+        apply_desktop_options(&mut config, Some(4), false);
         let error = match negotiate_desktop(stream, config, None, Duration::from_secs(1)).await {
             Ok(_) => panic!("unsupported color depth must be refused before sending data"),
             Err(error) => error.to_string(),

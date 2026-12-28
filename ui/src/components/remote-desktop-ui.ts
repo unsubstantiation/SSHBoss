@@ -880,7 +880,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
         if (height) height.value = savedHeight;
       }
       const savedColorDepth = Number(saved.rdp_color_depth);
-      if ([15, 16, 24, 32].includes(savedColorDepth)) rdpViewerRun.colorDepth = savedColorDepth;
+      if ([8, 15, 16, 24, 32].includes(savedColorDepth)) rdpViewerRun.colorDepth = savedColorDepth;
       const savedTruthy = (value: unknown): boolean => value === true || value === 1 || value === '1' || value === 'true';
       if (savedTruthy(saved.rdp_compression)) rdpViewerRun.compression = true;
       if (savedTruthy(saved.rdp_fullscreen)) rdpViewerRun.fullscreen = true;
