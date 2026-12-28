@@ -375,6 +375,87 @@ fn provision_rdp() -> Result<(), String> {
         .map_err(|e| format!("write {pin}: {e}"))
 }
 
+/// Provision the disposable Windows RDP host for the verified-TLS lane:
+/// a self-signed localhost certificate bound to RDP-Tcp, TLS-only security
+/// (no NLA), and the `rdptest` fixture account in Remote Desktop Users.
+/// Prints `SSHBOSS_RDP_CA=` and `SSHBOSS_RDP_WINDOWS_PASSWORD=` lines to
+/// stdout for the workflow to append to `$GITHUB_ENV`; all other output and
+/// the provisioning script's own output go to stderr.
+#[cfg(windows)]
+fn provision_windows_rdp() -> Result<(), String> {
+    // Windows local-account password policy enforces complexity, unlike the
+    // Linux lanes: the fixture password must mix cases, a digit and a symbol.
+    const WINDOWS_FIXTURE_PASSWORD: &str = "SshBoss-Fixture-9";
+    const PROVISION_PS1: &str = r#"$ErrorActionPreference = 'Stop'
+$fixture = '__FIXTURE_DIR__'
+New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+
+$password = ConvertTo-SecureString '__PASSWORD__' -AsPlainText -Force
+if (Get-LocalUser -Name 'rdptest' -ErrorAction SilentlyContinue) {
+    Set-LocalUser -Name 'rdptest' -Password $password -PasswordNeverExpires $true -AccountNeverExpires $true
+} else {
+    New-LocalUser -Name 'rdptest' -Password $password -PasswordNeverExpires -AccountNeverExpires -Description 'SSHBoss disposable CI fixture' | Out-Null
+}
+if (-not (Get-LocalGroupMember -Group 'Remote Desktop Users' -Member 'rdptest' -ErrorAction SilentlyContinue)) {
+    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member 'rdptest'
+}
+
+$cert = New-SelfSignedCertificate -Type SSLServerAuthentication -Subject 'CN=localhost' -DnsName 'localhost', '127.0.0.1' -KeyExportPolicy Exportable -KeySpec Signature -KeyLength 2048 -HashAlgorithm SHA256 -CertStoreLocation 'Cert:\LocalMachine\My'
+$general = Get-WmiObject -Class 'Win32_TSGeneralSetting' -Namespace 'root\cimv2\terminalservices' | Where-Object { $_.TerminalName -eq 'RDP-Tcp' }
+if ($null -eq $general) { throw 'RDP-Tcp general settings not found' }
+$result = $general.SetSSLCertificateThumbprint($cert.Thumbprint)
+if ($result.ReturnValue -ne 0) { throw "SetSSLCertificateThumbprint failed with $($result.ReturnValue)" }
+
+$server = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+Set-ItemProperty -Path $server -Name 'fDenyTSConnections' -Value 0
+$tcp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+Set-ItemProperty -Path $tcp -Name 'SecurityLayer' -Value 2
+Set-ItemProperty -Path $tcp -Name 'UserAuthentication' -Value 0
+
+Get-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue | Enable-NetFirewallRule
+
+$b64 = [Convert]::ToBase64String($cert.RawData, 'InsertLineBreaks')
+$pem = "-----BEGIN CERTIFICATE-----`r`n$b64`r`n-----END CERTIFICATE-----`r`n"
+Set-Content -Path (Join-Path $fixture 'ca.pem') -Value $pem -Encoding Ascii -NoNewline
+
+Restart-Service -Name 'TermService' -Force -Confirm:$false
+$deadline = (Get-Date).AddSeconds(90)
+while ($true) {
+    if (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue) { break }
+    if ((Get-Date) -gt $deadline) { throw 'TermService did not start listening on 3389' }
+    Start-Sleep -Seconds 2
+}
+"#;
+    let runner_temp = std::env::var("RUNNER_TEMP")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or("RUNNER_TEMP must be set")?;
+    let fixture = format!("{runner_temp}\\sshboss-rdp-fixture");
+    std::fs::create_dir_all(&fixture).map_err(|e| format!("create {fixture}: {e}"))?;
+    let script_path = format!("{fixture}\\provision.ps1");
+    let script = PROVISION_PS1
+        .replace("__FIXTURE_DIR__", &fixture)
+        .replace("__PASSWORD__", WINDOWS_FIXTURE_PASSWORD);
+    std::fs::write(&script_path, script).map_err(|e| format!("write {script_path}: {e}"))?;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &script_path])
+        .output()
+        .map_err(|e| format!("spawn powershell.exe: {e}"))?;
+    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(format!("windows RDP provisioning script failed with {}", output.status));
+    }
+    println!("SSHBOSS_RDP_CA={fixture}\\ca.pem");
+    println!("SSHBOSS_RDP_WINDOWS_PASSWORD={WINDOWS_FIXTURE_PASSWORD}");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn provision_windows_rdp() -> Result<(), String> {
+    Err("live-windows-rdp-provision only runs on a Windows fixture runner".to_string())
+}
+
 /// Runs one fixture subcommand. These rewrite apt sources, create accounts with
 /// a published password and start daemons as root, so they refuse to run
 /// anywhere but a GitHub Actions runner.
@@ -401,6 +482,7 @@ pub fn run_cli(subcommand: &str, args: &[String]) -> Result<(), String> {
         ),
         "live-kdrive-provision" => provision_kdrive(),
         "live-rdp-provision" => provision_rdp(),
+        "live-windows-rdp-provision" => provision_windows_rdp(),
         other => Err(format!("unknown live fixture subcommand: {other}")),
     }
 }

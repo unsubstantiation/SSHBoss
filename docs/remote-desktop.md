@@ -79,8 +79,9 @@ instead a stage-level test feeds truncated and out-of-bounds Fast-Path bitmap up
 session survives, flags recovery, and encodes the preferred redraw.
 RDSTLS (`ext`) initiation is covered by unit tests for the advertised protocol set and configuration
 validation, plus a live assertion that initiating it against xrdp is refused instead of downgraded; no
-fixture server offers RDSTLS itself. A weekly Windows job (`windows-rdp-integration.yml`) additionally
-verifies verified-TLS frames against the runner's own Microsoft RDP server. Physical Android devices
+fixture server offers RDSTLS itself. The Windows job (`windows-rdp-integration.yml`, on pushes to
+master and on demand) additionally verifies verified-TLS frames against the runner's own Microsoft
+RDP server, provisioned by the `live-windows-rdp-provision` xtask fixture. Physical Android devices
 remain outside the fixture set — the emulator smoke covers app startup, but on-device audio/touch
 behavior needs a real device.
 
