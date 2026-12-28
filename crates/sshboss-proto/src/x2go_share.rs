@@ -648,7 +648,7 @@ impl russh::server::Handler for FsSession {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, _password: &str) -> Result<Auth, Self::Error> {
-        Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+        Ok(Auth::reject())
     }
 
     async fn auth_publickey(
@@ -661,7 +661,7 @@ impl russh::server::Handler for FsSession {
         if key.public_key.key_data() == self.authorized.key_data() {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
+            Ok(Auth::reject())
         }
     }
 
@@ -834,6 +834,7 @@ fn system_time_secs(time: Option<std::time::SystemTime>) -> Option<u32> {
 }
 
 /// One directory-listing entry.
+#[derive(Debug)]
 struct DirEntry {
     filename: String,
     attrs: SftpAttrs,
