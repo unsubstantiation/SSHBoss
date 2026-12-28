@@ -28,10 +28,10 @@ use std::time::Duration;
 use russh::keys::ssh_key::{Algorithm, LineEnding};
 use russh::keys::PrivateKey;
 use russh::server::{
-    Auth, ChannelId, Config as ServerConfig, Msg as ServerMsg, Server as _, Session as ServerSession,
+    Auth, Config as ServerConfig, Msg as ServerMsg, Server as _, Session as ServerSession,
     VerifiedPublicKey,
 };
-use russh::{Channel as RusshChannel, ChannelStream};
+use russh::{Channel as RusshChannel, ChannelId, ChannelStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::ssh::SshConnection;
@@ -41,6 +41,9 @@ use crate::ProtoError;
 const MAX_SHARED_DIRS: usize = 8;
 /// Cap on one SFTP read/write request against the embedded server.
 const MAX_SFTP_CHUNK: usize = 256 * 1024;
+/// Cap on queued playback samples (two seconds at 44.1 kHz); older audio
+/// is dropped to bound latency when the device stalls.
+const MAX_QUEUED_SAMPLES: usize = 44_100 * 2;
 /// The marker `x2gomountdirs` splits the uploaded key file on. The text
 /// after it becomes the `[127.0.0.1]:<port> <host-key>` known-hosts line
 /// `sshfs` verifies our embedded server against; the text before it is the
@@ -144,7 +147,8 @@ pub async fn start_x2go_shares(
     }
 
     if !share_dirs.is_empty() {
-        match start_folder_sharing(ssh, session_id, share_dirs, local_user_name(), &mut session).await {
+        let local_user = local_user_name();
+        match start_folder_sharing(ssh, session_id, share_dirs, &local_user, &mut session).await {
             Ok(dirs) => shared_dirs = dirs,
             Err(error) => warnings.push(format!("X2Go folder sharing is unavailable: {error}")),
         }
@@ -460,7 +464,7 @@ fn generate_ed25519_keypair() -> Result<GeneratedKeypair, ProtoError> {
     let private_key = PrivateKey::random(&mut rng, Algorithm::Ed25519)
         .map_err(|e| ProtoError::Transport(format!("generating an X2Go sharing key failed: {e}")))?;
     let private_pem = private_key
-        .to_openssh(LineEnding::Unix)
+        .to_openssh(LineEnding::LF)
         .map_err(|e| ProtoError::Transport(format!("encoding an X2Go sharing key failed: {e}")))?
         .to_string();
     let public_key = private_key.public_key().clone();
@@ -595,11 +599,18 @@ impl EmbeddedSftpServer {
             roots: accepted_roots,
             authorized,
         };
-        let mut running = server.run_on_socket(Arc::new(config), &listener);
-        let handle = running.handle();
+        // `run_on_socket`'s future borrows the factory and the listener,
+        // so both move into the serving task; the shutdown handle comes
+        // back over a oneshot once the server is running.
+        let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
+            let running = server.run_on_socket(Arc::new(config), &listener);
+            let _ = handle_tx.send(running.handle());
             let _ = running.await;
         });
+        let handle = handle_rx.await.map_err(|_| {
+            ProtoError::Transport("starting the X2Go folder server failed: task ended".to_string())
+        })?;
         Ok(Self { port, handle, task })
     }
 }
@@ -637,7 +648,7 @@ impl russh::server::Handler for FsSession {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, _password: &str) -> Result<Auth, Self::Error> {
-        Ok(Auth::Reject)
+        Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
     }
 
     async fn auth_publickey(
@@ -650,7 +661,7 @@ impl russh::server::Handler for FsSession {
         if key.public_key.key_data() == self.authorized.key_data() {
             Ok(Auth::Accept)
         } else {
-            Ok(Auth::Reject)
+            Ok(Auth::Reject { proceed_with_methods: None, partial_success: false })
         }
     }
 
@@ -1549,7 +1560,7 @@ fn decode_esd_samples(format: &EsdFormat, chunk: &[u8], carry: &mut Vec<u8>, swa
         }
     } else {
         for &byte in &carry[..usable] {
-            out.push((i32::from(byte) - 128) << 8);
+            out.push(i16::try_from((i32::from(byte) - 128) << 8).unwrap_or(i16::MAX));
         }
     }
     carry.drain(..usable);
