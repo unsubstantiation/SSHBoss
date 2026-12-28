@@ -1037,6 +1037,17 @@ pub fn parse_gui_session_spec(
             "has_password".into(),
             json!(spec.session.password.as_ref().is_some_and(|p| !p.is_empty())),
         );
+        // The sanitized jump list: write-only hop secrets were extracted
+        // into session fields during parsing and must not echo back here
+        // inside the typed JSON string.
+        match spec.raw_fields.get("tunnel_prior_hops") {
+            Some(list) => {
+                obj.insert("tunnel_prior_hops".into(), json!(list));
+            }
+            None => {
+                obj.remove("tunnel_prior_hops");
+            }
+        }
         obj.insert(
             "mosh".into(),
             json!(spec.raw_fields.get("mosh").is_some_and(|v| v == "1")),
