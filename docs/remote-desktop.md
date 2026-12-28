@@ -13,11 +13,15 @@ Both viewers run inside SSHBoss.
    private authority, paste its certificate under **Additional CA certificate** after verifying it.
 4. Network Level Authentication (NLA) is the default (`auto`). Servers without NLA, such as ordinary
    xrdp, need **Use TLS-only compatibility mode**. A site's saved **RDP security** applies to every open:
-   - `nla` forces NLA; `tls` forces TLS-only. A per-open TLS-only choice that contradicts a saved named mode is refused.
+   - `nla` forces NLA; `tls` forces TLS-only; `rdp` selects standard RDP security. A per-open TLS-only
+     choice that contradicts a saved named mode is refused.
    - `auto` follows the dialog checkbox.
    - SSHBoss never switches modes automatically after a failed attempt.
-   - Sites saved with standard (`rdp`) or external (`ext`) security are refused. The standard variant
-     is unencrypted, and this viewer's transport is TLS-bound, so neither is silently downgraded.
+   - Standard RDP security (`rdp`) is **unencrypted**: no TLS and no CredSSP, so credentials and the
+     session travel in cleartext. The client library supports only the no-encryption variant. It exists
+     for servers that offer nothing else on trusted networks; SSHBoss logs a warning for every such
+     connection and returns it in the open response. External (RDSTLS, `ext`) initiation is not offered:
+     the client library supports RDSTLS only for presenting a redirected connection's password blob.
 
 Closing the viewer or its tab disconnects. Clipboard sharing, audio, drive redirection, the EGFX
 graphics pipeline and dynamic resizing are requested when the site asks for them. If the server

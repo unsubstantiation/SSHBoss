@@ -93,7 +93,9 @@ portable way in on every platform. Precisely:
   refused. Nothing skips verification. A pin or known-hosts entry written as an **MD5**
   fingerprint is still accepted, with a log warning, because MD5 is weak. Pin the SHA-256
   fingerprint instead.
-- **TLS** is verified for FTPS, WebDAV, S3 and RDP.
+- **TLS** is verified for FTPS, WebDAV, S3 and RDP. The exception is RDP's standard security mode
+  (`rdp`), selectable per site: it is unencrypted by design (legacy no-encryption variant only) and
+  every such connection logs a warning. NLA and TLS modes never fall back to it.
 - **Jump hosts** are mandatory when configured. The jump never gets the destination's
   credentials, but it sees traffic metadata and the content of unencrypted protocols.
   Each preceding hop may have its own password or key passphrase; those are stored

@@ -202,10 +202,13 @@ impl CommanderService {
             return api_error(400, "Invalid or excessive RDP desktop dimensions.");
         };
         let domain = domain.or_else(|| site_opts.domain.clone());
-        let tls_only = match resolve_rdp_tls_only(body_security.as_deref().or(site_opts.security.as_deref()), tls_only) {
+        let security_mode = match resolve_rdp_security_mode(body_security.as_deref().or(site_opts.security.as_deref()), tls_only) {
             Ok(value) => value,
             Err(error) => return api_error(400, error),
         };
+        if let Some(warning) = security_mode.warning() {
+            tracing::warn!("RDP open for {host}:{port}: {warning}");
+        }
         let color_depth = body_color_depth.or(site_opts.color_depth);
         let compression = body_compression.unwrap_or(site_opts.compression);
         let fullscreen = body_fullscreen.unwrap_or(site_opts.fullscreen);
@@ -232,10 +235,19 @@ impl CommanderService {
                     width,
                     height,
                 );
-                if tls_only {
-                    config.enable_tls = true;
-                    config.enable_credssp = false;
-                    config.autologon = true;
+                match security_mode {
+                    RdpSecurityMode::Tls => {
+                        config.enable_tls = true;
+                        config.enable_credssp = false;
+                        config.autologon = true;
+                    }
+                    RdpSecurityMode::Standard => {
+                        config.enable_tls = false;
+                        config.enable_credssp = false;
+                        config.enable_standard_rdp_security = true;
+                        config.autologon = true;
+                    }
+                    RdpSecurityMode::Credssp => {}
                 }
                 channels.apply(&mut config);
                 apply_desktop_options(&mut config, color_depth, compression);
@@ -292,7 +304,7 @@ impl CommanderService {
         self.add_log(
             &format!(
                 "RDP options for {display_host}:{port}: security={}, color_depth={}, compression={}, fullscreen={}, size={}x{}",
-                if tls_only { "tls" } else { "nla" },
+                security_mode.payload_name(),
                 color_depth.map(|depth| depth.to_string()).unwrap_or_else(|| "default".into()),
                 compression,
                 fullscreen,
@@ -335,7 +347,7 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
             "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES,
             "redirects_followed": redirects_followed,
-            "security": if tls_only { "tls" } else { "nla" },
+            "security": security_mode.payload_name(), "security_warning": security_mode.warning(),
             "color_depth": color_depth, "compression": compression, "fullscreen": fullscreen,
             "channels": { "clipboard": channel_summary.0, "audio_playback": format!("{:?}", channel_summary.1).to_lowercase(),
                 "audio_capture": channel_summary.2, "drives": channel_summary.3, "egfx": channel_summary.4 } }) }
@@ -464,33 +476,73 @@ fn rdp_home_dir() -> Option<std::path::PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-/// Resolve the effective RDP security mode to TLS-only (`true`) or NLA
-/// (`false`). `security` is the lowercased saved/per-open value; the legacy
-/// per-open `tls_only` flag applies only under auto or no value, and
-/// an explicit flag contradicting a named mode is a refusal, not a guess.
-/// Standard RDP security and RDSTLS initiation are explicit refusals: the
-/// connector's standard-security variant is unencrypted and this viewer's
-/// transport is TLS-bound, so selecting either must never silently degrade
-/// to NLA or TLS-only.
-fn resolve_rdp_tls_only(security: Option<&str>, tls_only: Option<bool>) -> Result<bool, String> {
+/// The RDP security mode a connection actually uses. Selection is always
+/// explicit (saved site mode, or the per-open compatibility flag under
+/// `auto`); modes never fall back to one another after a failed attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RdpSecurityMode {
+    Credssp,
+    Tls,
+    Standard,
+}
+
+impl RdpSecurityMode {
+    fn payload_name(self) -> &'static str {
+        match self {
+            Self::Credssp => "nla",
+            Self::Tls => "tls",
+            Self::Standard => "rdp",
+        }
+    }
+
+    /// User-facing warning for modes that do not encrypt like the enhanced
+    /// security protocols do.
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Standard => Some(
+                "Standard RDP security is unencrypted: credentials and session traffic \
+                 are not protected on this connection.",
+            ),
+            Self::Credssp | Self::Tls => None,
+        }
+    }
+}
+
+/// Resolve the effective RDP security mode. `security` is the lowercased
+/// saved/per-open value; the legacy per-open `tls_only` flag applies only
+/// under auto or no value, and an explicit flag contradicting a named mode
+/// is a refusal, not a guess. RDSTLS (`ext`) initiation remains refused:
+/// the client library supports RDSTLS only for presenting a redirected
+/// connection's password blob, not as an initial connection mode.
+fn resolve_rdp_security_mode(security: Option<&str>, tls_only: Option<bool>) -> Result<RdpSecurityMode, String> {
     match security {
-        None | Some("auto") => Ok(tls_only.unwrap_or(false)),
+        None | Some("auto") => Ok(if tls_only.unwrap_or(false) {
+            RdpSecurityMode::Tls
+        } else {
+            RdpSecurityMode::Credssp
+        }),
         Some("nla") => {
             if tls_only == Some(true) {
                 Err("RDP security 'nla' conflicts with the TLS-only compatibility flag.".into())
             } else {
-                Ok(false)
+                Ok(RdpSecurityMode::Credssp)
             }
         }
         Some("tls") => {
             if tls_only == Some(false) {
                 Err("RDP security 'tls' conflicts with the TLS-only compatibility flag being off.".into())
             } else {
-                Ok(true)
+                Ok(RdpSecurityMode::Tls)
             }
         }
-        Some("rdp") => Err("Standard RDP security is not supported by the built-in viewer; choose NLA or TLS.".into()),
-        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA or TLS.".into()),
+        Some("rdp") => {
+            if tls_only == Some(true) {
+                Err("RDP security 'rdp' (standard) conflicts with the TLS-only compatibility flag.".into())
+            } else {
+                Ok(RdpSecurityMode::Standard)
+            }
+        }
+        Some("ext") => Err("External (RDSTLS) RDP security cannot be initiated by the built-in viewer; choose NLA, TLS, or standard RDP security.".into()),
         Some(other) => Err(format!("Invalid RDP security mode '{other}'.")),
     }
 }
@@ -516,18 +568,23 @@ mod tests {
 
     #[test]
     fn rdp_security_resolution_is_explicit() {
-        assert_eq!(resolve_rdp_tls_only(None, None), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("auto"), Some(true)), Ok(true));
-        assert!(resolve_rdp_tls_only(Some("negotiate"), None).is_err());
-        assert_eq!(resolve_rdp_tls_only(Some("nla"), Some(false)), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("nla"), None), Ok(false));
-        assert_eq!(resolve_rdp_tls_only(Some("tls"), None), Ok(true));
-        assert_eq!(resolve_rdp_tls_only(Some("tls"), Some(true)), Ok(true));
-        assert!(resolve_rdp_tls_only(Some("nla"), Some(true)).is_err());
-        assert!(resolve_rdp_tls_only(Some("tls"), Some(false)).is_err());
-        assert!(resolve_rdp_tls_only(Some("rdp"), None).unwrap_err().contains("Standard RDP"));
-        assert!(resolve_rdp_tls_only(Some("ext"), None).unwrap_err().contains("RDSTLS"));
-        assert!(resolve_rdp_tls_only(Some("bogus"), None).is_err());
+        assert_eq!(resolve_rdp_security_mode(None, None), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("auto"), Some(true)), Ok(RdpSecurityMode::Tls));
+        assert_eq!(resolve_rdp_security_mode(Some("auto"), None), Ok(RdpSecurityMode::Credssp));
+        assert!(resolve_rdp_security_mode(Some("negotiate"), None).is_err());
+        assert_eq!(resolve_rdp_security_mode(Some("nla"), Some(false)), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("nla"), None), Ok(RdpSecurityMode::Credssp));
+        assert_eq!(resolve_rdp_security_mode(Some("tls"), None), Ok(RdpSecurityMode::Tls));
+        assert_eq!(resolve_rdp_security_mode(Some("tls"), Some(true)), Ok(RdpSecurityMode::Tls));
+        assert!(resolve_rdp_security_mode(Some("nla"), Some(true)).is_err());
+        assert!(resolve_rdp_security_mode(Some("tls"), Some(false)).is_err());
+        assert_eq!(resolve_rdp_security_mode(Some("rdp"), None), Ok(RdpSecurityMode::Standard));
+        assert_eq!(resolve_rdp_security_mode(Some("rdp"), Some(false)), Ok(RdpSecurityMode::Standard));
+        assert!(resolve_rdp_security_mode(Some("rdp"), Some(true)).is_err());
+        assert!(RdpSecurityMode::Standard.warning().unwrap().contains("unencrypted"));
+        assert_eq!(RdpSecurityMode::Standard.payload_name(), "rdp");
+        assert!(resolve_rdp_security_mode(Some("ext"), None).unwrap_err().contains("RDSTLS"));
+        assert!(resolve_rdp_security_mode(Some("bogus"), None).is_err());
     }
 
     /// Drive the same routes used by the WebView against the disposable xrdp fixture.

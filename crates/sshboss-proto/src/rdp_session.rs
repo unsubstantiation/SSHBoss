@@ -15,11 +15,10 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
 use ironrdp_tokio::{single_sequence_step_read, FramedWrite, MovableTokioFramed};
-use tokio_rustls::client::TlsStream;
 use tracing::{info, warn};
 
 use crate::rdp_connector::{RdpConnection, MAX_RDP_PIXELS};
-use crate::rdp_transport::RdpStream;
+use crate::rdp_transport::RdpSessionStream;
 use crate::ProtoError;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -69,7 +68,7 @@ pub struct RdpPacket {
 }
 
 pub struct RdpSession {
-    framed: MovableTokioFramed<TlsStream<RdpStream>>,
+    framed: MovableTokioFramed<RdpSessionStream>,
     stage: ActiveStage,
     image: DecodedImage,
     fastpath_input: bool,
