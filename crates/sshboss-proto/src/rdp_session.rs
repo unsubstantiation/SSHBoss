@@ -2,6 +2,7 @@
 //!
 //! The service actor serializes access, bounds queues and owns its lifetime.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
 use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
+use ironrdp_pdu::window::{ShowState, WindowOrderBody, WindowingOrder};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
@@ -27,6 +29,12 @@ const MAX_INPUT_BATCH: usize = 64;
 /// connection finalization) so a broken server cannot stall the viewer actor.
 const REACTIVATION_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_REACTIVATION_STEPS: usize = 64;
+/// Bounds RemoteApp window state kept for compositing: number of windows and
+/// their total presented surface pixels.
+const MAX_REMOTE_WINDOWS: usize = 64;
+const MAX_REMOTE_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
+/// Background painted behind RemoteApp windows (there is no desktop).
+const REMOTE_APP_BACKGROUND: [u8; 4] = [43, 43, 43, 255];
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A complete opaque RGBA framebuffer; contents are sensitive remote data.
@@ -67,6 +75,105 @@ pub struct RdpPacket {
     received_at: Option<ironrdp_connector::MonotonicInstant>,
 }
 
+/// One RemoteApp window's server-sent state and presented pixels, kept so
+/// the session can composite every window into the viewer surface.
+#[derive(Clone)]
+struct RemoteAppWindow {
+    /// Client-area origin in desktop coordinates.
+    client_offset: Option<(i32, i32)>,
+    /// Client-area size in pixels.
+    client_size: Option<(u32, u32)>,
+    /// False while the server reports the window hidden or minimized.
+    visible: bool,
+    /// Server stacking order: larger values paint on top.
+    z_order: u64,
+    /// Presented surface pixels (RGBA, row-major), sized by the next fields.
+    surface: Vec<u8>,
+    surface_width: u32,
+    surface_height: u32,
+}
+
+impl Default for RemoteAppWindow {
+    fn default() -> Self {
+        Self {
+            client_offset: None,
+            client_size: None,
+            visible: true,
+            z_order: 0,
+            surface: Vec::new(),
+            surface_width: 0,
+            surface_height: 0,
+        }
+    }
+}
+
+/// Blit one tightly packed RGBA region into a row-major RGBA surface,
+/// clipping to the surface bounds. Malformed regions are ignored.
+fn blit_region_into_surface(surface: &mut [u8], surface_width: u32, surface_height: u32,
+                            left: u32, top: u32, width: u32, height: u32, data: &[u8]) {
+    if surface.len() != (surface_width as usize) * (surface_height as usize) * 4
+        || width == 0 || height == 0
+        || data.len() != (width as usize) * (height as usize) * 4 {
+        return;
+    }
+    let copy_width = width.min(surface_width.saturating_sub(left));
+    let copy_height = height.min(surface_height.saturating_sub(top));
+    if copy_width == 0 || copy_height == 0 { return; }
+    let row_bytes = (copy_width * 4) as usize;
+    for row in 0..copy_height {
+        let src_start = (row * width * 4) as usize;
+        let dst_start = ((top + row) * surface_width + left) as usize * 4;
+        surface[dst_start..dst_start + row_bytes].copy_from_slice(&data[src_start..src_start + row_bytes]);
+    }
+}
+
+/// Paint one window's presented surface onto the framebuffer at its
+/// client-area offset, clipped to the framebuffer, the client area and the
+/// surface. Pixels blend over what is already painted by their alpha.
+fn blit_window_onto(framebuffer: &mut [u8], fb_width: i32, fb_height: i32, window: &RemoteAppWindow) {
+    let (Some((origin_x, origin_y)), Some((client_width, client_height))) =
+        (window.client_offset, window.client_size) else { return; };
+    if window.surface_width == 0 || window.surface_height == 0 || window.surface.is_empty() {
+        return;
+    }
+    let dst_left = origin_x.max(0);
+    let dst_top = origin_y.max(0);
+    let dst_right = origin_x.saturating_add(client_width as i32).min(fb_width);
+    let dst_bottom = origin_y.saturating_add(client_height as i32).min(fb_height);
+    if dst_right <= dst_left || dst_bottom <= dst_top { return; }
+    let src_left = (dst_left - origin_x) as u32;
+    let src_top = (dst_top - origin_y) as u32;
+    let copy_width = ((dst_right - dst_left) as u32)
+        .min(client_width)
+        .min(window.surface_width.saturating_sub(src_left));
+    let copy_height = ((dst_bottom - dst_top) as u32)
+        .min(client_height)
+        .min(window.surface_height.saturating_sub(src_top));
+    if copy_width == 0 || copy_height == 0 { return; }
+    let row_bytes = (copy_width * 4) as usize;
+    for row in 0..copy_height {
+        let src_start = (((src_top + row) * window.surface_width + src_left) * 4) as usize;
+        let dst_start = (((dst_top as u32 + row) * fb_width as u32 + dst_left as u32) * 4) as usize;
+        let src_row = &window.surface[src_start..src_start + row_bytes];
+        let dst_row = &mut framebuffer[dst_start..dst_start + row_bytes];
+        for (src_pixel, dst_pixel) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            match src_pixel[3] {
+                255 => dst_pixel.copy_from_slice(src_pixel),
+                0 => {}
+                alpha => {
+                    let alpha = u32::from(alpha);
+                    for channel in 0..3 {
+                        dst_pixel[channel] =
+                            ((u32::from(src_pixel[channel]) * alpha
+                                + u32::from(dst_pixel[channel]) * (255 - alpha)) / 255) as u8;
+                    }
+                    dst_pixel[3] = 255;
+                }
+            }
+        }
+    }
+}
+
 pub struct RdpSession {
     framed: MovableTokioFramed<RdpSessionStream>,
     stage: ActiveStage,
@@ -84,13 +191,22 @@ pub struct RdpSession {
     healthy: bool,
     packet_pending: bool,
     id: u64,
+    /// RemoteApp mode was requested by the saved site or open options.
+    remote_app_requested: bool,
+    /// RemoteApp windows are being composited (requested and negotiated).
+    remote_app: bool,
+    windows: HashMap<u32, RemoteAppWindow>,
+    window_z_counter: u64,
+    /// Composited RemoteApp framebuffer (desktop-sized RGBA); empty in
+    /// desktop sessions, where frames come from the stage image.
+    composite: Vec<u8>,
 }
 
 impl RdpSession {
     /// Attach to a previously verified and authenticated connection. Geometry
     /// was checked by the connector before allocating the framebuffer.
     pub fn new(connection: RdpConnection) -> Self {
-        let RdpConnection { result, framed, .. } = connection;
+        let RdpConnection { result, framed, remote_app: remote_app_requested, .. } = connection;
         let fastpath_input = result.input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
         let unicode_input = result.input_flags.contains(InputFlags::UNICODE);
         let size = result.desktop_size;
@@ -101,7 +217,8 @@ impl RdpSession {
         let refresh_rect_support = result.refresh_rect_support;
         let suppress_output_support = result.suppress_output_support;
         let image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
-        let stage = ActiveStageBuilder {
+        let remote_app = remote_app_requested && result.window_support_level.is_some();
+        let mut stage = ActiveStageBuilder {
             static_channels: result.static_channels,
             user_channel_id: result.user_channel_id,
             io_channel_id: result.io_channel_id,
@@ -111,10 +228,23 @@ impl RdpSession {
             enable_server_pointer: result.enable_server_pointer,
             pointer_software_rendering: result.pointer_software_rendering,
         }.build();
+        if remote_app {
+            stage.set_window_support_level(result.window_support_level);
+        }
+        let composite = if remote_app {
+            let mut buffer = vec![0u8; (size.width as usize) * (size.height as usize) * 4];
+            for pixel in buffer.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&REMOTE_APP_BACKGROUND);
+            }
+            buffer
+        } else {
+            Vec::new()
+        };
         Self { framed, stage, image, fastpath_input, unicode_input, user_channel_id, io_channel_id, share_id,
                activation_factory, refresh_rect_support, suppress_output_support, cursor_hidden: false,
                sequence: 0, healthy: true, packet_pending: false,
-               id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) }
+               id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+               remote_app_requested, remote_app, windows: HashMap::new(), window_z_counter: 0, composite }
     }
 
     /// Read one complete packet. This operation is cancellation-safe; an actor
@@ -355,6 +485,7 @@ impl RdpSession {
 
     async fn handle_outputs(&mut self, outputs: Vec<ActiveStageOutput>) -> Result<RdpUpdate, ProtoError> {
         let mut changed = false;
+        let mut windows_changed = false;
         // Response frames encoded before a mid-batch reactivation belong to
         // the previous activation (old share id); they are dropped, since
         // the reactivated server repaints from scratch.
@@ -399,8 +530,17 @@ impl RdpSession {
                         Err(err) => warn!(%err, "could not encode the multitransport decline; continuing on the TCP transport"),
                     }
                 }
-                ActiveStageOutput::WindowingOrders(_) | ActiveStageOutput::WindowSurfaceUpdates(_) => {
-                    warn!("RDP server sent RemoteApp window updates; the desktop viewer does not render separate windows and is ignoring them");
+                ActiveStageOutput::WindowingOrders(orders) => {
+                    if self.remote_app {
+                        self.apply_windowing_orders(orders);
+                        windows_changed = true;
+                    }
+                }
+                ActiveStageOutput::WindowSurfaceUpdates(updates) => {
+                    if self.remote_app {
+                        self.apply_window_surfaces(updates);
+                        windows_changed = true;
+                    }
                 }
                 ActiveStageOutput::DeactivateAll => {
                     // Deactivation-Reactivation Sequence (MS-RDPBCGR 1.3.1.3):
@@ -427,18 +567,147 @@ impl RdpSession {
                 _ => {}
             }
         }
+        if windows_changed && self.remote_app {
+            self.recomposite_windows();
+            changed = true;
+        }
         let update = if changed {
             self.sequence = self.sequence.checked_add(1).ok_or_else(|| error("RDP frame sequence exhausted."))?;
-            let mut pixels = self.image.data().to_vec();
+            let mut pixels = if self.remote_app { self.composite.clone() } else { self.image.data().to_vec() };
             // The desktop is opaque; unset alpha in untouched pixels must not
             // make parts of a partially painted desktop transparent.
             for pixel in pixels.chunks_exact_mut(4) { pixel[3] = 255; }
-            RdpUpdate::Frame(RdpFrame { sequence: self.sequence, width: self.image.width(), height: self.image.height(), pixels, cursor_hidden: self.cursor_hidden })
+            RdpUpdate::Frame(RdpFrame { sequence: self.sequence, width: self.image.width(), height: self.image.height(), pixels, cursor_hidden: self.cursor_hidden && !self.remote_app })
         } else {
             RdpUpdate::NoFrame
         };
         self.healthy = true;
         Ok(update)
+    }
+
+    /// Apply RemoteApp windowing orders: window state, creation and
+    /// deletion. Notification-icon and desktop orders have no viewer
+    /// surface and are ignored.
+    fn apply_windowing_orders(&mut self, orders: Vec<WindowingOrder>) {
+        for order in orders {
+            let WindowingOrder::Window(order) = order else { continue; };
+            match order.body {
+                WindowOrderBody::State(state) => {
+                    if order.is_new && !self.windows.contains_key(&order.window_id)
+                        && self.windows.len() >= MAX_REMOTE_WINDOWS {
+                        warn!("RDP server exceeded the RemoteApp window limit; ignoring new windows");
+                        continue;
+                    }
+                    self.window_z_counter = self.window_z_counter.saturating_add(1);
+                    let z_order = self.window_z_counter;
+                    let window = self.windows.entry(order.window_id).or_default();
+                    if order.is_new {
+                        window.surface.clear();
+                        window.surface_width = 0;
+                        window.surface_height = 0;
+                    }
+                    if let Some(offset) = state.client_offset {
+                        window.client_offset = Some((offset.x, offset.y));
+                    }
+                    if let Some(size) = state.client_area_size {
+                        window.client_size = Some((size.width, size.height));
+                    }
+                    if let Some(show_state) = state.show_state {
+                        window.visible = !matches!(show_state, ShowState::Hide | ShowState::Minimized);
+                    }
+                    window.z_order = z_order;
+                }
+                WindowOrderBody::Deleted => {
+                    self.windows.remove(&order.window_id);
+                }
+                WindowOrderBody::Icon(_) => {}
+            }
+        }
+    }
+
+    /// Apply RemoteApp window surface updates to per-window pixel buffers.
+    fn apply_window_surfaces(&mut self, updates: Vec<ironrdp_egfx::compositor::WindowUpdate>) {
+        for update in updates {
+            let Ok(window_id) = u32::try_from(update.window_id) else { continue; };
+            let width = u32::from(update.width);
+            let height = u32::from(update.height);
+            if width == 0 || height == 0 || width > 8192 || height > 8192
+                || (width as u64) * (height as u64) > MAX_RDP_PIXELS as u64 {
+                continue;
+            }
+            let region = update.region;
+            let region_width = region.right.saturating_sub(region.left);
+            let region_height = region.bottom.saturating_sub(region.top);
+            if region_width == 0 || region_height == 0
+                || update.data.len() != (region_width as usize) * (region_height as usize) * 4 {
+                warn!("RDP server sent a malformed RemoteApp window surface update; ignoring it");
+                continue;
+            }
+            if !self.windows.contains_key(&window_id) && self.windows.len() >= MAX_REMOTE_WINDOWS {
+                warn!("RDP server exceeded the RemoteApp window limit; ignoring window surfaces");
+                continue;
+            }
+            let (old_width, old_height) = self.windows.get(&window_id)
+                .map(|window| (window.surface_width, window.surface_height))
+                .unwrap_or((0, 0));
+            if (old_width, old_height) != (width, height) {
+                let new_pixels = (width as u64) * (height as u64);
+                let old_pixels = (old_width as u64) * (old_height as u64);
+                let total: u64 = self.windows.values()
+                    .map(|window| (window.surface_width as u64) * (window.surface_height as u64))
+                    .sum();
+                if total - old_pixels + new_pixels > MAX_REMOTE_SURFACE_PIXELS {
+                    warn!("RDP RemoteApp surfaces exceed the memory bound; ignoring the update");
+                    continue;
+                }
+            }
+            let window = self.windows.entry(window_id).or_default();
+            if (window.surface_width, window.surface_height) != (width, height) {
+                // Resize the presented surface, preserving the overlapping area.
+                let mut next = vec![0u8; (width as usize) * (height as usize) * 4];
+                let (prev_width, prev_height) = (window.surface_width, window.surface_height);
+                if !window.surface.is_empty() && prev_width > 0 && prev_height > 0 {
+                    let previous = std::mem::take(&mut window.surface);
+                    let copy_width = width.min(prev_width);
+                    let copy_height = height.min(prev_height);
+                    let row_bytes = (copy_width * 4) as usize;
+                    for row in 0..copy_height {
+                        let src_start = (row * prev_width * 4) as usize;
+                        let dst_start = (row * width * 4) as usize;
+                        next[dst_start..dst_start + row_bytes]
+                            .copy_from_slice(&previous[src_start..src_start + row_bytes]);
+                    }
+                }
+                window.surface = next;
+                window.surface_width = width;
+                window.surface_height = height;
+            }
+            blit_region_into_surface(
+                &mut window.surface, window.surface_width, window.surface_height,
+                u32::from(region.left), u32::from(region.top),
+                u32::from(region_width), u32::from(region_height),
+                &update.data,
+            );
+        }
+    }
+
+    /// Repaint the composite RemoteApp framebuffer: background, then every
+    /// visible window in server stacking order at its client-area offset.
+    fn recomposite_windows(&mut self) {
+        let fb_width = self.image.width() as i32;
+        let fb_height = self.image.height() as i32;
+        if self.composite.len() != (fb_width.max(0) as usize) * (fb_height.max(0) as usize) * 4 {
+            return;
+        }
+        for pixel in self.composite.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&REMOTE_APP_BACKGROUND);
+        }
+        let mut windows: Vec<&RemoteAppWindow> =
+            self.windows.values().filter(|window| window.visible).collect();
+        windows.sort_by_key(|window| window.z_order);
+        for window in windows {
+            blit_window_onto(&mut self.composite, fb_width, fb_height, window);
+        }
     }
 
     /// Drive one Deactivation-Reactivation Sequence over the existing
@@ -479,6 +748,7 @@ impl RdpSession {
                     pointer_software_rendering,
                     refresh_rect_support,
                     suppress_output_support,
+                    window_support_level,
                     ..
                 } => {
                     let pixels = u32::from(desktop_size.width).saturating_mul(u32::from(desktop_size.height));
@@ -495,6 +765,19 @@ impl RdpSession {
                         static_channel_chunk_size,
                     ) {
                         return Err(error("RDP reactivation was rejected (invalid static channel chunk size)."));
+                    }
+                    if self.remote_app_requested {
+                        // Windows are re-sent after reactivation; start from
+                        // an empty composite at the new size with the
+                        // renegotiated window support.
+                        self.remote_app = window_support_level.is_some();
+                        self.stage.set_window_support_level(window_support_level);
+                        self.windows.clear();
+                        self.window_z_counter = 0;
+                        self.composite = vec![0u8; (desktop_size.width as usize) * (desktop_size.height as usize) * 4];
+                        for pixel in self.composite.chunks_exact_mut(4) {
+                            pixel.copy_from_slice(&REMOTE_APP_BACKGROUND);
+                        }
                     }
                     self.fastpath_input = input_flags.intersects(InputFlags::FASTPATH_INPUT | InputFlags::FASTPATH_INPUT_2);
                     self.unicode_input = input_flags.contains(InputFlags::UNICODE);
@@ -584,5 +867,73 @@ mod slow_input_tests {
         assert_eq!(down.flags, ScanFlags::DOWN | ScanFlags::EXTENDED);
         assert_eq!(up.flags, ScanFlags::RELEASE | ScanFlags::EXTENDED);
         assert_eq!(*pointer, mouse);
+    }
+}
+
+#[cfg(test)]
+mod remote_app_tests {
+    use super::*;
+
+    fn window_with(offset: (i32, i32), size: (u32, u32), surface: Vec<u8>, width: u32, height: u32) -> RemoteAppWindow {
+        RemoteAppWindow {
+            client_offset: Some(offset),
+            client_size: Some(size),
+            visible: true,
+            z_order: 1,
+            surface,
+            surface_width: width,
+            surface_height: height,
+        }
+    }
+
+    #[test]
+    fn blit_region_clips_to_surface_bounds() {
+        let mut surface = vec![0u8; 2 * 2 * 4];
+        let data: Vec<u8> = (0..16u8).collect();
+        blit_region_into_surface(&mut surface, 2, 2, 1, 1, 2, 2, &data);
+        // Only the region's first pixel lands, at surface pixel (1, 1).
+        assert_eq!(&surface[12..16], &[0, 1, 2, 3]);
+        assert!(surface[..12].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn blit_region_rejects_malformed_data() {
+        let mut surface = vec![7u8; 2 * 2 * 4];
+        blit_region_into_surface(&mut surface, 2, 2, 0, 0, 2, 2, &[1, 2, 3]);
+        assert!(surface.iter().all(|&byte| byte == 7));
+    }
+
+    #[test]
+    fn composite_paints_windows_over_background() {
+        let mut framebuffer = vec![0u8; 4 * 4];
+        for pixel in framebuffer.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&REMOTE_APP_BACKGROUND);
+        }
+        let below = window_with((0, 0), (2, 1), vec![255, 0, 0, 255, 255, 0, 0, 255], 2, 1);
+        let above = window_with((1, 0), (2, 1), vec![0, 255, 0, 255, 0, 255, 0, 255], 2, 1);
+        blit_window_onto(&mut framebuffer, 4, 1, &below);
+        blit_window_onto(&mut framebuffer, 4, 1, &above);
+        assert_eq!(&framebuffer[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&framebuffer[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&framebuffer[8..12], &[0, 255, 0, 255]);
+        assert_eq!(&framebuffer[12..16], &REMOTE_APP_BACKGROUND);
+    }
+
+    #[test]
+    fn composite_clips_windows_partly_offscreen() {
+        let mut framebuffer = vec![0u8; 2 * 4];
+        let window = window_with((-1, 0), (2, 1), vec![10, 0, 0, 255, 20, 0, 0, 255], 2, 1);
+        blit_window_onto(&mut framebuffer, 2, 1, &window);
+        assert_eq!(&framebuffer[0..4], &[20, 0, 0, 255]);
+        assert_eq!(&framebuffer[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn composite_blends_translucent_pixels() {
+        let mut framebuffer = vec![100u8, 100, 100, 255];
+        let window = window_with((0, 0), (1, 1), vec![200, 0, 0, 128], 1, 1);
+        blit_window_onto(&mut framebuffer, 1, 1, &window);
+        // (200*128 + 100*127) / 255 = 150; (0*128 + 100*127) / 255 = 49.
+        assert_eq!(&framebuffer[0..4], &[150, 49, 49, 255]);
     }
 }

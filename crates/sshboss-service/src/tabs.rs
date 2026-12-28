@@ -874,6 +874,7 @@ pub fn parse_gui_session_spec(
     for desktop_opt in [
         "rdp_domain",
         "rdp_security",
+        "rdp_app",
         "x2go_session_type",
         "x2go_command",
         "x2go_link",
@@ -1598,6 +1599,7 @@ mod tests {
             "note": "Primary jump workstation",
             "rdp_domain": "CORP",
             "rdp_security": "nla",
+            "rdp_app": "C:\\Apps\\Example.exe",
             "rdp_color_depth": "32",
             "rdp_width": 1920,
             "rdp_height": 1080,
@@ -1609,12 +1611,14 @@ mod tests {
         let (spec, clean) = parse_gui_session_spec(&session, None, &dir, &vault).unwrap();
         assert_eq!(clean["rdp_domain"], "CORP");
         assert_eq!(clean["rdp_security"], "nla");
+        assert_eq!(clean["rdp_app"], "C:\\Apps\\Example.exe");
         assert_eq!(clean["rdp_width"], "1920");
         assert_eq!(clean["rdp_height"], "1080");
         assert!(clean.get("password").is_none());
         let opts = sshboss_proto::remote_desktop::DesktopOptions::from_raw_fields(&spec.raw_fields);
         assert_eq!(opts.domain.as_deref(), Some("CORP"));
         assert_eq!(opts.security.as_deref(), Some("nla"));
+        assert_eq!(opts.remote_app.as_deref(), Some("C:\\Apps\\Example.exe"));
         assert_eq!(opts.color_depth, Some(32));
         assert_eq!(opts.width, Some(1920));
         assert_eq!(opts.height, Some(1080));
@@ -1639,6 +1643,7 @@ mod tests {
         let (_, saved_view) = parse_gui_session_spec(&json!({}), Some("corp-rdp"), &dir, &vault).unwrap();
         assert_eq!(saved_view["rdp_domain"], "CORP");
         assert_eq!(saved_view["rdp_security"], "nla");
+        assert_eq!(saved_view["rdp_app"], "C:\\Apps\\Example.exe");
         assert_eq!(saved_view["rdp_width"], "1920");
         assert_eq!(saved_view["rdp_height"], "1080");
         assert!(saved_view.get("password").is_none());

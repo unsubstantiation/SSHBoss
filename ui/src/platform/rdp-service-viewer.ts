@@ -82,8 +82,11 @@ export class RdpServiceViewer implements RdpViewerTransport {
       if (typeof opened.generation !== 'string' || !/^[1-9][0-9]*$/.test(opened.generation)) throw new Error('Invalid RDP generation.');
       this.generation = opened.generation;
       this.unicodeInput = opened.unicode_input === true;
-      if (typeof opened.security_warning === 'string' && opened.security_warning) {
-        try { this.onWarning?.(opened.security_warning); } catch { /* UI callbacks cannot stop connection setup */ }
+      for (const warningKey of ['security_warning', 'route_warning'] as const) {
+        const warning = opened[warningKey];
+        if (typeof warning === 'string' && warning) {
+          try { this.onWarning?.(warning); } catch { /* UI callbacks cannot stop connection setup */ }
+        }
       }
       if (this.closed) { this.closeRemote(); return; }
       void this.poll();

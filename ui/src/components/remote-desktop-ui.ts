@@ -59,6 +59,7 @@ export interface RemoteDesktopTabLike {
     username?: string;
     rdp_domain?: string;
     rdp_security?: string;
+    rdp_app?: string;
     rdp_width?: number | string;
     rdp_height?: number | string;
     rdp_color_depth?: number | string;

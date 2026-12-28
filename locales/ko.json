@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "원격 우선 (원격을 로컬 위로 다운로드)",
     "Remote → Local (update the local directory)": "원격 → 로컬 (로컬 디렉터리 업데이트)",
     "Remote:": "원격:",
+    "RemoteApp program (optional):": "RemoteApp 프로그램(선택 사항):",
     "Remove": "제거",
     "Remove all cached SSH host keys?": "캐시된 모든 SSH 호스트 키를 제거할까요?",
     "Remove all stored sessions in folder \"{folder}\"?": "폴더 \"{folder}\"의 모든 저장된 세션을 제거할까요?",

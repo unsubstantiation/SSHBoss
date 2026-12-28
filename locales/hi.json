@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "रिमोट जीतेगा (स्थानीय पर रिमोट डाउनलोड करें)",
     "Remote → Local (update the local directory)": "रिमोट → स्थानीय (स्थानीय डायरेक्टरी अद्यतन करें)",
     "Remote:": "रिमोट:",
+    "RemoteApp program (optional):": "RemoteApp प्रोग्राम (वैकल्पिक):",
     "Remove": "हटाएँ",
     "Remove all cached SSH host keys?": "सभी कैश की गई SSH होस्ट कुंजियाँ हटाएँ?",
     "Remove all stored sessions in folder \"{folder}\"?": "फ़ोल्डर \"{folder}\" के सभी संग्रहीत सेशन हटाएँ?",

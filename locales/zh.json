@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "远程优先（用远程覆盖本地）",
     "Remote → Local (update the local directory)": "远程 → 本地（更新本地目录）",
     "Remote:": "远程：",
+    "RemoteApp program (optional):": "RemoteApp 程序（可选）：",
     "Remove": "删除",
     "Remove all cached SSH host keys?": "删除所有缓存的 SSH 主机密钥吗？",
     "Remove all stored sessions in folder \"{folder}\"?": "删除文件夹“{folder}”中的所有已保存会话吗？",

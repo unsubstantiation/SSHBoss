@@ -41,11 +41,16 @@ clipboard, audio (this computer, server or disabled), microphone, and bulk compr
 RDP 6.1; the session is decompressed). Per-open dialog choices for size, domain and TLS-only override
 saved values.
 
+Setting a **RemoteApp program** (for example `C:\Apps\Example.exe`) starts a RemoteApp session instead
+of a desktop session: the server's windows are composited into the viewer surface at their server-sent
+positions and stacking order, with the usual keyboard and mouse input. Windows have no client-drawn
+title bars; showing, hiding and ordering are driven by the server.
+
 **Limits:** the desktop is capped at 2,097,152 pixels, a bound shared by the service pipe and the
 viewer, so a server cannot force a huge allocation. Multitransport (UDP) sidebands are declined, so the
-session stays on the verified TCP/TLS transport, including over an SSH tunnel. RemoteApp windows are not
-rendered. Standard RDP security is not offered. Direct RDP through a proxy is
-refused; a proxy used to reach the SSH jump works.
+session stays on the verified TCP/TLS transport, including over an SSH tunnel. A direct connection or
+desktop probe bypasses a saved SSH jump host or proxy only with a warning (logged and shown in the
+viewer); the configured route is used whenever the SSH route is selected.
 
 **Android:** drag for the left mouse button. **Touch scroll mode** and **Touch right-click mode** change
 what a touch does. **Keyboard** appears if the server accepts Unicode input.

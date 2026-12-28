@@ -44,12 +44,12 @@ test('RDP service chunks are assembled into a complete frame and input is forwar
 test('a security warning in the open response is reported and the connection proceeds', async () => {
   const warnings: string[] = [];
   const api: RdpServiceApi = {
-    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'rdp', security_warning: 'Standard RDP security is unencrypted.'} : {success: true}; },
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'rdp', security_warning: 'Standard RDP security is unencrypted.', route_warning: 'This connection bypasses the configured proxy, and connects directly.'} : {success: true}; },
     async get() { return {success: true, frame: chunk(0, [1, 2, 3, 4, 5, 6, 7, 255], true)}; },
   };
   const s = setup(api, message => warnings.push(message));
   await s.viewer.open(options); await tick(); await tick();
-  assert.deepEqual(warnings, ['Standard RDP security is unencrypted.']);
+  assert.deepEqual(warnings, ['Standard RDP security is unencrypted.', 'This connection bypasses the configured proxy, and connects directly.']);
   assert.deepEqual(s.painted, [[1, 2, 3, 4, 5, 6, 7, 255]]);
   assert.equal(s.errors.length, 0); s.viewer.close(); s.dom.window.close();
 });
@@ -57,7 +57,7 @@ test('a security warning in the open response is reported and the connection pro
 test('no security warning is reported for an encrypted open', async () => {
   const warnings: string[] = [];
   const api: RdpServiceApi = {
-    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'nla', security_warning: null} : {success: true}; },
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', security: 'nla', security_warning: null, route_warning: null} : {success: true}; },
     async get() { return {success: true, frame: chunk(0, [1, 2, 3, 4, 5, 6, 7, 255], true)}; },
   };
   const s = setup(api, message => warnings.push(message));

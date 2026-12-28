@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "Виграє віддалений (завантажити віддалене поверх локального)",
     "Remote → Local (update the local directory)": "Віддалено → Локально (оновити локальний каталог)",
     "Remote:": "Віддалено:",
+    "RemoteApp program (optional):": "Програма RemoteApp (необов'язково):",
     "Remove": "Видалити",
     "Remove all cached SSH host keys?": "Видалити всі кешовані ключі хостів SSH?",
     "Remove all stored sessions in folder \"{folder}\"?": "Видалити всі збережені сеанси в папці «{folder}»?",

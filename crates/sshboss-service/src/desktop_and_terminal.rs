@@ -2071,12 +2071,22 @@ impl CommanderService {
         if kind == RemoteDesktopKind::X2Go {
             return api_error(400, "Connect an SSH session to this server to check X2Go before installing.");
         }
-        // A direct probe would leak the target when an SSH route was requested.
-        if configured_jump || flag_field(&body, "tunnel_via_ssh") {
-            return api_error(400, "Cannot probe the desktop directly when an SSH tunnel is requested. Connect an SSH session first.");
-        }
-        if configured_proxy {
-            return api_error(400, "Cannot probe the desktop directly when a proxy is configured. Connect an SSH session first.");
+        // A direct probe bypasses the configured SSH route/proxy. It is
+        // allowed on request, but the bypass is logged and reported in the
+        // result instead of silently probing directly.
+        let route_warning = if configured_jump || flag_field(&body, "tunnel_via_ssh") {
+            if configured_proxy {
+                Some("Probed directly, bypassing the configured SSH route and proxy.".to_string())
+            } else {
+                Some("Probed directly, bypassing the configured SSH route.".to_string())
+            }
+        } else if configured_proxy {
+            Some("Probed directly, bypassing the configured proxy.".to_string())
+        } else {
+            None
+        };
+        if let Some(warning) = &route_warning {
+            self.add_log(&format!("Desktop check for {target_host}:{target_port}: {warning}"), "error");
         }
         // No SSH session: try TCP probe if direct desktop port
         let tcp_ok = sshboss_proto::remote_desktop::check_tcp_availability(&target_host, target_port).await;
@@ -2086,6 +2096,7 @@ impl CommanderService {
                 "available": true,
                 "checked": true,
                 "via_ssh": false,
+                "route_warning": route_warning.clone(),
                 "kind": kind.as_str(),
                 "host": target_host,
                 "port": target_port,
@@ -2104,6 +2115,7 @@ impl CommanderService {
             "available": false,
             "checked": true,
             "via_ssh": false,
+            "route_warning": route_warning.clone(),
             "kind": kind.as_str(),
             "host": target_host,
             "port": target_port,

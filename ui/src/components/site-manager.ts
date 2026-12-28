@@ -121,6 +121,7 @@ export interface SiteRecord {
   note?: string;
   rdp_domain?: string;
   rdp_security?: string;
+  rdp_app?: string;
   rdp_color_depth?: string | number;
   rdp_width?: string | number;
   rdp_height?: string | number;
@@ -792,6 +793,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     if ($('siteNote')) $('siteNote')!.value = site.note || '';
     if ($('siteRdpDomain')) $('siteRdpDomain')!.value = site.rdp_domain || '';
     if ($('siteRdpSecurity')) $('siteRdpSecurity')!.value = (site.rdp_security || '').toLowerCase();
+    if ($('siteRdpApp')) $('siteRdpApp')!.value = site.rdp_app || '';
     if ($('siteRdpColorDepth')) $('siteRdpColorDepth')!.value = String(site.rdp_color_depth || '');
     if ($('siteRdpWidth')) $('siteRdpWidth')!.value = String(site.rdp_width || '');
     if ($('siteRdpHeight')) $('siteRdpHeight')!.value = String(site.rdp_height || '');
@@ -952,6 +954,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       note: valOf('siteNote').trim(),
       rdp_domain: valOf('siteRdpDomain').trim(),
       rdp_security: valOf('siteRdpSecurity'),
+      rdp_app: valOf('siteRdpApp').trim(),
       rdp_color_depth: valOf('siteRdpColorDepth'),
       rdp_width: valOf('siteRdpWidth').trim(),
       rdp_height: valOf('siteRdpHeight').trim(),

@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "ระยะไกลชนะ (ดาวน์โหลดระยะไกลทับในเครื่อง)",
     "Remote → Local (update the local directory)": "ระยะไกล → ในเครื่อง (อัปเดตไดเรกทอรีในเครื่อง)",
     "Remote:": "ระยะไกล:",
+    "RemoteApp program (optional):": "โปรแกรม RemoteApp (ไม่บังคับ):",
     "Remove": "ลบ",
     "Remove all cached SSH host keys?": "ลบคีย์โฮสต์ SSH ที่แคชไว้ทั้งหมดหรือไม่",
     "Remove all stored sessions in folder \"{folder}\"?": "ลบเซสชันที่จัดเก็บไว้ทั้งหมดในโฟลเดอร์ \"{folder}\" หรือไม่",

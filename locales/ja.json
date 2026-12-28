@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "リモートが優先（リモートをローカルにダウンロード）",
     "Remote → Local (update the local directory)": "リモート → ローカル（ローカルディレクトリを更新）",
     "Remote:": "リモート:",
+    "RemoteApp program (optional):": "RemoteApp プログラム（任意）:",
     "Remove": "削除",
     "Remove all cached SSH host keys?": "キャッシュされたすべての SSH ホストキーを削除しますか？",
     "Remove all stored sessions in folder \"{folder}\"?": "フォルダ \"{folder}\" 内の保存済みセッションをすべて削除しますか？",

@@ -1439,6 +1439,7 @@
     "Remote wins (download remote over local)": "Prevalece el remoto (descargar sobre el local)",
     "Remote → Local (update the local directory)": "Remoto → Local (actualizar el directorio local)",
     "Remote:": "Remoto:",
+    "RemoteApp program (optional):": "Programa RemoteApp (opcional):",
     "Remove": "Quitar",
     "Remove all cached SSH host keys?": "¿Eliminar todas las claves de servidor SSH en caché?",
     "Remove all stored sessions in folder \"{folder}\"?": "¿Eliminar todas las sesiones guardadas en la carpeta «{folder}»?",

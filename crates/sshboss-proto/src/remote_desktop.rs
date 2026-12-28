@@ -39,6 +39,8 @@ pub struct DesktopOptions {
     pub audio_capture: bool,
     /// Compression / offscreen cache (`RdpCompression=1`).
     pub compression: bool,
+    /// RemoteApp program (`RdpApp`); absent/empty is a desktop session.
+    pub remote_app: Option<String>,
     /// X2Go session type (`XFCE`, `KDE`, `MATE`, `LXDE`, `GNOME`, `UNITY`, `custom`).
     pub x2go_session_type: Option<String>,
     /// X2Go desktop command (`startkde`, `mate-session` …).
@@ -84,6 +86,7 @@ impl DesktopOptions {
                         .collect();
                 }
                 "rdp_compression" => opts.compression = parse_bool(trimmed),
+                "rdp_app" => opts.remote_app = valid_remote_app_program(trimmed),
                 "x2go_session_type" => opts.x2go_session_type = (!trimmed.is_empty()).then(|| trimmed.to_string()),
                 "x2go_command" => opts.x2go_command = (!trimmed.is_empty()).then(|| trimmed.to_string()),
                 "x2go_link" => opts.x2go_link = (!trimmed.is_empty()).then(|| trimmed.to_string()),
@@ -97,6 +100,17 @@ impl DesktopOptions {
 
 fn parse_bool(v: &str) -> bool {
     sshboss_types::parse_truthy_bool(v)
+}
+
+/// Validate a RemoteApp program path from saved or per-open input. Returns
+/// the trimmed program, or `None` when empty, overlong, or containing
+/// control characters.
+pub fn valid_remote_app_program(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 1024 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Detected or requested kind.
