@@ -342,7 +342,7 @@ mod tests {
         text.push_str("1");
         for _ in 0..(MAX_JSON_DEPTH + 1) { text.push(']'); }
         text.push_str("}}}}");
-        let error = decode(text.as_bytes()).unwrap_err();
+        let error = decode(text.as_bytes()).err().expect("nesting beyond the bound is refused");
         assert!(error.contains("nesting too deep"), "{error}");
 
         // Brackets inside strings do not count towards the depth bound.
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn parse_failures_name_the_serde_rejection() {
-        let error = decode(br#"{"schema":1,"categories":{"sessions":{"item":{"field":1,"field":2}}}}"#).unwrap_err();
+        let error = decode(br#"{"schema":1,"categories":{"sessions":{"item":{"field":1,"field":2}}}}"#).err().expect("duplicate keys are refused");
         assert!(error.starts_with("Invalid backup document. ("), "{error}");
         assert!(error.contains("Duplicate nested backup field"), "{error}");
     }
