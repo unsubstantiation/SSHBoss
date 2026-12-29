@@ -226,24 +226,6 @@ jobs:
           key: pr-android-target
           save-if: false
 
-      - name: TEMP diagnostic serde_json features per target
-        run: |
-          set -euo pipefail
-          export CARGO_TERM_COLOR=never
-          emit() {
-            local label="$1" text="$2"
-            local esc=${text//\%/%25}
-            esc=${esc//$'\n'/%0A}
-            esc=${esc//$'\r'/%0D}
-            echo "::notice title=${label}::${esc}"
-          }
-          for target in aarch64-linux-android x86_64-unknown-linux-gnu; do
-            feats=$(cargo tree --locked -p sshboss-tauri --features native-shell --target "$target" -f "{p} features=[{f}]" | grep -E "^serde_json " || true)
-            emit "DIAGF-$target" "$feats"
-            inv=$(cargo tree --locked -p sshboss-tauri --features native-shell --target "$target" -i serde_json -e features | grep -o 'serde_json feature "[^"]*"' | sort -u || true)
-            emit "DIAGI-$target" "$inv"
-          done
-
       - name: Build and test the shared UI
         run: |
           set -euo pipefail

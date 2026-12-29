@@ -20,6 +20,41 @@ const SCHEMA_VERSION: u32 = 1;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ITEMS_PER_CATEGORY: usize = 2_000;
 const MAX_NAME_BYTES: usize = 1_024;
+/// Deepest bracket nesting accepted in a backup document. Real documents nest
+/// only a handful of levels (root, categories, items, then item fields), so
+/// this bound only stops crafted inputs from exhausting the stack.
+const MAX_JSON_DEPTH: usize = 256;
+
+/// Whether `bytes` nests JSON brackets (outside strings) deeper than `limit`.
+/// Bracket counting needs no full parse: quotes and backslash escapes are the
+/// only state, and the parser recurses exactly on these brackets.
+fn json_depth_exceeds(bytes: &[u8], limit: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limit { return true; }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
 
 // Names describe data domains, not backup types or destination builds. Every
 // backend and both export modes use the same names; selective exports simply
@@ -203,7 +238,22 @@ pub fn encode(snapshot: &SecretSnapshot) -> Result<Zeroizing<Vec<u8>>, String> {
 /// is not authorization to restore: validate categories and references first.
 pub fn decode(bytes: &[u8]) -> Result<SecretSnapshot, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES { return Err("Backup document exceeds size limit.".into()); }
-    let mut document: WireOwned = serde_json::from_slice(bytes).map_err(|_| "Invalid backup document.")?;
+    if json_depth_exceeds(bytes, MAX_JSON_DEPTH) {
+        return Err("Invalid backup document. (nesting too deep)".into());
+    }
+    // Parse with serde_json's own recursion limit disabled and enforce
+    // MAX_JSON_DEPTH above instead. The limit serde_json applies by default
+    // depends on the `unbounded_depth` feature reaching this build through
+    // feature unification over the whole dependency graph, which differs
+    // between package selections and targets; the workspace enables the
+    // feature explicitly so every build parses documents the same way. The
+    // error detail carries only serde_json's generic message and position
+    // (plus this module's own refusal reasons), never document values.
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.disable_recursion_limit();
+    let mut document: WireOwned = Deserialize::deserialize(&mut deserializer)
+        .map_err(|e| format!("Invalid backup document. ({e})"))?;
+    deserializer.end().map_err(|e| format!("Invalid backup document. ({e})"))?;
     if document.schema != SCHEMA_VERSION { return Err("Unsupported backup document schema.".into()); }
     validate_shape(&document.categories.0)?;
     Ok(SecretSnapshot::from_categories(std::mem::take(&mut document.categories.0)))
@@ -270,6 +320,41 @@ mod tests {
         let encoded = encode(&snapshot).unwrap();
         let decoded = decode(&encoded).unwrap();
         assert_eq!(snapshot.categories(), decoded.categories());
+    }
+
+    #[test]
+    fn deeply_nested_values_decode_up_to_the_depth_bound() {
+        // 200 levels of nesting inside one item value: beyond serde_json's
+        // default recursion limit of 128, within this module's own bound.
+        let depth = 200;
+        let mut text = String::from("{\"schema\":1,\"categories\":{\"preferences\":{\"value\":");
+        for _ in 0..depth { text.push('['); }
+        text.push_str("1");
+        for _ in 0..depth { text.push(']'); }
+        text.push_str("}}}}");
+        let snapshot = decode(text.as_bytes()).unwrap();
+        assert!(snapshot.categories().contains_key("preferences"));
+
+        // Beyond the module bound the document is refused before parsing,
+        // with the depth named rather than a bare parse failure.
+        let mut text = String::from("{\"schema\":1,\"categories\":{\"preferences\":{\"value\":");
+        for _ in 0..(MAX_JSON_DEPTH + 1) { text.push('['); }
+        text.push_str("1");
+        for _ in 0..(MAX_JSON_DEPTH + 1) { text.push(']'); }
+        text.push_str("}}}}");
+        let error = decode(text.as_bytes()).unwrap_err();
+        assert!(error.contains("nesting too deep"), "{error}");
+
+        // Brackets inside strings do not count towards the depth bound.
+        let text = "{\"schema\":1,\"categories\":{\"preferences\":{\"value\":\"[[[[\"}}}}";
+        assert!(decode(text.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn parse_failures_name_the_serde_rejection() {
+        let error = decode(br#"{"schema":1,"categories":{"sessions":{"item":{"field":1,"field":2}}}}"#).unwrap_err();
+        assert!(error.starts_with("Invalid backup document. ("), "{error}");
+        assert!(error.contains("Duplicate nested backup field"), "{error}");
     }
 
     #[test]
