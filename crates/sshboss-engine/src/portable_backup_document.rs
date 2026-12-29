@@ -331,7 +331,7 @@ mod tests {
         for _ in 0..depth { text.push('['); }
         text.push_str("1");
         for _ in 0..depth { text.push(']'); }
-        text.push_str("}}}}");
+        text.push_str("}}}");
         let snapshot = decode(text.as_bytes()).unwrap();
         assert!(snapshot.categories().contains_key("preferences"));
 
@@ -341,12 +341,12 @@ mod tests {
         for _ in 0..(MAX_JSON_DEPTH + 1) { text.push('['); }
         text.push_str("1");
         for _ in 0..(MAX_JSON_DEPTH + 1) { text.push(']'); }
-        text.push_str("}}}}");
+        text.push_str("}}}");
         let error = decode(text.as_bytes()).err().expect("nesting beyond the bound is refused");
         assert!(error.contains("nesting too deep"), "{error}");
 
         // Brackets inside strings do not count towards the depth bound.
-        let text = "{\"schema\":1,\"categories\":{\"preferences\":{\"value\":\"[[[[\"}}}}";
+        let text = "{\"schema\":1,\"categories\":{\"preferences\":{\"value\":\"[[[[\"}}}";
         assert!(decode(text.as_bytes()).is_ok());
     }
 
