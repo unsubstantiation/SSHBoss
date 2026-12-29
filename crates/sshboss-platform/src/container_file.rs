@@ -7,10 +7,8 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use zeroize::Zeroizing;
 
-use crate::android::KeystoreBridge;
 use crate::{container_cipher, PlatformError};
 
 #[cfg(unix)]
@@ -59,7 +57,6 @@ pub struct ContainerFile {
     path: PathBuf,
     parent: PathBuf,
     lock: File,
-    keystore: Option<Arc<dyn KeystoreBridge>>,
 }
 
 const STAGE_TOO_LARGE: &str = "Container stage exceeds size limit";
@@ -137,17 +134,8 @@ impl ContainerFile {
             std::fs::TryLockError::WouldBlock => invalid("The application vault is in use by another window or process. Close it there and try again."),
             std::fs::TryLockError::Error(error) => invalid(&format!("Cannot acquire container lock: {error}")),
         })?;
-        Ok(Self { path, parent, lock, keystore: None })
+        Ok(Self { path, parent, lock })
     }
-
-    /// Bind the container to this device's keystore: one created through it
-    /// opens only here, and an unbound one is refused.
-    pub fn bound_to(mut self, keystore: Option<Arc<dyn KeystoreBridge>>) -> Self {
-        self.keystore = keystore;
-        self
-    }
-
-    fn device(&self) -> container_cipher::Device<'_> { self.keystore.as_deref() }
 
     fn read_envelope(&self) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
         read_encrypted(&self.path, "Application vault exceeds size limit")
@@ -156,13 +144,13 @@ impl ContainerFile {
     /// Authenticate once, retaining only the derived key and file lock.
     /// Consuming the guard on error releases the lock; no password is retained.
     pub fn unlock(self, password: &str) -> Result<(UnlockedContainer, Zeroizing<Vec<u8>>), PlatformError> {
-        let (key, plaintext) = container_cipher::unlock(&self.read_envelope()?, password, self.device())?;
+        let (key, plaintext) = container_cipher::unlock(&self.read_envelope()?, password)?;
         Ok((UnlockedContainer { file: self, key }, plaintext))
     }
 
     /// Create a new container without replacing an existing file.
     pub fn create(&self, password: &str, value: &[u8]) -> Result<(), PlatformError> {
-        let encrypted = container_cipher::seal(value, password, self.device())?;
+        let encrypted = container_cipher::seal(value, password)?;
         self.publish(&encrypted, false)
     }
 
@@ -223,7 +211,7 @@ impl UnlockedContainer {
     pub fn verify_password(&self, password: &str) -> Result<(), PlatformError> {
         let envelope = self.file.read_envelope()?;
         self.key.open(&envelope)?;
-        container_cipher::open(&envelope, password, self.file.device())?;
+        container_cipher::open(&envelope, password)?;
         Ok(())
     }
 
@@ -305,9 +293,9 @@ impl UnlockedContainer {
     fn change_password_with(&mut self, current: &str, new: &str, publish: impl FnOnce(&ContainerFile, &[u8]) -> Result<(), PlatformError>) -> Result<(), (PlatformError, bool)> {
         let existing = self.file.read_envelope().map_err(|e| (e, false))?;
         let plaintext = self.key.open(&existing).map_err(|e| (e, false))?;
-        container_cipher::open(&existing, current, self.file.device()).map_err(|e| (e, false))?;
-        let encrypted = container_cipher::seal(&plaintext, new, self.file.device()).map_err(|e| (e, false))?;
-        let (key, _) = container_cipher::unlock(&encrypted, new, self.file.device()).map_err(|e| (e, false))?;
+        container_cipher::open(&existing, current).map_err(|e| (e, false))?;
+        let encrypted = container_cipher::seal(&plaintext, new).map_err(|e| (e, false))?;
+        let (key, _) = container_cipher::unlock(&encrypted, new).map_err(|e| (e, false))?;
         publish(&self.file, &encrypted).map_err(|e| (e, true))?;
         self.key = key;
         Ok(())
@@ -502,7 +490,7 @@ mod tests {
         assert_ne!(second, third, "each save has a new nonce");
         assert_eq!(session.open().unwrap().as_slice(), b"second");
         // A replacement from a different password derivation cannot be overwritten.
-        let swapped = container_cipher::seal(b"foreign", "test password", None).unwrap();
+        let swapped = container_cipher::seal(b"foreign", "test password").unwrap();
         std::fs::write(&path, &swapped).unwrap();
         assert!(session.open().is_err());
         assert!(session.save(b"must not replace").is_err());
@@ -694,7 +682,7 @@ mod tests {
         container.create("test password", b"original").unwrap();
         let stage = dir.join(".interrupted.tmp");
         let mut file = create_owner_file(&stage).unwrap();
-        file.write_all(&container_cipher::seal(b"new content", "test password", None).unwrap()).unwrap();
+        file.write_all(&container_cipher::seal(b"new content", "test password").unwrap()).unwrap();
         file.sync_all().unwrap();
         drop(file); // Simulate termination before atomic publication.
         drop(container);
@@ -717,24 +705,25 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The vault is portable: a container created here opens with the same
+    /// password from a fresh acquisition, exactly as it would on another build
+    /// or platform, because the format carries no device-bound secret.
     #[test]
-    fn a_bound_container_survives_saves_and_a_password_change_but_not_a_move() {
-        use crate::container_cipher::TestKeystore;
-        let dir = std::env::temp_dir().join(format!("sshboss-container-bound-{}-{}", std::process::id(), rand::random::<u64>()));
+    fn a_vault_opens_portable_with_only_its_password() {
+        let dir = std::env::temp_dir().join(format!("sshboss-container-portable-{}-{}", std::process::id(), rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("sshboss.dat");
-        let on = |device: u8| ContainerFile::try_acquire(&path).unwrap().bound_to(Some(Arc::new(TestKeystore(device))));
-        let file = on(0);
-        file.create("old password", b"first").unwrap();
-        let (mut session, _) = file.unlock("old password").ok().unwrap();
-        session.verify_password("old password").unwrap();
+        let file = ContainerFile::try_acquire(&path).unwrap();
+        file.create("portable password", b"first").unwrap();
+        drop(file);
+        // A second, independent acquisition - as another build or process would
+        // make - opens the same file with the password alone.
+        let (session, plaintext) = ContainerFile::try_acquire(&path).unwrap().unlock("portable password").ok().unwrap();
+        assert_eq!(plaintext.as_slice(), b"first");
         session.save(b"second").unwrap();
-        session.change_password("old password", "new password").unwrap();
         drop(session);
-        assert!(on(1).unlock("new password").is_err());
-        assert!(contents(&path, "new password").is_err());
-        assert!(on(0).unlock("old password").is_err());
-        assert_eq!(on(0).unlock("new password").ok().unwrap().1.as_slice(), b"second");
+        assert_eq!(contents(&path, "portable password").unwrap().as_slice(), b"second");
+        assert!(contents(&path, "wrong password").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

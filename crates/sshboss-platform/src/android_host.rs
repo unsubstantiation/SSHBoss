@@ -1,5 +1,5 @@
 //! Pure-Rust Android host policy, persistence, quota/TTL staging, SAF segment
-//! resolution, keystore/biometric credential framing, and notification formatting.
+//! resolution, biometric credential framing, and notification formatting.
 //!
 //! Moving this logic out of `SSHBossAndroidPlugin.kt` keeps the Kotlin plugin
 //! limited to thin Android framework shims (`Activity`, `Intent`, `ContentResolver`,
@@ -21,7 +21,7 @@ use sshboss_crypto::encoding::percent_decode;
 use sshboss_types::{FileEntry, LocalRootEntry};
 use zeroize::Zeroizing;
 
-use super::{for_each_saf_chunk, KeystoreBridge, SafBridge, SAF_CHUNK_BYTES};
+use super::{for_each_saf_chunk, SafBridge, SAF_CHUNK_BYTES};
 use crate::sys::{create_private_file, ensure_private_dir, set_mode};
 use crate::{
     encode_saf_segment, gui_os::format_listing_date, is_saf_leaf_name, is_saf_path, parent_dir,
@@ -1311,55 +1311,6 @@ impl BiometricCredentialStore {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Keystore AES-GCM envelope framing
-// ---------------------------------------------------------------------------
-
-pub trait RawKeystoreCipher: Send + Sync {
-    fn encrypt(&self, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), PlatformError>;
-    fn decrypt(
-        &self,
-        iv: &[u8; KEYSTORE_IV_BYTES],
-        ciphertext: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>, PlatformError>;
-}
-
-pub struct KeystoreEnvelopeAdapter<C> {
-    cipher: Arc<C>,
-}
-
-impl<C: RawKeystoreCipher> KeystoreEnvelopeAdapter<C> {
-    pub fn new(cipher: Arc<C>) -> Self {
-        Self { cipher }
-    }
-}
-
-impl<C: RawKeystoreCipher> KeystoreBridge for KeystoreEnvelopeAdapter<C> {
-    fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
-        let (iv, ct) = self.cipher.encrypt(plaintext)?;
-        if iv.len() != KEYSTORE_IV_BYTES || ct.len() < plaintext.len() + KEYSTORE_TAG_BYTES {
-            return Err(PlatformError::SecretVault(
-                "Unexpected Android Keystore GCM envelope dimensions".to_string(),
-            ));
-        }
-        let mut out = Vec::with_capacity(iv.len() + ct.len());
-        out.extend_from_slice(&iv);
-        out.extend_from_slice(&ct);
-        Ok(out)
-    }
-
-    fn unwrap_key(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        if wrapped.len() < KEYSTORE_IV_BYTES + KEYSTORE_TAG_BYTES {
-            return Err(PlatformError::SecretVault(
-                "Corrupted Android Keystore envelope".to_string(),
-            ));
-        }
-        let mut iv = [0u8; KEYSTORE_IV_BYTES];
-        iv.copy_from_slice(&wrapped[..KEYSTORE_IV_BYTES]);
-        self.cipher.decrypt(&iv, &wrapped[KEYSTORE_IV_BYTES..])
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 8. Foreground service notification formatting
 // ---------------------------------------------------------------------------
 
@@ -1872,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn biometric_and_keystore_stores_persist_validate_and_frame_envelopes() {
+    fn biometric_store_persists_validates_and_frames_envelopes() {
         struct MockBio;
         impl RawBiometricCipher for MockBio {
             fn is_available(&self) -> Result<bool, PlatformError> {
@@ -1948,32 +1899,6 @@ mod tests {
             assert_eq!(std::fs::read(&outside).unwrap(), b"must survive");
             std::fs::remove_file(&bio.credential_file).unwrap();
         }
-
-        struct MockKs;
-        impl RawKeystoreCipher for MockKs {
-            fn encrypt(&self, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), PlatformError> {
-                let mut ct = plaintext.to_vec();
-                ct.extend_from_slice(&[0x55; 16]);
-                Ok((vec![0x22; 12], ct))
-            }
-            fn decrypt(
-                &self,
-                iv: &[u8; 12],
-                ciphertext: &[u8],
-            ) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-                assert_eq!(iv, &[0x22; 12]);
-                Ok(Zeroizing::new(ciphertext[..ciphertext.len() - 16].to_vec()))
-            }
-        }
-
-        let ks = KeystoreEnvelopeAdapter::new(Arc::new(MockKs));
-        let wrapped = ks.wrap_key(b"32-byte-master-key-material-0000").unwrap();
-        assert_eq!(wrapped.len(), 12 + 32 + 16);
-        assert_eq!(
-            &*ks.unwrap_key(&wrapped).unwrap(),
-            b"32-byte-master-key-material-0000"
-        );
-        assert!(ks.unwrap_key(&[0u8; 27]).is_err());
 
         let n_prog = format_foreground_notification("SSHBoss transfers", 2, 2048, 4096);
         assert_eq!(n_prog.subtitle, "2 KiB of 4 KiB");

@@ -70,8 +70,6 @@ import javax.crypto.spec.GCMParameterSpec
   var indeterminate: Boolean = false
 }
 @InvokeArg internal class BiometricCipherArgs { var encrypting: Boolean = false; var iv_base64: String? = null; var payload_base64: String = "" }
-@InvokeArg internal class KeystoreBlobArgs { var data_base64: String = "" }
-@InvokeArg internal class KeystoreDecryptArgs { var iv_base64: String = ""; var ct_base64: String = "" }
 @InvokeArg internal class ClipboardTextArgs { var text: String = "" }
 @InvokeArg internal class ToastArgs { var message: String = "" }
 
@@ -698,56 +696,6 @@ class SSHBossAndroidPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (_: Exception) {
         fail("Biometric credential unavailable; use your vault password")
       }
-    }
-  }
-
-  private val keystoreLock = Any()
-  private val keystoreAlias = "sshboss_master_key_v1"
-  private val keystoreAad = "SSHBDEV1".toByteArray(Charsets.US_ASCII)
-
-  private fun getOrCreateKeystoreKey(): SecretKey = synchronized(keystoreLock) {
-    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    val existing = (ks.getEntry(keystoreAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
-    if (existing != null) return existing
-    val spec = KeyGenParameterSpec.Builder(keystoreAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-      .setKeySize(256)
-      .build()
-    KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run { init(spec); generateKey() }
-  }
-
-  @Command
-  fun keystoreEncrypt(invoke: Invoke) {
-    val args = invoke.parseArgs(KeystoreBlobArgs::class.java)
-    runIo(invoke, "Cannot wrap vault key in Android Keystore") {
-      val plaintext = Base64.decode(args.data_base64, Base64.DEFAULT)
-      try {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
-        cipher.updateAAD(keystoreAad)
-        val iv = cipher.iv ?: throw IllegalStateException("Android Keystore cipher omitted IV")
-        val ct = cipher.doFinal(plaintext)
-        mapOf("iv_base64" to Base64.encodeToString(iv, Base64.NO_WRAP), "ct_base64" to Base64.encodeToString(ct, Base64.NO_WRAP))
-      } finally { plaintext.fill(0) }
-    }
-  }
-
-  @Command
-  fun keystoreDecrypt(invoke: Invoke) {
-    val args = invoke.parseArgs(KeystoreDecryptArgs::class.java)
-    runIo(invoke, "Cannot unwrap vault key from Android Keystore") {
-      val iv = Base64.decode(args.iv_base64, Base64.DEFAULT)
-      val ct = Base64.decode(args.ct_base64, Base64.DEFAULT)
-      val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-      val secret = (ks.getEntry(keystoreAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
-        ?: throw IllegalStateException("Android Keystore master key entry is missing")
-      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, iv, 0, iv.size))
-      cipher.updateAAD(keystoreAad)
-      val pt = cipher.doFinal(ct)
-      try { mapOf("base64" to Base64.encodeToString(pt, Base64.NO_WRAP)) }
-      finally { pt.fill(0) }
     }
   }
 

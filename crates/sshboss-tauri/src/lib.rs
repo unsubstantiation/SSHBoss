@@ -38,7 +38,7 @@ impl Default for TauriBridge {
             .and_then(|path| path.parent().map(std::path::Path::to_path_buf).ok_or_else(|| "Executable has no parent directory".to_string()))
             .map(|exe_dir| sshboss_platform::container_file::resolve_application_dir(&exe_dir, &sshboss_platform::default_config_dir()));
         Self::for_desktop_window(CommanderService::application(
-            sshboss_platform::default_config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir, None))
+            sshboss_platform::default_config_dir(), std::sync::Arc::new(sshboss_platform::NativeLocalFs::new()), application_dir))
     }
 }
 
@@ -854,7 +854,6 @@ fn build_native_app_with_bridge(
                     sshboss_platform::default_config_dir(),
                     std::sync::Arc::new(filesystem),
                     Ok(files),
-                    Some(state.clone()),
                 )
             })
             .clone();
@@ -1066,7 +1065,7 @@ mod tests {
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("sshboss-tauri-{}-{number}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let service = CommanderService::application(root.join("config"), std::sync::Arc::new(filesystem), Ok(root.clone()), None);
+        let service = CommanderService::application(root.join("config"), std::sync::Arc::new(filesystem), Ok(root.clone()));
         (Scratch(root), TauriBridge::new(service))
     }
 

@@ -508,14 +508,14 @@ pub struct CommanderService {
 
 impl CommanderService {
     /// The application's service. Its vault is `sshboss.dat` in
-    /// `application_dir`, bound to `keystore` on a device that has one. That
-    /// directory is not created or permission-modified; a vault that cannot be
-    /// used keeps the whole service unavailable.
+    /// `application_dir`. The vault is intentionally portable: it uses the
+    /// same password-only format on every build, so a copy opens anywhere with
+    /// the password. That directory is not created or permission-modified; a
+    /// vault that cannot be used keeps the whole service unavailable.
     pub fn application(
         config_root: PathBuf,
         local_fs: Arc<dyn LocalFs>,
         application_dir: Result<PathBuf, String>,
-        keystore: Option<Arc<dyn sshboss_platform::android::KeystoreBridge>>,
     ) -> Self {
         let vault = application_dir.and_then(|directory| {
             let same = std::fs::canonicalize(&directory).ok()
@@ -526,7 +526,7 @@ impl CommanderService {
             ContainerSessionVault::new_locked(&config_root, &directory.join("sshboss.dat"))
         });
         match vault {
-            Ok(vault) => Self::new(config_root, local_fs, Arc::new(vault.bound_to(keystore))),
+            Ok(vault) => Self::new(config_root, local_fs, Arc::new(vault)),
             Err(error) => {
                 let error = format!("Cannot open application container: {error}");
                 let mut service = Self::new(config_root, local_fs, Arc::new(vault::UnavailableContainerVault(error.clone())));

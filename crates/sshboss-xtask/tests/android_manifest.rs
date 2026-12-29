@@ -284,7 +284,6 @@ fn test_android_native_bridge_is_copied_and_registered() {
     assert!(rust_android.contains("use super::AndroidState;"));
     assert!(rust_android.contains("set_external_uri(bridge.clone())"));
     assert!(rust_android.contains("SafProviderAdapter::new"));
-    assert!(rust_android.contains("KeystoreEnvelopeAdapter::new"));
     let rust_host =
         sshboss_xtask::read_text_lf(root.join("crates/sshboss-platform/src/android_host.rs"))
             .unwrap();
@@ -329,8 +328,6 @@ fn test_android_native_bridge_is_copied_and_registered() {
         "biometricAvailable",
         "biometricDeleteKey",
         "biometricCipher",
-        "keystoreEncrypt",
-        "keystoreDecrypt",
         "readClipboard",
         "writeClipboard",
     ] {
@@ -350,8 +347,6 @@ fn test_android_native_bridge_is_copied_and_registered() {
         "safRename",
         "contentMeta",
         "contentReadChunk",
-        "keystoreEncrypt",
-        "keystoreDecrypt",
     ] {
         let body = kotlin_command_body(&kotlin, cmd);
         assert!(body.contains("runIo(invoke,"), "{cmd} missing runIo(invoke,");

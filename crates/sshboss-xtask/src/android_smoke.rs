@@ -130,17 +130,17 @@ fn adb_pipe_stdin(args: &[&str], input: &[u8]) -> Result<(bool, String), String>
 /// Everything the vault stores, relative to the application's sandbox.
 const VAULT_FILE: &str = "sshboss.dat";
 
-/// The start of the vault that names this device: the format, the salt and the
-/// secret wrapped by the Android Keystore. Saving never changes it.
+/// The start of the vault: the portable format, the salt and the nonce. The
+/// vault is intentionally portable, so the header carries no device-bound
+/// secret - a copy opens on any build with the same password. Saving never
+/// changes the format or salt.
 fn vault_binding(vault: &[u8]) -> Result<&[u8], String> {
-    const FIXED: usize = 8 + 16 + 2;
-    if !vault.starts_with(b"SSHBDEV1") || vault.len() < FIXED {
-        return Err("the vault is not bound to the Android Keystore".to_string());
+    const FIXED: usize = 8 + 16 + 12;
+    if !vault.starts_with(b"SSHBDAT1") || vault.len() < FIXED {
+        return Err("the vault is not in the portable SSHBDAT1 format".to_string());
     }
-    let wrapped = usize::from(u16::from_be_bytes([vault[FIXED - 2], vault[FIXED - 1]]));
     vault
-        .get(..FIXED + wrapped)
-        .filter(|_| wrapped > 0)
+        .get(..FIXED)
         .ok_or_else(|| "the vault header is incomplete".to_string())
 }
 
@@ -1322,17 +1322,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vault_binding_ends_with_the_wrapped_secret() {
-        let mut vault = b"SSHBDEV1".to_vec();
+    fn vault_binding_is_the_portable_header() {
+        // A vault with the full 36-byte header (magic, salt, nonce).
+        let mut vault = b"SSHBDAT1".to_vec();
         vault.extend([7; 16]);
-        vault.extend([0, 3, 1, 2, 3]);
-        assert!(vault_binding(&vault[..28]).is_err());
+        vault.extend([0, 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         let binding = vault.clone();
+        // A vault shorter than the header is rejected.
+        assert!(vault_binding(&vault[..28]).is_err());
+        // Appending ciphertext does not change the binding.
         vault.extend(b"nonce and ciphertext");
         assert_eq!(vault_binding(&vault).unwrap(), binding);
         assert!(verify_sealed_android_vault(&vault).is_ok());
+        // Plaintext leakage is detected.
         vault.extend(b"testpass");
         assert!(verify_sealed_android_vault(&vault).is_err());
-        assert!(vault_binding(b"SSHBDAT1 with no binding at all").is_err());
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! All domain policy, SAF segment resolution, share staging/quotas/TTL sweeps,
 //! durable pending share/link state, outgoing export batch management, external
-//! URI validation, biometric credential persistence, keystore envelope framing,
+//! URI validation, biometric credential persistence,
 //! and foreground notification formatting live in `sshboss_platform::android::host`.
 //! `MobileBridge` wires those pure-Rust stores onto the thin Android OS shim
 //! commands exposed by `SSHBossAndroidPlugin.kt`.
@@ -51,8 +51,7 @@ mod imp {
         validate_external_uri, BiometricCredentialStore, IncomingIntentStore, OutgoingExportStore,
     };
     use sshboss_platform::android::{
-        ClipboardBridge, ExternalUriBridge, ForegroundServiceBridge, KeystoreBridge, SafBridge,
-        ShareBridge,
+        ClipboardBridge, ExternalUriBridge, ForegroundServiceBridge, SafBridge, ShareBridge,
     };
     use sshboss_platform::PlatformError;
     use sshboss_types::{FileEntry, LocalRootEntry};
@@ -69,7 +68,6 @@ mod imp {
         share: Mutex<Option<Arc<dyn ShareBridge>>>,
         external_uri: Mutex<Option<Arc<dyn ExternalUriBridge>>>,
         fg: Mutex<Option<Arc<dyn ForegroundServiceBridge>>>,
-        keystore: Mutex<Option<Arc<dyn KeystoreBridge>>>,
         clipboard: Mutex<Option<Arc<dyn ClipboardBridge>>>,
         biometric: Mutex<Option<Arc<dyn super::BiometricBridge>>>,
         intent_drainer: Mutex<Option<Arc<dyn Fn() -> Result<(), PlatformError> + Send + Sync>>>,
@@ -138,12 +136,6 @@ mod imp {
         }
         pub fn foreground_service_available(&self) -> bool {
             self.fg.lock().unwrap().is_some()
-        }
-        pub fn set_keystore(&self, bridge: Arc<dyn KeystoreBridge>) {
-            *self.keystore.lock().unwrap() = Some(bridge);
-        }
-        pub fn keystore_bridge(&self) -> Option<Arc<dyn KeystoreBridge>> {
-            self.keystore.lock().unwrap().clone()
         }
         pub fn set_biometric(&self, bridge: Arc<dyn super::BiometricBridge>) {
             *self.biometric.lock().unwrap() = Some(bridge);
@@ -362,27 +354,6 @@ mod imp {
         }
     }
 
-    impl KeystoreBridge for AndroidState {
-        fn wrap_key(&self, plaintext: &[u8]) -> Result<Vec<u8>, PlatformError> {
-            self.keystore_bridge()
-                .ok_or_else(|| {
-                    PlatformError::SecretVault(
-                        "Android Keystore bridge is not available".to_string(),
-                    )
-                })?
-                .wrap_key(plaintext)
-        }
-        fn unwrap_key(&self, wrapped: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, PlatformError> {
-            self.keystore_bridge()
-                .ok_or_else(|| {
-                    PlatformError::SecretVault(
-                        "Android Keystore bridge is not available".to_string(),
-                    )
-                })?
-                .unwrap_key(wrapped)
-        }
-    }
-
     static SHARED_ANDROID_STATE: OnceLock<Arc<AndroidState>> = OnceLock::new();
 
     impl AndroidState {
@@ -420,11 +391,6 @@ mod imp {
         pub fn saf_bridge(
             &self,
         ) -> Option<std::sync::Arc<dyn sshboss_platform::android::SafBridge>> {
-            None
-        }
-        pub fn keystore_bridge(
-            &self,
-        ) -> Option<std::sync::Arc<dyn sshboss_platform::android::KeystoreBridge>> {
             None
         }
         /// Nothing to pick on a desktop, and that is not an error.
@@ -540,9 +506,8 @@ mod mobile_plugin {
     use base64::Engine as _;
     use serde::{Deserialize, Serialize};
     use sshboss_platform::android::host::{
-        format_foreground_notification, KeystoreEnvelopeAdapter, RawBiometricCipher,
-        RawContentReader, RawKeystoreCipher, RawSafGrant, RawSafMetadata, RawSafProvider,
-        SafProviderAdapter, KEYSTORE_IV_BYTES,
+        format_foreground_notification, RawBiometricCipher, RawContentReader, RawSafGrant,
+        RawSafMetadata, RawSafProvider, SafProviderAdapter,
     };
     use sshboss_platform::{
         android::{
@@ -987,60 +952,6 @@ mod mobile_plugin {
         }
     }
 
-    impl RawKeystoreCipher for RawKotlinChannel {
-        fn encrypt(&self, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), PlatformError> {
-            #[derive(Serialize)]
-            struct Args {
-                data_base64: String,
-            }
-            #[derive(Deserialize)]
-            struct Reply {
-                iv_base64: String,
-                ct_base64: String,
-            }
-            let reply: Reply = self.call(
-                "keystoreEncrypt",
-                Args {
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(plaintext),
-                },
-            )?;
-            let iv = decode_base64_field(&reply.iv_base64).map_err(|e| {
-                PlatformError::SecretVault(format!("Invalid Android Keystore IV encoding: {e}"))
-            })?;
-            let ct = decode_base64_field(&reply.ct_base64).map_err(|e| {
-                PlatformError::SecretVault(format!(
-                    "Invalid Android Keystore ciphertext encoding: {e}"
-                ))
-            })?;
-            Ok((iv, ct))
-        }
-
-        fn decrypt(
-            &self,
-            iv: &[u8; KEYSTORE_IV_BYTES],
-            ciphertext: &[u8],
-        ) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-            #[derive(Serialize)]
-            struct Args {
-                iv_base64: String,
-                ct_base64: String,
-            }
-            let reply: Base64Result = self.call(
-                "keystoreDecrypt",
-                Args {
-                    iv_base64: base64::engine::general_purpose::STANDARD.encode(iv),
-                    ct_base64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
-                },
-            )?;
-            let decoded = decode_base64_field(&reply.base64).map_err(|e| {
-                PlatformError::SecretVault(format!(
-                    "Invalid Android Keystore unwrap encoding: {e}"
-                ))
-            })?;
-            Ok(Zeroizing::new(decoded))
-        }
-    }
-
     impl MobileBridge {
         fn drain_intents(&self) -> Result<(), PlatformError> {
             let drained: DrainedIntentsReply = self.channel.call("drainIntents", ())?;
@@ -1239,7 +1150,6 @@ mod mobile_plugin {
                     state.init_stores(&paths.data_dir, &paths.cache_dir, &paths.no_backup_dir);
                 let saf_adapter: Arc<dyn SafBridge> =
                     Arc::new(SafProviderAdapter::new(raw.clone()));
-                let keystore_adapter = Arc::new(KeystoreEnvelopeAdapter::new(raw));
                 let bridge = Arc::new(MobileBridge {
                     channel,
                     stores: stores.clone(),
@@ -1255,7 +1165,6 @@ mod mobile_plugin {
                 state.set_foreground_service(bridge.clone());
                 state.set_clipboard(bridge.clone());
                 state.set_biometric(bridge.clone());
-                state.set_keystore(keystore_adapter);
                 let startup_state = state.clone();
                 let startup_stores = stores;
                 std::thread::Builder::new()
