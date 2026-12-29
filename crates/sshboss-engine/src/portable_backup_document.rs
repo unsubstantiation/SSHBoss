@@ -20,6 +20,41 @@ const SCHEMA_VERSION: u32 = 1;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ITEMS_PER_CATEGORY: usize = 2_000;
 const MAX_NAME_BYTES: usize = 1_024;
+/// Deepest bracket nesting accepted in a backup document. Real documents nest
+/// only a handful of levels (root, categories, items, then item fields), so
+/// this bound only stops crafted inputs from exhausting the stack.
+const MAX_JSON_DEPTH: usize = 256;
+
+/// Whether `bytes` nests JSON brackets (outside strings) deeper than `limit`.
+/// Bracket counting needs no full parse: quotes and backslash escapes are the
+/// only state, and the parser recurses exactly on these brackets.
+fn json_depth_exceeds(bytes: &[u8], limit: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limit { return true; }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
 
 // Names describe data domains, not backup types or destination builds. Every
 // backend and both export modes use the same names; selective exports simply
@@ -31,11 +66,6 @@ pub const CATEGORIES: &[&str] = &[
     "custom_commands", "custom_command_order", "monitor",
 ];
 
-/// Categories written by builds before 2026-12-23, when the accounts and
-/// explorer-command domains were removed. Decoding accepts (and drops) them
-/// so those backup files remain importable; encoding never writes them.
-const LEGACY_CATEGORIES: &[&str] = &["accounts", "explorer_commands", "explorer_command_order"];
-const MAX_PARSED_CATEGORIES: usize = CATEGORIES.len() + LEGACY_CATEGORIES.len();
 
 #[derive(Serialize)]
 struct WireRef<'a> {
@@ -162,7 +192,7 @@ impl<'de> Deserialize<'de> for UniqueCategories {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a map of uniquely named backup categories") }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 let mut result = UniqueCategories::default();
-                read_unique_map(map, &mut result.0, MAX_PARSED_CATEGORIES, ["Too many backup categories", "Duplicate backup category"],
+                read_unique_map(map, &mut result.0, CATEGORIES.len(), ["Too many backup categories", "Duplicate backup category"],
                     |items: &mut UniqueItems| std::mem::take(&mut items.0))?;
                 Ok(result)
             }
@@ -208,18 +238,23 @@ pub fn encode(snapshot: &SecretSnapshot) -> Result<Zeroizing<Vec<u8>>, String> {
 /// is not authorization to restore: validate categories and references first.
 pub fn decode(bytes: &[u8]) -> Result<SecretSnapshot, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES { return Err("Backup document exceeds size limit.".into()); }
-    let mut document: WireOwned = serde_json::from_slice(bytes).map_err(|_| "Invalid backup document.")?;
-    if document.schema != SCHEMA_VERSION { return Err("Unsupported backup document schema.".into()); }
-    // Drop categories retired on 2026-12-23 instead of rejecting backup
-    // files written by earlier builds; their domains no longer exist.
-    for legacy in LEGACY_CATEGORIES {
-        if let Some(mut items) = document.categories.0.remove(*legacy) {
-            for (mut name, mut value) in std::mem::take(&mut items) {
-                name.zeroize();
-                crate::backup_comparison::scrub_json(&mut value);
-            }
-        }
+    if json_depth_exceeds(bytes, MAX_JSON_DEPTH) {
+        return Err("Invalid backup document. (nesting too deep)".into());
     }
+    // Parse with serde_json's own recursion limit disabled and enforce
+    // MAX_JSON_DEPTH above instead. The limit serde_json applies by default
+    // depends on the `unbounded_depth` feature reaching this build through
+    // feature unification over the whole dependency graph, which differs
+    // between package selections and targets; the workspace enables the
+    // feature explicitly so every build parses documents the same way. The
+    // error detail carries only serde_json's generic message and position
+    // (plus this module's own refusal reasons), never document values.
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.disable_recursion_limit();
+    let mut document: WireOwned = Deserialize::deserialize(&mut deserializer)
+        .map_err(|e| format!("Invalid backup document. ({e})"))?;
+    deserializer.end().map_err(|e| format!("Invalid backup document. ({e})"))?;
+    if document.schema != SCHEMA_VERSION { return Err("Unsupported backup document schema.".into()); }
     validate_shape(&document.categories.0)?;
     Ok(SecretSnapshot::from_categories(std::mem::take(&mut document.categories.0)))
 }
@@ -279,30 +314,47 @@ mod tests {
     }
 
     #[test]
-    fn retired_categories_from_earlier_backups_are_dropped_not_rejected() {
-        // A full backup written before 2026-12-23 carried every category
-        // below, including the three retired domains (17 in total). It must
-        // still decode so the file remains importable.
-        let mut text = String::from("{\"schema\":1,\"categories\":{");
-        for (index, name) in CATEGORIES.iter().chain(LEGACY_CATEGORIES).enumerate() {
-            if index > 0 { text.push(','); }
-            text.push_str(&format!("\"{name}\":{{}}"));
-        }
-        text.push_str("}}");
-        let snapshot = decode(text.as_bytes()).unwrap();
-        assert_eq!(snapshot.categories().len(), CATEGORIES.len());
-        for legacy in LEGACY_CATEGORIES {
-            assert!(!snapshot.categories().contains_key(*legacy));
-        }
-    }
-
-    #[test]
     fn nested_json_values_roundtrip_without_changing_types() {
         let input = br#"{"schema":1,"categories":{"preferences":{"value":{"null":null,"bool":true,"negative":-12,"positive":12,"fraction":1.5,"array":["text",{},[]]}}}}"#;
         let snapshot = decode(input).unwrap();
         let encoded = encode(&snapshot).unwrap();
         let decoded = decode(&encoded).unwrap();
         assert_eq!(snapshot.categories(), decoded.categories());
+    }
+
+    #[test]
+    fn deeply_nested_values_decode_up_to_the_depth_bound() {
+        // 200 levels of nesting inside one item value: beyond serde_json's
+        // default recursion limit of 128, within this module's own bound.
+        let depth = 200;
+        let mut text = String::from("{\"schema\":1,\"categories\":{\"preferences\":{\"value\":");
+        for _ in 0..depth { text.push('['); }
+        text.push_str("1");
+        for _ in 0..depth { text.push(']'); }
+        text.push_str("}}}");
+        let snapshot = decode(text.as_bytes()).unwrap();
+        assert!(snapshot.categories().contains_key("preferences"));
+
+        // Beyond the module bound the document is refused before parsing,
+        // with the depth named rather than a bare parse failure.
+        let mut text = String::from("{\"schema\":1,\"categories\":{\"preferences\":{\"value\":");
+        for _ in 0..(MAX_JSON_DEPTH + 1) { text.push('['); }
+        text.push_str("1");
+        for _ in 0..(MAX_JSON_DEPTH + 1) { text.push(']'); }
+        text.push_str("}}}");
+        let error = decode(text.as_bytes()).err().expect("nesting beyond the bound is refused");
+        assert!(error.contains("nesting too deep"), "{error}");
+
+        // Brackets inside strings do not count towards the depth bound.
+        let text = "{\"schema\":1,\"categories\":{\"preferences\":{\"value\":\"[[[[\"}}}";
+        assert!(decode(text.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn parse_failures_name_the_serde_rejection() {
+        let error = decode(br#"{"schema":1,"categories":{"sessions":{"item":{"field":1,"field":2}}}}"#).err().expect("duplicate keys are refused");
+        assert!(error.starts_with("Invalid backup document. ("), "{error}");
+        assert!(error.contains("Duplicate nested backup field"), "{error}");
     }
 
     #[test]
