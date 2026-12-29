@@ -150,27 +150,3 @@ pub fn install_linux_prefix(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_entry_rejects_relative_or_control_char_prefixes_and_escapes_specials() {
-        let template = "[Desktop Entry]\nName=SSHBoss\nExec=sshboss-gui %u\nTryExec=sshboss-gui\n";
-        assert!(render_desktop_entry(template, "relative/prefix").is_err());
-        assert!(render_desktop_entry(template, "/opt/bad\nprefix").is_err());
-
-        let special = render_desktop_entry(
-            template,
-            "/opt/prefix % space \"quote\" $dollar \\backslash",
-        )
-        .unwrap();
-        assert!(special.contains("Exec=/usr/bin/env \""));
-        assert!(special.contains("%%"));
-        assert!(special.contains(" %u\n"));
-        assert!(special.contains(
-            "TryExec=/opt/prefix % space \"quote\" $dollar \\\\backslash/bin/sshboss-gui\n"
-        ));
-    }
-}

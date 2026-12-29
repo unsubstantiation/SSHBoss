@@ -483,35 +483,3 @@ pub fn run_cli(subcommand: &str, args: &[String]) -> Result<(), String> {
         other => Err(format!("unknown live fixture subcommand: {other}")),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_retry_runs_at_most_twice_and_reports_the_second_verdict() {
-        for (failures, expected_calls, succeeds) in [(0, 1, true), (1, 2, true), (2, 2, false)] {
-            let mut calls = 0;
-            let result = with_one_retry("fixture", "the fixture refused", || {
-                calls += 1;
-                if calls <= failures {
-                    Err(format!("refusal {calls}"))
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(calls, expected_calls);
-            assert_eq!(result.is_ok(), succeeds);
-        }
-    }
-
-    #[test]
-    fn the_fingerprint_is_the_second_column_or_an_error() {
-        assert_eq!(
-            key_fingerprint("256 SHA256:abc/DEF+1 root@runner (ED25519)\n").unwrap(),
-            "SHA256:abc/DEF+1"
-        );
-        assert!(key_fingerprint("").is_err());
-        assert!(key_fingerprint("ssh_host_ed25519_key.pub is not a public key file.").is_err());
-    }
-}

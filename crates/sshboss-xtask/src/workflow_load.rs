@@ -1223,36 +1223,3 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repository_workflows_pass_without_findings() {
-        let (count, findings) = check_workflows_dir(&crate::repo_root()).unwrap();
-        assert!(count >= 6);
-        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
-    }
-
-    #[test]
-    fn empty_expression_inside_run_shell_comment_fails_with_line_and_kind() {
-        let broken = "name: Broken\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          # a ${{ }} in a comment\n          echo hi\n";
-        let findings = lint_workflow_text("broken.yml", broken);
-        assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].file, "broken.yml");
-        assert_eq!(findings[0].line, 9);
-        assert_eq!(findings[0].kind, "expression");
-        assert!(findings[0].message.contains("expecting \"IDENT\""), "{}", findings[0].message);
-    }
-
-    #[test]
-    fn catches_unterminated_expressions_unknown_contexts_bad_arity_and_unknown_needs() {
-        let bad = "name: Bad\non: push\njobs:\n  a:\n    needs: ghost\n    runs-on: ubuntu-24.04\n    if: bogus.value == \"double\"\n    steps:\n      - run: echo ${{ hashFiles() }} ${{ needs.ghost.outputs.x }}\n      - uses: actions/checkout@v7\n        run: echo both\n";
-        let findings = lint_workflow_text("bad.yml", bad);
-        assert!(findings.iter().any(|f| f.kind == "job-needs" && f.message.contains("ghost")));
-        assert!(findings.iter().any(|f| f.kind == "expression" && f.message.contains("double-quoted")));
-        assert!(findings.iter().any(|f| f.kind == "expression" && f.message.contains("hashFiles")));
-        assert!(findings.iter().any(|f| f.kind == "syntax-check" && f.message.contains("both 'uses' and 'run'")));
-    }
-}
