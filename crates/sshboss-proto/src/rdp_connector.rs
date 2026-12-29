@@ -235,7 +235,13 @@ pub fn desktop_config(username: String, password: String, domain: Option<String>
         desktop_size: ironrdp_connector::DesktopSize { width, height },
         monitor_layout: None,
         bitmap: None,
-        client_build: 0,
+        // Advertise a realistic client build (Windows Server 2003 x64, as
+        // IronRDP's own test suite does). Servers gate dynamic-resize
+        // reactivation on it: xrdp silently skips the Deactivate
+        // All/Demand Active sequence when build <= 419 because such
+        // clients predate resizable sessions, leaving the viewer stuck
+        // at the initial desktop size.
+        client_build: 3790,
         client_name: "SSHBoss".to_owned(),
         client_dir: String::new(),
         platform: match sshboss_platform::host_platform() {

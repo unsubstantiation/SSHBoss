@@ -718,7 +718,7 @@ mod tests {
         drop(file);
         // A second, independent acquisition - as another build or process would
         // make - opens the same file with the password alone.
-        let (session, plaintext) = ContainerFile::try_acquire(&path).unwrap().unlock("portable password").ok().unwrap();
+        let (mut session, plaintext) = ContainerFile::try_acquire(&path).unwrap().unlock("portable password").ok().unwrap();
         assert_eq!(plaintext.as_slice(), b"first");
         session.save(b"second").unwrap();
         drop(session);

@@ -170,39 +170,79 @@ async fn xrdp_verified_tls_frames_and_keyboard() {
     let connection = negotiate_with_channels(egfx_stream, egfx_config, &egfx_channels, None, false, multitransport, Some(&ca), Duration::from_secs(60)).await.expect("verified TLS EGFX connection");
     let mut session = RdpSession::new(connection);
     let mut translator = RdpInputTranslator::default();
+    // Progress state, reported in the timeout panic so a failure says
+    // which stage stalled: no initial frame, pointer never accepted, the
+    // Display Control resize never accepted (`Ok(false)` or an error), or
+    // the resize was accepted but the server never reactivated.
+    let mut saw_initial_frame = false;
+    let mut frames_seen: u32 = 0;
+    let mut last_frame_size: Option<(u16, u16)> = None;
     let mut pointer_sent = false;
     let mut pointer_attempts = 0;
+    let mut resize_attempts = 0;
+    let mut resize_accepted = false;
+    let mut resize_last_outcome = "not attempted".to_string();
     let mut saw_resized_frame = false;
     if tokio::time::timeout(Duration::from_secs(90), async {
         loop {
-            tokio::select! {
-                biased;
-                packet = session.read_packet() => match session.process_packet(packet.expect("read xrdp graphics in resize phase")).await.expect("process xrdp graphics in resize phase") {
+            // Read with a short bound instead of selecting against a sleep:
+            // a biased select that always prefers packets can starve the
+            // branch that sends the pointer move and the resize request
+            // whenever the server keeps sending frames. `read_packet` is
+            // cancellation-safe, and no packet is pending while the timed-out
+            // branch runs, so input and resize writes are safe there.
+            match tokio::time::timeout(Duration::from_millis(200), session.read_packet()).await {
+                Ok(packet) => match session.process_packet(packet.expect("read xrdp graphics in resize phase")).await.expect("process xrdp graphics in resize phase") {
                     RdpUpdate::Frame(frame) => {
-                        if (frame.width, frame.height) == (1024, 768) { saw_resized_frame = true; break; }
+                        frames_seen += 1;
+                        let size = (frame.width, frame.height);
+                        last_frame_size = Some(size);
+                        if size == (800, 600) && !saw_initial_frame {
+                            saw_initial_frame = true;
+                            eprintln!("resize phase: first 800x600 frame received");
+                        }
+                        if size == (1024, 768) { saw_resized_frame = true; break; }
                     }
                     RdpUpdate::Closed => panic!("xrdp closed during the resize phase"),
                     RdpUpdate::NoFrame => {}
                 },
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                    // No packet is pending in this branch (biased select
-                    // drained ready packets first), so input and resize
-                    // writes are safe; either may still be refused until
-                    // the server finishes capability exchange, so retry.
+                Err(_) => {
+                    // Wait for the first frame before sending input: until
+                    // the server is actually painting, capability exchange
+                    // may be incomplete and the server can refuse or drop
+                    // both the pointer move and the resize request.
+                    if !saw_initial_frame {
+                        continue;
+                    }
                     if !pointer_sent {
                         pointer_attempts += 1;
-                        if session.send_desktop_input(&mut translator, &json!({"type":"pointer", "x":400, "y":300})).await.is_ok() || pointer_attempts >= 5 {
+                        if session.send_desktop_input(&mut translator, &json!({"type":"pointer", "x":400, "y":300})).await.is_ok() {
                             pointer_sent = true;
+                            eprintln!("resize phase: pointer move accepted after {pointer_attempts} attempt(s)");
                         }
-                    } else if let Ok(true) = session.resize(1024, 768).await {
-                        // Request accepted; frames at the new size follow
-                        // the server's Deactivate All reactivation.
+                    } else if !resize_accepted {
+                        // Send the resize until the session reports it was
+                        // written (`Ok(true)`), then wait for the server's
+                        // Deactivate All reactivation without re-sending:
+                        // repeated resize PDUs while a reactivation is in
+                        // flight are at best ignored and can wedge a server
+                        // that queues them.
+                        resize_attempts += 1;
+                        match session.resize(1024, 768).await {
+                            Ok(true) => {
+                                resize_accepted = true;
+                                resize_last_outcome = "accepted".to_string();
+                                eprintln!("resize phase: resize to 1024x768 accepted after {resize_attempts} attempt(s)");
+                            }
+                            Ok(false) => resize_last_outcome = "not ready (Ok(false))".to_string(),
+                            Err(error) => resize_last_outcome = format!("error: {error:?}"),
+                        }
                     }
                 }
             }
         }
     }).await.is_err() {
-        panic!("timed out waiting for xrdp to reactivate at 1024x768 after resize (pointer_sent={pointer_sent})\n{}", fixture_diagnostics());
+        panic!("timed out waiting for xrdp to reactivate at 1024x768 after resize (saw_initial_frame={saw_initial_frame}, frames_seen={frames_seen}, last_frame_size={last_frame_size:?}, pointer_sent={pointer_sent}, pointer_attempts={pointer_attempts}, resize_attempts={resize_attempts}, resize_accepted={resize_accepted}, resize_last_outcome={resize_last_outcome})\n{}", fixture_diagnostics());
     }
     assert!(saw_resized_frame, "xrdp never sent a frame at the resized desktop size");
     drop(session);

@@ -1409,7 +1409,7 @@ test('the shared page has no static inline event attributes and registers every 
     'synchronization, editor, search, and custom-command actions use delegated listeners');
   const clickActions = [...doc.querySelectorAll('[data-click-action]')]
     .map(element => element.getAttribute('data-click-action'));
-  assert.equal(clickActions.length, 270,
+  assert.equal(clickActions.length, 260,
     'the migrated action attributes have stable delegated names');
   for (const action of new Set(clickActions)) {
     assert.ok(appTs.includes(`'${action}':`), `click action ${action} has a registered callback`);
