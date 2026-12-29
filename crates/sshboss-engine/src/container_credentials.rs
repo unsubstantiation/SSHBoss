@@ -421,7 +421,6 @@ impl OpenContainer<'_> {
 pub struct ContainerSessionVault {
     root: std::path::PathBuf,
     path: std::path::PathBuf,
-    keystore: Option<std::sync::Arc<dyn sshboss_platform::android::KeystoreBridge>>,
     unlocked: std::sync::Mutex<Option<UnlockedCredentialContainer>>,
 }
 
@@ -435,13 +434,7 @@ impl ContainerSessionVault {
         let name = path.file_name().ok_or("Container requires a filename")?;
         let parent = sshboss_platform::parent_dir(path);
         let path = std::fs::canonicalize(parent).map_err(|e| e.to_string())?.join(name);
-        Ok(Self { root, path, keystore: None, unlocked: std::sync::Mutex::new(None) })
-    }
-
-    /// Bind the container to this device's hardware keystore, if it has one.
-    pub fn bound_to(mut self, keystore: Option<std::sync::Arc<dyn sshboss_platform::android::KeystoreBridge>>) -> Self {
-        self.keystore = keystore;
-        self
+        Ok(Self { root, path, unlocked: std::sync::Mutex::new(None) })
     }
 
     /// Drop the derived encryption key and release the file lock.
@@ -704,7 +697,7 @@ impl sshboss_platform::ServiceSecretVault for ContainerSessionVault {
             return Ok(());
         }
         // Acquire the stable lock before deciding whether setup is required.
-        let file = ContainerFile::try_acquire(&self.path)?.bound_to(self.keystore.clone());
+        let file = ContainerFile::try_acquire(&self.path)?;
         match std::fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => {},
             Ok(_) => return Err(Self::error("Container path is not an ordinary file")),

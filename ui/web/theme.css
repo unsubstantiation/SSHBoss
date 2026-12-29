@@ -1090,46 +1090,6 @@ table.file-table tr.selected td { color: var(--selection-text); }
 #cliInput { flex: 1; min-width: 0; background: var(--code-bg); color: var(--code-text); border: 1px solid var(--border-strong); padding: var(--space-2) var(--space-3); border-radius: var(--r-sm); font-family: var(--font-mono); }
 .cli-run { background: var(--surface-active); color: var(--text); border-color: var(--border-strong); }
 
-/* The classic F1-F10 strip used by the SSHBoss Commander. */
-.function-keys {
-  flex: none;
-  display: grid;
-  grid-template-columns: repeat(10, minmax(56px, 1fr));
-  gap: 2px;
-  min-height: 22px;
-  padding: 2px var(--space-2);
-  border-top: 1px solid var(--border);
-  background: var(--band);
-  color: var(--text);
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.fn-key {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  min-height: var(--control-xs);
-  padding: 0 var(--space-1);
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--muted);
-  text-align: center;
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.fn-key:hover { color: var(--text); background: var(--surface-hover); border-color: var(--border); }
-.fn-key strong {
-  padding: 0 var(--space-1);
-  border-radius: var(--r-sm);
-  background: var(--surface-raised);
-  color: var(--accent-hover);
-  font-size: var(--fs-xs);
-  font-family: var(--font-mono);
-}
-
 /* Session manager and action dialogs. */
 .modal-overlay {
   position: fixed;
@@ -1520,7 +1480,6 @@ body.pane-drag-active * {
   #remotePane { grid-column: 1; grid-row: 2; }
   .lower-panel { flex: none; height: 170px; }
   .lower-panel.collapsed { height: auto; }
-  .function-keys { position: sticky; bottom: 0; z-index: 4; overflow-x: auto; grid-template-columns: repeat(10, minmax(60px, 1fr)); }
   .modal-body[style*="flex-direction:row"] { flex-direction: column !important; }
   .site-list { width: 100%; min-height: 150px; max-height: 220px; }
   .form-grid-2, .form-grid-host, .form-grid-search, .dialog-grid-2, .quick-connect-grid, .quick-sites-grid, .checkbox-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1761,7 +1720,7 @@ textarea.script-block {
    extra-keys row.
    ========================================================================== */
 
-.app-toolbar, .tabs-bar, .commander-actions, .function-keys, .lower-panel {
+.app-toolbar, .tabs-bar, .commander-actions, .lower-panel {
   padding-left: max(8px, env(safe-area-inset-left, 0));
   padding-right: max(8px, env(safe-area-inset-right, 0));
 }

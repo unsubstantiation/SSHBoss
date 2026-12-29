@@ -29,7 +29,7 @@ password. See [vault and backup](vault-and-backup.md) for formats and recovery.
 
 | Risk | What limits it | What remains |
 | --- | --- | --- |
-| Stolen vault or backup | Argon2id (64 MiB, 3 passes) and AES-256-GCM. On Android the key also needs a secret wrapped by the `AndroidKeyStore` | A weak password can be guessed offline |
+| Stolen vault or backup | Argon2id (64 MiB, 3 passes) and AES-256-GCM. The vault is portable and keyed only by the password on every platform | A weak password can be guessed offline |
 | Password changed after a theft | The vault is re-encrypted under the new password | The old copy still opens with the old password |
 | Key files staged for a connection | Private, short-lived, cleaned up at the next unlock | A crash or power loss can leave one until then |
 | Locked or corrupt vault | An error, never an empty vault | |

@@ -60,7 +60,7 @@ fn reviewed_replace_request(service: &CommanderService, path: &str, password: &s
 fn container_preferences_are_locked_and_survive_restart() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let mut prefs = UserPreferences::default();
     prefs.custom_install_scripts.insert("mosh".into(), "echo unique-secret-settings".into());
@@ -74,7 +74,7 @@ fn container_preferences_are_locked_and_survive_restart() {
     assert_ne!(failed.status, 200);
     assert_eq!(std::fs::read(app.path().join("sshboss.dat")).unwrap(), bytes);
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert!(service.state.lock().unwrap().preferences.custom_install_scripts.is_empty());
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(service.state.lock().unwrap().preferences.custom_install_scripts.get("mosh").unwrap(), "echo unique-secret-settings");
@@ -87,7 +87,7 @@ fn container_preferences_are_locked_and_survive_restart() {
 fn vault_auto_lock_locks_after_the_idle_limit_and_never_when_disabled() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let save_minutes = |minutes: u32| {
         let mut prefs = UserPreferences::default();
@@ -123,7 +123,7 @@ fn vault_auto_lock_locks_after_the_idle_limit_and_never_when_disabled() {
 fn container_bookmarks_are_encrypted_and_locked() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let saved = service.dispatch(request("POST", "/api/bookmarks/save", json!({"side":"local", "name":"sensitive bookmark", "path":"/some/private/path"})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
@@ -134,7 +134,7 @@ fn container_bookmarks_are_encrypted_and_locked() {
     assert_ne!(service.dispatch(request("POST", "/api/bookmarks/save", json!({"side":"local", "name":"other", "path":"/tmp"}))).status, 200);
     assert_eq!(std::fs::read(app.path().join("sshboss.dat")).unwrap(), bytes);
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let bookmarks = service.dispatch(request("GET", "/api/bookmarks", json!({})));
     assert_eq!(bookmarks.status, 200, "{}", bookmarks.payload);
@@ -146,7 +146,7 @@ fn container_sync_baselines_survive_restart_and_lock() {
     use sshboss_engine::sync_planner::SyncState;
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let (first, other) = ("account and paths", "second account");
     let mut state = SyncState::default();
@@ -159,7 +159,7 @@ fn container_sync_baselines_survive_restart_and_lock() {
     assert!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).is_err());
     assert!(state.save(config.path(), first, service.secret_vault.as_ref()).is_err());
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(SyncState::load(config.path(), first, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().size, 3);
     assert_eq!(SyncState::load(config.path(), other, service.secret_vault.as_ref()).unwrap().lookup("sensitive filename").unwrap().remote_time, 2);
@@ -174,7 +174,7 @@ async fn container_sync_queue_saves_baseline_and_blocks_lock() {
     let local = tempfile::tempdir().unwrap();
     let remote = tempfile::tempdir().unwrap();
     std::fs::write(local.path().join("private-name.txt"), b"payload").unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let opened = service.create_local_tab(local.path().to_string_lossy().into_owned(), remote.path().to_string_lossy().into_owned());
@@ -199,7 +199,7 @@ fn container_s3_checkpoint_is_private() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let domain = format!("s3-resume:{}", "a".repeat(64));
     service.secret_vault.write_protected(config.path(), &domain, b"private upload id").unwrap();
@@ -209,7 +209,7 @@ fn container_s3_checkpoint_is_private() {
     assert_eq!(service.dispatch(req("/api/vault/lock", json!({}))).status, 200);
     assert!(service.secret_vault.remove_protected(config.path(), &domain).is_err());
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(service.secret_vault.read_protected(config.path(), &domain).unwrap().unwrap().as_slice(), b"private upload id");
     service.secret_vault.remove_protected(config.path(), &domain).unwrap();
@@ -221,7 +221,7 @@ fn container_s3_cleanup_record_is_listed_and_private() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let domain = format!("s3-cleanup:{}", "b".repeat(32));
     service.secret_vault.write_protected(config.path(), &domain, b"private cleanup id").unwrap();
@@ -231,7 +231,7 @@ fn container_s3_cleanup_record_is_listed_and_private() {
     assert_eq!(service.dispatch(req("/api/vault/lock", json!({}))).status, 200);
     assert!(service.secret_vault.list_protected_domains(config.path(), "s3-cleanup:").is_err());
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(service.secret_vault.list_protected_domains(config.path(), "s3-cleanup:").unwrap(), vec![domain.clone()]);
     service.secret_vault.remove_protected(config.path(), &domain).unwrap();
@@ -244,7 +244,7 @@ fn container_cleanup_is_atomic_and_survives_restart() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |method: &str, path: &str, body: Value| ApiEnvelope { method: method.into(), path: path.into(), body };
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let saved = service.dispatch(req("POST", "/api/sessions/save", json!({"name":"site", "session":{"protocol":"sftp", "host":"example.test", "password":"secret"}})));
     assert_eq!(saved.status, 200, "{}", saved.payload);
@@ -281,7 +281,7 @@ fn container_cleanup_is_atomic_and_survives_restart() {
     assert_eq!(service.dispatch(req("POST", "/api/vault/lock", json!({}))).status, 200);
     assert_ne!(service.dispatch(req("GET", "/api/cleanup", json!({}))).status, 200);
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert!(SessionStore::load_from_dir(config.path(), service.secret_vault.as_ref()).unwrap().sites().is_empty());
     assert!(service.state.lock().unwrap().preferences.custom_install_scripts.is_empty());
@@ -295,7 +295,7 @@ fn container_password_change_survives_restart() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"old vault password"}))).status, 200);
     assert_eq!(service.dispatch(req("/api/sessions/save", json!({"name":"saved", "session":{"protocol":"sftp", "host":"example.test", "password":"secret"}}))).status, 200);
     let path = app.path().join("sshboss.dat");
@@ -309,7 +309,7 @@ fn container_password_change_survives_restart() {
     assert_eq!(service.dispatch(req("/api/vault/lock", json!({}))).status, 200);
     assert_ne!(service.dispatch(req("/api/vault/unlock", json!({"password":"old vault password"}))).status, 200);
     drop(service);
-    let reopened = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let reopened = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(reopened.dispatch(req("/api/vault/unlock", json!({"password":"new vault password"}))).status, 200);
     assert_eq!(SessionStore::load_from_dir(config.path(), reopened.secret_vault.as_ref()).unwrap().sites().len(), 1);
 }
@@ -319,7 +319,7 @@ fn container_full_backup_restores_settings_and_preserves_device_recovery() {
     use sshboss_engine::sync_planner::SyncState;
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let source = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let source = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(source.dispatch(request("POST", "/api/vault/unlock", json!({"password":"source vault password"}))).status, 200);
     let key = source.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"test key", "private_key":"private fixture"})));
     let reference = key.payload["reference"].as_str().unwrap().to_owned();
@@ -357,7 +357,7 @@ fn container_full_backup_restores_settings_and_preserves_device_recovery() {
     }
     let target_app = tempfile::tempdir().unwrap();
     let target_config = tempfile::tempdir().unwrap();
-    let target = CommanderService::application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()), None);
+    let target = CommanderService::application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()));
     assert_eq!(target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"target vault password"}))).status, 200);
     assert_eq!(target.dispatch(request("POST", "/api/sessions/save", json!({"name":"old", "session":{"protocol":"sftp", "host":"old.test"}}))).status, 200);
     baseline.save(target_config.path(), "target baseline", target.secret_vault.as_ref()).unwrap();
@@ -424,7 +424,7 @@ fn container_full_backup_restores_settings_and_preserves_device_recovery() {
     assert!(target.queue.clear_finished().is_empty());
     assert_eq!(target.dispatch(import("independent backup password", backup)).status, 423);
     drop(target);
-    let target = CommanderService::application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()), None);
+    let target = CommanderService::application(target_config.path().into(), Arc::new(NativeLocalFs::new()), Ok(target_app.path().into()));
     assert_ne!(target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"source vault password"}))).status, 200);
     assert_eq!(target.dispatch(request("POST", "/api/vault/unlock", json!({"password":"target vault password"}))).status, 200);
     assert!(SessionStore::load_from_dir(target_config.path(), target.secret_vault.as_ref()).unwrap().find("saved site").is_some());
@@ -435,7 +435,7 @@ fn container_service_dispatch_lifecycle_and_key_session_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let app = tempfile::tempdir().unwrap();
     let path = app.path().join("sshboss.dat");
-    let service = CommanderService::application(dir.path().to_path_buf(), Arc::new(NativeLocalFs::new()), Ok(app.path().to_path_buf()), None);
+    let service = CommanderService::application(dir.path().to_path_buf(), Arc::new(NativeLocalFs::new()), Ok(app.path().to_path_buf()));
     assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "setup_required");
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"correct password"}))).status, 200);
     let key = service.dispatch(request("POST", "/api/vault/keys/import", json!({"name":"fixture", "private_key":"private fixture"})));
@@ -475,7 +475,7 @@ async fn container_console_session_survives_restart_and_rejects_tampering() {
     let key = source.path().join("client.key");
     std::fs::write(&key, b"private fixture from console").unwrap();
     let container = app.path().join("sshboss.dat");
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"correct password"}))).status, 200);
     let command = format!("savesession console sftp://alice:console-secret@example.test -privatekey=\"{}\"", key.display());
     let saved = service.dispatch_async(request("POST", "/api/command/exec", json!({"command":command}))).await;
@@ -490,7 +490,7 @@ async fn container_console_session_survives_restart_and_rejects_tampering() {
     assert!(!original.windows(b"console-secret".len()).any(|w| w == b"console-secret"));
     assert!(!original.windows(b"private fixture from console".len()).any(|w| w == b"private fixture from console"));
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "locked");
     assert_ne!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"wrong password"}))).status, 200);
     assert_eq!(std::fs::read(&container).unwrap(), original);
@@ -502,7 +502,7 @@ async fn container_console_session_survives_restart_and_rejects_tampering() {
     let last = corrupted.len() - 1;
     corrupted[last] ^= 1;
     std::fs::write(&container, &corrupted).unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_ne!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"correct password"}))).status, 200);
     assert_eq!(std::fs::read(&container).unwrap(), corrupted);
 }
@@ -513,8 +513,8 @@ fn container_key_session_interchange_roundtrip() {
     let cfg1 = tempfile::tempdir().unwrap();
     let app2 = tempfile::tempdir().unwrap();
     let cfg2 = tempfile::tempdir().unwrap();
-    let source = CommanderService::application(cfg1.path().into(), Arc::new(NativeLocalFs::new()), Ok(app1.path().into()), None);
-    let target = CommanderService::application(cfg2.path().into(), Arc::new(NativeLocalFs::new()), Ok(app2.path().into()), None);
+    let source = CommanderService::application(cfg1.path().into(), Arc::new(NativeLocalFs::new()), Ok(app1.path().into()));
+    let target = CommanderService::application(cfg2.path().into(), Arc::new(NativeLocalFs::new()), Ok(app2.path().into()));
     for svc in [&source, &target] {
         let r = svc.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"})));
         assert_eq!(r.status, 200, "{}", r.payload);
@@ -849,7 +849,7 @@ fn cross_os_interchange_export_fixture() {
     let private = zeroize::Zeroizing::new(std::fs::read_to_string(&key_path).unwrap());
     let cfg = tempfile::tempdir().unwrap();
     let app = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(cfg.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(cfg.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     let unlock = service.dispatch(post("/api/vault/unlock", json!({"password":"disposable local vault password"})));
     assert_eq!(unlock.status, 200, "{}", unlock.payload);
     let key = service.dispatch(post("/api/vault/keys/import", json!({"name":"cross-os fixture", "private_key":private.as_str()})));
@@ -890,7 +890,7 @@ async fn cross_os_interchange_import_authenticates_after_restart() {
     for full in [false, true] {
         let cfg = tempfile::tempdir().unwrap();
         let app = tempfile::tempdir().unwrap();
-        let make = || CommanderService::application(cfg.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+        let make = || CommanderService::application(cfg.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
         let service = make();
         let unlock = service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"destination vault password"})));
         assert_eq!(unlock.status, 200, "{}", unlock.payload);
@@ -2410,7 +2410,7 @@ fn vault_stage_recovery_requires_confirmation_and_rechecks_the_stage() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let req = |path: &str, body: Value| ApiEnvelope { method: "POST".into(), path: path.into(), body };
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_ne!(service.dispatch(req("/api/vault/stages/inspect", json!({}))).status, 200);
     assert_eq!(service.dispatch(req("/api/vault/unlock", json!({"password":"test vault password"}))).status, 200);
     let name = ".sshboss-container-11111111111111111111111111111111.tmp";
@@ -2443,7 +2443,7 @@ fn vault_stage_recovery_requires_confirmation_and_rechecks_the_stage() {
 fn renaming_site_updates_its_workspace() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(post("/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let mut store = SessionStore::new();
     store.upsert(StoredSite::new("old", sshboss_types::ProtocolScheme::Sftp, "example.test"));

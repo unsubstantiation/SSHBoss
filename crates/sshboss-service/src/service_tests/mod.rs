@@ -80,7 +80,7 @@ pub(crate) fn unlocked_service(config_root: PathBuf, local_fs: Arc<dyn LocalFs>)
 fn container_service(config_root: PathBuf, local_fs: Arc<dyn LocalFs>) -> CommanderService {
     let application = config_root.join("application");
     std::fs::create_dir_all(&application).unwrap();
-    CommanderService::application(config_root, local_fs, Ok(application), None)
+    CommanderService::application(config_root, local_fs, Ok(application))
 }
 
 /// The vault file of a `container_service`.
@@ -96,7 +96,7 @@ fn container_bytes(service: &CommanderService) -> Vec<u8> {
 fn container_monitor_and_commands_are_encrypted_and_locked() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     let commands = vec![json!({"name":"secret-command", "command":"echo secret-command"})];
     sshboss_engine::custom_commands::save(config.path(), service.secret_vault.as_ref(), &commands).unwrap();
@@ -108,7 +108,7 @@ fn container_monitor_and_commands_are_encrypted_and_locked() {
     assert!(sshboss_engine::custom_commands::load(config.path(), service.secret_vault.as_ref()).is_err());
     assert!(monitor::load_settings(config.path(), service.secret_vault.as_ref()).is_err());
     drop(service);
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"local password"}))).status, 200);
     assert_eq!(sshboss_engine::custom_commands::load(config.path(), service.secret_vault.as_ref()).unwrap(), commands);
     assert_eq!(monitor::load_settings(config.path(), service.secret_vault.as_ref()).unwrap(), monitor);

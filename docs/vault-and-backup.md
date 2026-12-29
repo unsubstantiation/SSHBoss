@@ -13,9 +13,10 @@ at least 8 characters. Store the backup password somewhere other than the vault.
 | Android | `sshboss.dat` in the app's private directory, with the same lock file |
 
 The vault holds sites, passwords, private keys, host keys, workspaces, bookmarks, presets,
-custom commands and settings, all encrypted. On Android the file also needs a key in the
-device's `AndroidKeyStore`. A copy does not open on another device or after uninstall. Use a
-[backup](#backups) to move data.
+custom commands and settings, all encrypted. The vault is **intentionally portable**: every
+build writes and opens the same `SSHBDAT1` format, keyed only by the password and a random
+salt, so a copy of `sshboss.dat` opens on any build with the same password. Use a
+[backup](#backups) to move data between devices or after uninstall.
 
 - Keep the executable in a writable directory that untrusted users cannot change. SSHBoss
   never changes that directory's permissions. Do not run it as administrator to get past an error.
@@ -39,9 +40,11 @@ device's `AndroidKeyStore`. A copy does not open on another device or after unin
 ## Moving the application
 
 Close every window, then move the executable and `sshboss.dat` together to another trusted,
-writable directory, and check the copy's permissions. A build whose vault fell back to the
-configuration directory moves by backup instead, because that file is not beside the executable.
-On Linux and Windows, a copy of `sshboss.dat` is a complete encrypted backup.
+writable directory, and check the copy's permissions. Because the vault is portable, the same
+`sshboss.dat` opens on any build with the same password - no device binding to carry. A build
+whose vault fell back to the configuration directory moves by backup instead, because that
+file is not beside the executable. On Linux and Windows, a copy of `sshboss.dat` is a
+complete encrypted backup.
 
 ## After a crash or failed save
 
@@ -83,10 +86,8 @@ For developers. `crates/sshboss-platform` is the reference.
 - **Key derivation:** Argon2id, version 0x13, 64 MiB, 3 iterations, 1 lane, 16-byte salt.
   **Encryption:** AES-256-GCM, with a new nonce per save.
 - **`sshboss.dat`:** a 36-byte authenticated header (`SSHBDAT1`, salt, 12-byte nonce), then the
-  ciphertext. The plaintext limit is 16 MiB.
-- **`sshboss.dat` on Android:** `SSHBDEV1`, salt, 2-byte length, a random 32-byte secret wrapped
-  by `AndroidKeyStore`, 12-byte nonce, then the ciphertext. The secret is Argon2id's secret input,
-  and the whole header is authenticated. Each platform refuses the other's format.
+  ciphertext. The plaintext limit is 16 MiB. This is the one format on every build - Linux,
+  Windows and Android - so a copy of the vault opens anywhere with the password.
 - **Changing parameters** needs a new format version, never an unauthenticated fallback.
 - **Writes:** temporary file, flush, atomic replace, directory flush. Files are `0600` on Unix;
   on Windows only the owner has access. If the last flush fails, the outcome is reported as unknown.

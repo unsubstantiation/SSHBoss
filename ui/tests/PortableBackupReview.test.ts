@@ -8,7 +8,7 @@ import { pageDocument } from './support/page.ts';
 type MergeChoice = Extract<PortableCategoryChoice, { action: 'merge' }>;
 type OrdersChoice = Extract<PortableCategoryChoice, { action: 'set_orders' }>;
 
-test('portable review requires category and individual conflict decisions', () => {
+test('portable review requires group and individual conflict decisions', () => {
   const dom = new JSDOM('<div id="review"></div>');
   const root = pageDocument(dom).getElementById('review');
   const review = renderPortableBackupReview(root, [
@@ -19,7 +19,7 @@ test('portable review requires category and individual conflict decisions', () =
   ], (s) => s);
   assert.equal(root.querySelector('img'), null);
   assert.throws(() => review.choices(), /Choose an action/);
-  const action = root.querySelector('select[aria-label="Category action: sessions"]');
+  const action = root.querySelector('select[aria-label="Category action: Connections & keys"]');
   action.value = 'merge';
   assert.throws(() => review.choices(), /every conflict/);
   root.querySelector('select[aria-label="Conflict choice: <img src=x>"]').value = 'use_imported';
@@ -33,16 +33,18 @@ test('portable review collects explicit ordered unions and rejects duplicates', 
   const dom = new JSDOM('<div id="review"></div>');
   const root = pageDocument(dom).getElementById('review');
   const review = renderPortableBackupReview(root, [
+    { name: 'transfer_presets', included: true, items: [] },
     { name: 'transfer_preset_order', included: true, items: [{ name: 'order', kind: 'conflict' }],
       orders: [{ name: 'order', current: ['a'], incoming: ['b'] }] },
+    { name: 'bookmarks', included: true, items: [] },
     { name: 'bookmark_order', included: true, items: [], orders: [
       { name: 'local', current: ['one'], incoming: ['two'] },
       { name: 'remote', current: [], incoming: [] },
       { name: 'both', current: [], incoming: [] },
     ] },
   ], (s) => s);
-  root.querySelector('select[aria-label="Category action: transfer_preset_order"]').value = 'order';
-  root.querySelector('select[aria-label="Category action: bookmark_order"]').value = 'order';
+  root.querySelector('select[aria-label="Category action: Transfer presets"]').value = 'merge';
+  root.querySelector('select[aria-label="Category action: Bookmarks & workspaces"]').value = 'merge';
   const preset = root.querySelector('textarea[aria-label="Merged order, one exact item name per line: order"]');
   preset.value = 'a\na';
   assert.throws(() => review.choices(), /duplicate/);
@@ -68,7 +70,7 @@ test('portable import ties review to the file and revision and rejects stale att
     },
   });
   await controller.review('file', 'password');
-  root.querySelector('select[aria-label="Category action: sessions"]').value = 'merge';
+  root.querySelector('select[aria-label="Category action: Connections & keys"]').value = 'merge';
   root.querySelector('select[aria-label="Conflict choice: saved"]').value = 'keep_existing';
   const affected = await controller.commit('file', 'password');
   assert.deepEqual(affected, []);
@@ -99,11 +101,13 @@ test('a cancelled in-flight review cannot resurrect stale choices', async () => 
 test('custom command merges accept an explicit combined order', () => {
   const dom = new JSDOM('<div id="review"></div>');
   const root = pageDocument(dom).getElementById('review');
-  const review = renderPortableBackupReview(root, [{
-    name: 'custom_command_order', included: true, items: [{ name: 'order', kind: 'conflict' }],
-    orders: [{ name: 'order', current: ['command:one'], incoming: ['command:two'] }],
-  }], (s) => s);
-  root.querySelector('select[aria-label="Category action: custom_command_order"]').value = 'order';
+  const review = renderPortableBackupReview(root, [
+    { name: 'custom_commands', included: true, items: [] },
+    { name: 'custom_command_order', included: true, items: [{ name: 'order', kind: 'conflict' }],
+      orders: [{ name: 'order', current: ['command:one'], incoming: ['command:two'] }],
+    },
+  ], (s) => s);
+  root.querySelector('select[aria-label="Category action: Custom commands"]').value = 'merge';
   root.querySelector('textarea').value = 'command:two\ncommand:one';
   assert.deepEqual(review.choices().custom_command_order, { action: 'set_order', items: ['command:two', 'command:one'] });
 });

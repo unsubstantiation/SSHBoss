@@ -35,16 +35,16 @@ fn pane_filter_routes_text_and_name_masks_through_the_engine() {
 fn application_selects_container_and_fails_closed() {
     let app = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let service = CommanderService::application(config.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert_eq!(service.dispatch(request("GET", "/api/vault/status", json!({}))).payload["vault"], "setup_required");
     assert!(!app.path().join("sshboss.dat").exists());
     assert_eq!(service.dispatch(request("POST", "/api/vault/unlock", json!({"password":"test password"}))).status, 200);
     assert!(app.path().join("sshboss.dat").is_file());
     drop(service);
     let bad_config = tempfile::tempdir().unwrap();
-    let failed = CommanderService::application(bad_config.path().into(), Arc::new(NativeLocalFs::new()), Err("no executable directory".into()), None);
+    let failed = CommanderService::application(bad_config.path().into(), Arc::new(NativeLocalFs::new()), Err("no executable directory".into()));
     assert_ne!(failed.dispatch(request("POST", "/api/vault/unlock", json!({"password":"test password"}))).status, 200);
-    let overlap = CommanderService::application(app.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()), None);
+    let overlap = CommanderService::application(app.path().into(), Arc::new(NativeLocalFs::new()), Ok(app.path().into()));
     assert!(!overlap.has_config_lock());
     assert!(overlap.retry_config_lock().is_err());
 }
