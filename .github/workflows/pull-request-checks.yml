@@ -226,6 +226,14 @@ jobs:
           key: pr-android-target
           save-if: false
 
+      - name: TEMP diagnostic serde_json features per target
+        run: |
+          set -x
+          cargo tree --locked -p sshboss-tauri --features native-shell --target aarch64-linux-android -f "{p} features=[{f}]" | grep -E "serde_json|serde v" || true
+          cargo tree --locked -p sshboss-tauri --features native-shell --target x86_64-unknown-linux-gnu -f "{p} features=[{f}]" | grep -E "serde_json|serde v" || true
+          cargo tree --locked -p sshboss-tauri --features native-shell --target aarch64-linux-android -i serde_json -e features | head -n 120 || true
+          cargo tree --locked -p sshboss-tauri --features native-shell --target x86_64-unknown-linux-gnu -i serde_json -e features | head -n 120 || true
+
       - name: Build and test the shared UI
         run: |
           set -euo pipefail
