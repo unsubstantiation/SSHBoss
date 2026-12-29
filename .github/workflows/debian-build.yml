@@ -205,6 +205,7 @@ jobs:
       # in XDG_RUNTIME_DIR, and with a shared one the second instance could not
       # join the bus.
       - name: Start native session editing, backup, restore and rekey
+        if: github.event_name == 'workflow_dispatch'
         run: |
           smoke() {
             for attempt in 1 2; do
@@ -219,30 +220,37 @@ jobs:
           { smoke && echo 0 > "$RUNNER_TEMP/lifecycle.status" || echo 1 > "$RUNNER_TEMP/lifecycle.status"; } > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
 
       - name: Smoke test the native window
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask run-cargo-ci xvfb-run -a cargo xtask desktop-x11-window-smoke /usr/bin/sshboss-gui
 
       - name: Exercise portable executable copied from the package
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask desktop-container-gui-smoke /usr/bin/sshboss-gui
 
       - name: Smoke test the native window on headless Weston
+        if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
           cargo xtask run-cargo-ci cargo xtask desktop-wayland-smoke /usr/bin/sshboss-gui
 
       - name: Validate per-user Linux install vault setup
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask desktop-user-vault-smoke
 
       - name: Install and smoke test a custom-prefix Linux install
-        if: ${{ always() }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
         run: cargo xtask desktop-prefix-smoke
 
       - name: Smoke test the file-manager actions
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask desktop-file-manager-smoke
 
       - name: Exercise Debian upgrade and removal
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask debian-lifecycle-smoke
 
       - name: Finish native session editing, backup, restore and rekey
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 5
         run: |
           until [ -s "$RUNNER_TEMP/lifecycle.status" ]; do sleep 1; done

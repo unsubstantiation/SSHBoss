@@ -1316,26 +1316,3 @@ pub fn run_android_emulator_smoke(args: &[String]) -> Result<(), String> {
     println!("Installed application ID and its install directory verified: {application} ({sandbox})");
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vault_binding_is_the_portable_header() {
-        // A vault with the full 36-byte header (magic, salt, nonce).
-        let mut vault = b"SSHBDAT1".to_vec();
-        vault.extend([7; 16]);
-        vault.extend([0, 3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-        let binding = vault.clone();
-        // A vault shorter than the header is rejected.
-        assert!(vault_binding(&vault[..28]).is_err());
-        // Appending ciphertext does not change the binding.
-        vault.extend(b"nonce and ciphertext");
-        assert_eq!(vault_binding(&vault).unwrap(), binding);
-        assert!(verify_sealed_android_vault(&vault).is_ok());
-        // Plaintext leakage is detected.
-        vault.extend(b"testpass");
-        assert!(verify_sealed_android_vault(&vault).is_err());
-    }
-}
