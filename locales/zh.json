@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "从保管库中选择 SSH 密钥",
     "Choose an action for each included category and resolve each conflict.": "为每个包含的类别选择操作，并解决每个冲突。",
     "Choose an action for every included category.": "为每个包含的类别选择操作。",
+    "Choose an action for every included group.": "为每个包含的组选择操作。",
     "Choose file…": "选择文件…",
     "Choose servers": "选择服务器",
     "Choose servers to start monitoring.": "选择要开始监视的服务器。",

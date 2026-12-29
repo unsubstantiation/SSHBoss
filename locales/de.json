@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "SSH-Schlüssel aus dem Tresor auswählen",
     "Choose an action for each included category and resolve each conflict.": "Wählen Sie für jede enthaltene Kategorie eine Aktion und lösen Sie jeden Konflikt.",
     "Choose an action for every included category.": "Wählen Sie für jede enthaltene Kategorie eine Aktion.",
+    "Choose an action for every included group.": "Wählen Sie für jede enthaltene Gruppe eine Aktion.",
     "Choose file…": "Datei wählen…",
     "Choose servers": "Server wählen",
     "Choose servers to start monitoring.": "Wählen Sie Server, um die Überwachung zu starten.",

@@ -838,7 +838,10 @@ mod tests {
             assert!(kotlin.contains(fragment), "missing {fragment}");
         }
         let bio_start = kotlin.find("fun biometricCipher(").unwrap();
-        let bio_end = kotlin.find("private val keystoreLock").unwrap();
+        // The biometric section used to end at the vault keystore lock;
+        // #334 removed the device-bound vault keystore, so the next
+        // command after `biometricCipher` is now `readClipboard`.
+        let bio_end = kotlin.find("fun readClipboard(invoke: Invoke)").unwrap();
         let biometric = &kotlin[bio_start..bio_end];
         assert!(
             biometric.find("authenticated.updateAAD(biometricAad)").unwrap()

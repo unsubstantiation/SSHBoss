@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "वॉल्ट से SSH कुंजी चुनें",
     "Choose an action for each included category and resolve each conflict.": "शामिल प्रत्येक श्रेणी के लिए कार्रवाई चुनें और प्रत्येक टकराव सुलझाएँ।",
     "Choose an action for every included category.": "शामिल प्रत्येक श्रेणी के लिए कार्रवाई चुनें।",
+    "Choose an action for every included group.": "शामिल प्रत्येक गروप के लिए कार्रवाई चुनें।",
     "Choose file…": "फ़ाइल चुनें…",
     "Choose servers": "सर्वर चुनें",
     "Choose servers to start monitoring.": "निगरानी शुरू करने के लिए सर्वर चुनें।",

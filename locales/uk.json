@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "Вибрати ключ SSH зі сховища",
     "Choose an action for each included category and resolve each conflict.": "Виберіть дію для кожної включеної категорії та розвʼяжіть кожен конфлікт.",
     "Choose an action for every included category.": "Виберіть дію для кожної включеної категорії.",
+    "Choose an action for every included group.": "Виберіть дію для кожної включеної групи.",
     "Choose file…": "Вибрати файл…",
     "Choose servers": "Вибрати сервери",
     "Choose servers to start monitoring.": "Виберіть сервери для початку моніторингу.",

@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "เลือกคีย์ SSH จากห้องนิรภัย",
     "Choose an action for each included category and resolve each conflict.": "เลือกการกระทำสำหรับแต่ละหมวดหมู่ที่รวมไว้ และแก้แต่ละข้อขัดแย้ง",
     "Choose an action for every included category.": "เลือกการกระทำสำหรับทุกหมวดหมู่ที่รวมไว้",
+    "Choose an action for every included group.": "เลือกการกระทำสำหรับทุกกลุ่มที่รวมไว้",
     "Choose file…": "เลือกไฟล์…",
     "Choose servers": "เลือกเซิร์ฟเวอร์",
     "Choose servers to start monitoring.": "เลือกเซิร์ฟเวอร์เพื่อเริ่มการเฝ้าติดตาม",

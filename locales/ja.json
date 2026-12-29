@@ -527,6 +527,7 @@
     "Choose an SSH key from the vault": "ボルトから SSH 鍵を選択",
     "Choose an action for each included category and resolve each conflict.": "対象の各カテゴリに対する操作を選択し、すべての競合を解決してください。",
     "Choose an action for every included category.": "対象のすべてのカテゴリに対する操作を選択してください。",
+    "Choose an action for every included group.": "対象のすべてのグループに対する操作を選択してください。",
     "Choose file…": "ファイルを選択…",
     "Choose servers": "サーバーを選択",
     "Choose servers to start monitoring.": "監視を開始するサーバーを選択してください。",

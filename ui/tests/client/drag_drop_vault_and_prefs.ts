@@ -956,7 +956,7 @@ export default async function runSuite(ctx: ClientHarness) {
   await window.importFullBackup();
   check('full backup requires review before commit', !calls.some(call => call.path === '/api/backup/commit') && text('fullBackupStatus').includes('Read the backup again'));
   await window.reviewFullBackup();
-  doc.querySelector('#fullBackupReview select[aria-label="Category action: sessions"]').value = 'replace';
+  doc.querySelector('#fullBackupReview select[aria-label="Category action: Connections & keys"]').value = 'replace';
   await window.importFullBackup();
   const fullImport = calls.filter(call => call.path === '/api/backup/commit').pop();
   const fullImportBody = fullImport ? JSON.parse(fullImport.options.body) : {};
@@ -1034,7 +1034,7 @@ export default async function runSuite(ctx: ClientHarness) {
   doc.getElementById('fullBackupPassword').value = 'backup-password';
   await window.reviewFullBackup();
   check('review lists category differences', text('fullBackupReview').includes('gui/test') && text('fullBackupReview').includes('backup/restored'));
-  const action = doc.querySelector('#fullBackupReview select[aria-label="Category action: sessions"]');
+  const action = doc.querySelector('#fullBackupReview select[aria-label="Category action: Connections & keys"]');
   const conflict = doc.querySelector('#fullBackupReview select[aria-label="Conflict choice: gui/test"]');
   const before = importCalls().length;
   await window.importFullBackup();
@@ -1065,7 +1065,7 @@ export default async function runSuite(ctx: ClientHarness) {
   Object.defineProperty(doc.getElementById('fullBackupFile'), 'files', { value: [sealedFile], configurable: true });
   doc.getElementById('fullBackupPassword').value = 'backup-password';
   await window.reviewFullBackup();
-  doc.querySelector('#fullBackupReview select[aria-label="Category action: ssh_keys"]').value = 'merge';
+  doc.querySelector('#fullBackupReview select[aria-label="Category action: Connections & keys"]').value = 'merge';
   doc.getElementById('sshKeyVaultModal').classList.add('open');
   const pickerBefore = calls.filter(call => call.path === '/api/vault/keys').length;
   await window.importFullBackup();
