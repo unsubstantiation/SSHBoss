@@ -401,11 +401,11 @@ mod smoke_impl {
     fn replace_backup_categories(client: &mut AtspiClient, desktop: &AtspiRef) -> Result<(), String> {
         let controls = wait_for(client, desktop, "backup category review", 90, |c| {
             let items = backup_category_controls(c, desktop);
-            items.iter().any(|(name, _)| name == "Category action: sessions").then_some(items)
+            items.iter().any(|(name, _)| name == "Category action: Connections & keys").then_some(items)
         })?;
         for (name, obj) in &controls {
             if client.grab_focus(obj) != Ok(true) { return Err(format!("cannot focus {name}")); }
-            // Choose, Skip, Merge, Replace; optional order follows Replace.
+            // Options: Choose, Skip group, Merge group, Replace entire group.
             run_checked("xdotool", &["key", "--clearmodifiers", "Home", "Down", "Down", "Down"])?;
         }
         println!("Selected replacement for {} backup categories", controls.len());

@@ -1393,7 +1393,7 @@ mod win_imp {
                     send_inputs(&vk_down_up(0x52))?;
                     thread::sleep(Duration::from_millis(150));
                     match element_value(&item)? {
-                        Some(value) if value == "Replace entire category" => break,
+                        Some(value) if value == "Replace entire group" => break,
                         None => break, // Some providers expose only SelectionPattern.
                         Some(value) if attempt == 2 => {
                             return Err(format!("{name} stayed at {value:?} instead of Replace"));
@@ -1405,8 +1405,8 @@ mod win_imp {
             }
             if names.len() == before { break; }
         }
-        if !names.iter().any(|name| name == "Category action: sessions") {
-            return Err(format!("Backup review has no sessions category: {names:?}"));
+        if !names.iter().any(|name| name == "Category action: Connections & keys") {
+            return Err(format!("Backup review has no Connections & keys category: {names:?}"));
         }
         Ok(names.len())
     }
