@@ -31,6 +31,12 @@ pub const CATEGORIES: &[&str] = &[
     "custom_commands", "custom_command_order", "monitor",
 ];
 
+/// Categories written by builds before 2026-12-23, when the accounts and
+/// explorer-command domains were removed. Decoding accepts (and drops) them
+/// so those backup files remain importable; encoding never writes them.
+const LEGACY_CATEGORIES: &[&str] = &["accounts", "explorer_commands", "explorer_command_order"];
+const MAX_PARSED_CATEGORIES: usize = CATEGORIES.len() + LEGACY_CATEGORIES.len();
+
 #[derive(Serialize)]
 struct WireRef<'a> {
     schema: u32,
@@ -156,7 +162,7 @@ impl<'de> Deserialize<'de> for UniqueCategories {
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a map of uniquely named backup categories") }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 let mut result = UniqueCategories::default();
-                read_unique_map(map, &mut result.0, CATEGORIES.len(), ["Too many backup categories", "Duplicate backup category"],
+                read_unique_map(map, &mut result.0, MAX_PARSED_CATEGORIES, ["Too many backup categories", "Duplicate backup category"],
                     |items: &mut UniqueItems| std::mem::take(&mut items.0))?;
                 Ok(result)
             }
@@ -204,6 +210,16 @@ pub fn decode(bytes: &[u8]) -> Result<SecretSnapshot, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES { return Err("Backup document exceeds size limit.".into()); }
     let mut document: WireOwned = serde_json::from_slice(bytes).map_err(|_| "Invalid backup document.")?;
     if document.schema != SCHEMA_VERSION { return Err("Unsupported backup document schema.".into()); }
+    // Drop categories retired on 2026-12-23 instead of rejecting backup
+    // files written by earlier builds; their domains no longer exist.
+    for legacy in LEGACY_CATEGORIES {
+        if let Some(mut items) = document.categories.0.remove(*legacy) {
+            for (mut name, mut value) in std::mem::take(&mut items) {
+                name.zeroize();
+                crate::backup_comparison::scrub_json(&mut value);
+            }
+        }
+    }
     validate_shape(&document.categories.0)?;
     Ok(SecretSnapshot::from_categories(std::mem::take(&mut document.categories.0)))
 }
@@ -260,6 +276,24 @@ mod tests {
         let mut tampered = sealed.clone();
         tampered[crate::portable_backup_envelope::HEADER_LEN] ^= 1;
         assert!(open(&tampered, "backup password").is_err());
+    }
+
+    #[test]
+    fn retired_categories_from_earlier_backups_are_dropped_not_rejected() {
+        // A full backup written before 2026-12-23 carried every category
+        // below, including the three retired domains (17 in total). It must
+        // still decode so the file remains importable.
+        let mut text = String::from("{\"schema\":1,\"categories\":{");
+        for (index, name) in CATEGORIES.iter().chain(LEGACY_CATEGORIES).enumerate() {
+            if index > 0 { text.push(','); }
+            text.push_str(&format!("\"{name}\":{{}}"));
+        }
+        text.push_str("}}");
+        let snapshot = decode(text.as_bytes()).unwrap();
+        assert_eq!(snapshot.categories().len(), CATEGORIES.len());
+        for legacy in LEGACY_CATEGORIES {
+            assert!(!snapshot.categories().contains_key(*legacy));
+        }
     }
 
     #[test]
