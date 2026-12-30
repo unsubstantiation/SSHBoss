@@ -1322,7 +1322,7 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .keyfile-input-row { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--space-2); }
 .keyfile-input-row .input-field { flex: 1; min-width: 0; }
 .keyfile-input-row .btn-icon { flex: none; min-width: var(--control-lg); min-height: var(--control-lg); }
-.keyfile-input-row svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.keyfile-input-row svg { width: calc(var(--control-lg) * 0.72); height: calc(var(--control-lg) * 0.72); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .form-row > label:first-child, .form-row > label:not(:has(input)) { flex: none; width: 110px; color: var(--muted); font-size: var(--fs-sm); }
 .form-row input:not([type="checkbox"]), .form-row select { flex: 1; }
 .form-row label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: var(--space-3); width: auto; color: var(--text); }
@@ -2520,14 +2520,10 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
     background: var(--surface-raised);
   }
   .mobile-file-actions .action-btn { flex: 1 1 0; width: auto; min-width: 0; min-height: 48px; padding: var(--space-1); gap: var(--space-1); }
-  .mobile-file-actions .action-icon { font-size: 20px; }
-  .mobile-file-actions .action-label { display: block; font-size: var(--fs-sm); line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-file-actions .action-icon { font-size: 30px; }
+  .mobile-file-actions .action-label { display: block; font-size: var(--fs-base); line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 }
 
-@media (max-width: 480px) {
-  .mobile-file-actions .action-label { display: none; }
-  .mobile-file-actions .action-btn { min-height: 52px; }
-}
 
 /* Touch modes are active only while their toggles are pressed. */
 #rdpScrollBtn[aria-pressed="true"], #rdpRightClickBtn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
