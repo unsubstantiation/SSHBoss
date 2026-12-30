@@ -828,7 +828,12 @@
             </div>
           </div>
           <div class="form-row"><label>Share local folders:</label>
-            <input type="text" id="x2goShareDirs" class="input-field" autocomplete="off">
+            <div class="keyfile-input-row">
+              <input type="text" id="x2goShareDirs" class="input-field" autocomplete="off">
+              <button type="button" class="btn-icon tiny" id="x2goShareDirsPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="x2goShareDirs" data-picker-append=";" aria-label="Choose local directory…" title="Choose local directory…">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+              </button>
+            </div>
           </div>
           <div class="hint">Absolute local folder paths separated by ';'.</div>
         </div>
@@ -1381,7 +1386,14 @@
               <div class="field-stack"><label for="siteTlsCert">TLS cert file:</label><input type="text" id="siteTlsCert" class="input-field" placeholder="/etc/ssl/certs/ca.crt"></div>
               <div class="field-stack"><label for="siteTlsKey">TLS key file:</label><input type="text" id="siteTlsKey" class="input-field" placeholder="e.g. /etc/ssl/private/client.key"></div>
               <div class="field-stack"><label for="siteCaCert">CA cert file:</label><input type="text" id="siteCaCert" class="input-field"></div>
-              <div class="field-stack"><label for="siteCaCertDir">CA cert directory:</label><input type="text" id="siteCaCertDir" class="input-field" placeholder="e.g. /etc/ssl/certs"></div>
+              <div class="field-stack"><label for="siteCaCertDir">CA cert directory:</label>
+                <div class="keyfile-input-row">
+                  <input type="text" id="siteCaCertDir" class="input-field" placeholder="e.g. /etc/ssl/certs">
+                  <button type="button" class="btn-icon tiny" id="siteCaCertDirPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="siteCaCertDir" aria-label="Choose local directory…" title="Choose local directory…">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                  </button>
+                </div>
+              </div>
             </div>
             <div class="field-stack stack-top"><label for="sitePinnedKey">Pinned pubkey:</label><input type="text" id="sitePinnedKey" class="input-field" placeholder="sha256/..."></div>
             <label class="checkbox-row stack-top"><input type="checkbox" id="siteFtpPasv" checked><span>Passive mode:</span></label>
@@ -1945,7 +1957,14 @@
                 <option value="local">Local directory</option>
               </select>
             </div>
-            <div class="field-stack"><label for="searchPath">Start in:</label><input type="text" id="searchPath" class="input-field"></div>
+            <div class="field-stack"><label for="searchPath">Start in:</label>
+              <div class="keyfile-input-row">
+                <input type="text" id="searchPath" class="input-field">
+                <button type="button" class="btn-icon tiny" id="searchPathPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="searchPath" aria-label="Choose local directory…" title="Choose local directory…">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                </button>
+              </div>
+            </div>
             <div class="field-stack"><label for="searchPattern">Filename mask:</label><input type="text" id="searchPattern" class="input-field" value="*"></div>
           </div>
           <div class="form-grid-2">
@@ -2179,7 +2198,12 @@
                 <input type="text" id="transferPresetRemoteDir" class="input-field" placeholder="e.g. /var/www/*">
               </div>
               <div class="field-stack"><label for="transferPresetLocalDir">Match local dir:</label>
-                <input type="text" id="transferPresetLocalDir" class="input-field" placeholder="e.g. /srv/releases/*">
+                <div class="keyfile-input-row">
+                  <input type="text" id="transferPresetLocalDir" class="input-field" placeholder="e.g. /srv/releases/*">
+                  <button type="button" class="btn-icon tiny" id="transferPresetLocalDirPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="transferPresetLocalDir" aria-label="Choose local directory…" title="Choose local directory…">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
             <div class="form-row stack-top" id="transferPresetModeRow" style="display:none;">

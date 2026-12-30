@@ -135,3 +135,43 @@ test('cancelling the system folder grant leaves the field untouched', async () =
   assert.equal(input.value, '/home/u');
   assert.deepEqual(calls, [], 'a cancelled grant does not fall through to the browser');
 });
+
+test('append mode adds the picked folder to a separator-joined list', async () => {
+  const { doc, picker, input } = fixture();
+  input.value = '/home/u';
+  await picker.pickLocalDirectory(input, { appendSeparator: ';' });
+  (doc.querySelector('.folder-picker-row') as HTMLButtonElement).click();
+  await flush();
+  (doc.getElementById('folderPickerChooseBtn') as HTMLButtonElement).click();
+  assert.equal(input.value, '/home/u;/home/u/docs');
+});
+
+test('path picking hands the chosen folder to the callback instead of a field', async () => {
+  const { doc, picker } = fixture();
+  const chosen: string[] = [];
+  await picker.pickLocalDirectoryPath('/home/u', path => { chosen.push(path); });
+  (doc.querySelector('.folder-picker-row') as HTMLButtonElement).click();
+  await flush();
+  (doc.getElementById('folderPickerChooseBtn') as HTMLButtonElement).click();
+  assert.deepEqual(chosen, ['/home/u/docs']);
+});
+
+test('path picking on Android hands the granted root to the callback', async () => {
+  const granted = { path: 'content://tree/shared', label: 'Shared', kind: 'saf_tree', read_only: false };
+  const { calls, picker } = fixture({
+    requestAndroidFolder: () => async () => granted,
+  });
+  const chosen: string[] = [];
+  await picker.pickLocalDirectoryPath('/home/u', path => { chosen.push(path); });
+  assert.deepEqual(chosen, [granted.path]);
+  assert.deepEqual(calls, [], 'the in-page picker never opened');
+});
+
+test('cancelling path picking never calls the callback', async () => {
+  const { picker } = fixture({
+    requestAndroidFolder: () => async () => null,
+  });
+  const chosen: string[] = [];
+  await picker.pickLocalDirectoryPath('/home/u', path => { chosen.push(path); });
+  assert.deepEqual(chosen, []);
+});

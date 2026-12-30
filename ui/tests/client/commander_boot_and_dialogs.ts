@@ -888,7 +888,9 @@ export default async function runSuite(ctx: ClientHarness) {
     const rows = Array.from(doc.querySelectorAll('.folder-picker-row'));
     check('local dir picker button opens the folder picker on the local listing',
       !!doc.getElementById('siteLocalDirPickBtn') && !!doc.getElementById('siteOtherLocalDirPickBtn') &&
-      !!doc.getElementById('kudLocalPickBtn') &&
+      !!doc.getElementById('kudLocalPickBtn') && !!doc.getElementById('siteCaCertDirPickBtn') &&
+      !!doc.getElementById('searchPathPickBtn') && !!doc.getElementById('transferPresetLocalDirPickBtn') &&
+      !!doc.getElementById('x2goShareDirsPickBtn') &&
       modal.classList.contains('open') && rows.some(row => row.textContent === 'sub'),
       `${modal.className} rows=${rows.map(row => row.textContent).join(',')}`);
     rows.find(row => row.textContent === 'sub')!.click();

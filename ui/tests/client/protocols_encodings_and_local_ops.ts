@@ -833,9 +833,10 @@ export default async function runSuite(ctx: ClientHarness) {
     await window.closeEditor();
     delete responses['/api/editor/external/sync'];
 
-    // 3. New local-to-local tab quick action (/api/tabs/local).
-    const prevPrompt = window.prompt;
-    window.prompt = () => '/var/backups';
+    // 3. New local-to-local tab quick action (/api/tabs/local), picked not prompted.
+    responses['/api/local/roots'] = { success: true, roots: [
+      { path: '/tmp/slowlocal', label: 'Slow local', kind: 'posix', read_only: false },
+    ] };
     responses['/api/tabs/local'] = {
       success: true,
       tab: { id: 42, name: 'local ↔ backups', is_local: true, connected: true, local_dir: '/work/local', remote_dir: '/var/backups' }
@@ -848,16 +849,49 @@ export default async function runSuite(ctx: ClientHarness) {
       ],
       active_tab: 42,
     };
+    const origInvokeForPicker = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd: string, args: InvokeArgs) => {
+      if (cmd === 'sshboss_invoke' && args && args.envelope && args.envelope.path.startsWith('/api/local/list')) {
+        return { status: 200, payload: { success: true, path: '/tmp/slowlocal', entries: [
+          { name: 'sub', is_dir: true, size: 0, mtime: 0, permissions: 'drwxr-xr-x' },
+          { name: 'a.txt', is_dir: false, size: 1, mtime: 0, permissions: '-rw-r--r--' },
+        ] } };
+      }
+      return origInvokeForPicker(cmd, args);
+    };
     await window.openNewLocalTabPrompt();
-    const localTabCall = calls.filter(c => c.path === '/api/tabs/local').pop();
+    const findPickerRow = () => Array.from(doc.querySelectorAll('.folder-picker-row'))
+      .find(row => row.textContent === 'sub');
+    let pickerRow = findPickerRow();
+    for (let waited = 0; !pickerRow && waited < 3000; waited += 25) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      pickerRow = findPickerRow();
+    }
+    check('new local tab opens the folder picker instead of a text prompt',
+      doc.getElementById('folderPickerModal')!.classList.contains('open') && !!pickerRow,
+      `modal=${doc.getElementById('folderPickerModal')?.className} rows=${doc.querySelectorAll('.folder-picker-row').length} ` +
+      `status=${text('folderPickerStatus')} path=${text('folderPickerPath')}`);
+    pickerRow?.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    doc.getElementById('folderPickerChooseBtn')!.click();
+    let localTabCall = calls.filter(c => c.path === '/api/tabs/local').pop();
+    for (let waited = 0; waited < 3000 && !(localTabCall && window.eval('state.activeTab') === 42); waited += 25) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      localTabCall = calls.filter(c => c.path === '/api/tabs/local').pop();
+    }
+    await wait(60);
     check('openNewLocalTabPrompt posts /api/tabs/local and activates the new dual-local tab',
       !!localTabCall &&
-      JSON.parse(localTabCall.options.body).other_local_dir === '/var/backups' &&
-      window.eval('state.activeTab') === 42);
+      JSON.parse(localTabCall.options.body).other_local_dir === '/tmp/slowlocal' &&
+      window.eval('state.activeTab') === 42,
+      `call=${localTabCall ? localTabCall.options.body : '<none>'} activeTab=${window.eval('state.activeTab')} ` +
+      `modal=${doc.getElementById('folderPickerModal')?.className} path=${text('folderPickerPath')}`);
     // Switch active tab back to SSH tab 1 for Remote Desktop tests.
     responses['/api/status'].active_tab = 1;
     await window.eval('refreshStatus()');
+    window.__TAURI_INTERNALS__.invoke = origInvokeForPicker;
     delete responses['/api/tabs/local'];
+    delete responses['/api/local/roots'];
 
     // 4. RDP opens in SSHBoss without dispatching an external viewer.
     check('Remote desktop selectors expose only the remaining desktop protocols',
@@ -876,6 +910,7 @@ export default async function runSuite(ctx: ClientHarness) {
     window.closeBuiltinRdp();
 
     // 5. Commander Mark menu: select/unselect by mask & compareDirectories.
+    const prevPrompt = window.prompt;
     const previousPaneFilter = responses['/api/pane/filter'];
     responses['/api/pane/filter'] = { success: true, matches: [true, false, false] };
     window.eval(`

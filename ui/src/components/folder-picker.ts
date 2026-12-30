@@ -5,14 +5,16 @@ import type { LocalListResponse, LocalRootEntry } from '../types/api.js';
 
 /**
  * Folder picker for the plain directory text fields (Site Manager local
- * dirs, the Keep-up-to-date local dir), which used to be type-only.
+ * dirs, the Keep-up-to-date local dir, search start folder, X2Go shared
+ * folders), which used to be type-only.
  *
  * Where the shell can grant Android SAF trees, the system picker runs and
  * the granted root's path fills the field. Everywhere else the picker
  * browses through the same local listing API the panes use, so posix,
  * drive, UNC and SAF roots all navigate identically; the chosen folder is
- * written back as the pane-style path the field already stores. The field
- * itself stays editable text.
+ * written back as the pane-style path the field already stores (or handed
+ * to a callback, for flows like the new-local-tab prompt that have no
+ * field). The fields themselves stay editable text.
  */
 export interface FolderPickerDeps {
   doc: Document;
@@ -28,12 +30,19 @@ export interface FolderPickerDeps {
   onError?(message: string): void;
 }
 
+export interface PickDirectoryOptions {
+  /** Append the chosen folder to the field's list instead of replacing it (X2Go shared folders). */
+  appendSeparator?: string;
+}
+
 const SAF_GRANT_SENTINEL = '__sshboss_grant_folder_access__';
 const MODAL_ID = 'folderPickerModal';
 
 export function createFolderPicker(deps: FolderPickerDeps) {
   const { doc, transport, t, openModal, closeModal } = deps;
   let targetInput: HTMLInputElement | null = null;
+  let appendSeparator: string | null = null;
+  let chooseCallback: ((path: string) => void) | null = null;
   let currentPath = '';
   let history: string[] = [];
   let roots: LocalRootEntry[] = [];
@@ -51,12 +60,21 @@ export function createFolderPicker(deps: FolderPickerDeps) {
 
   function commitValue(path: string): void {
     if (!targetInput) return;
-    targetInput.value = path;
+    const existing = targetInput.value.trim();
+    targetInput.value = appendSeparator && existing
+      ? `${existing}${existing.endsWith(appendSeparator) ? '' : appendSeparator}${path}`
+      : path;
     const view = doc.defaultView;
     if (view) {
       targetInput.dispatchEvent(new view.Event('input', { bubbles: true }));
       targetInput.dispatchEvent(new view.Event('change', { bubbles: true }));
     }
+  }
+
+  function resetPickState(): void {
+    targetInput = null;
+    appendSeparator = null;
+    chooseCallback = null;
   }
 
   /* Mirrors the root switcher's containment rules, trimmed to picking. */
@@ -223,9 +241,13 @@ export function createFolderPicker(deps: FolderPickerDeps) {
   }
 
   function choose(): void {
-    if (currentPath) commitValue(currentPath);
+    const callback = chooseCallback;
+    if (currentPath) {
+      if (callback) callback(currentPath);
+      else commitValue(currentPath);
+    }
     closeModal(MODAL_ID);
-    targetInput = null;
+    resetPickState();
   }
 
   function bind(): void {
@@ -236,30 +258,69 @@ export function createFolderPicker(deps: FolderPickerDeps) {
     byId('folderPickerChooseBtn')?.addEventListener('click', choose);
   }
 
-  async function pickLocalDirectory(input: HTMLInputElement): Promise<void> {
-    bind();
-    targetInput = input;
-    const grant = deps.requestAndroidFolder?.() ?? null;
-    if (grant) {
-      // The system picker is authoritative here: a cancellation must not
-      // fall through to the in-page browser.
-      let root: LocalRootEntry | null = null;
-      try {
-        root = await grant();
-      } catch (error) {
-        deps.onError?.(thrownMessage(error));
-      }
-      if (root) commitValue(root.path);
-      targetInput = null;
-      return;
+  /* The granted tree's path, or `null` when the system picker was cancelled. */
+  async function grantPath(grant: () => Promise<LocalRootEntry | null>): Promise<string | null> {
+    try {
+      const root = await grant();
+      return root ? root.path : null;
+    } catch (error) {
+      deps.onError?.(thrownMessage(error));
+      return null;
     }
+  }
+
+  async function openBrowser(initialPath: string): Promise<void> {
     openModal(MODAL_ID);
     setStatus('');
     history = [];
     currentPath = '';
     await loadRoots();
-    await navigate(input.value.trim(), true);
+    await navigate(initialPath.trim(), true);
   }
 
-  return { pickLocalDirectory };
+  async function pickLocalDirectory(
+    input: HTMLInputElement,
+    options?: PickDirectoryOptions,
+  ): Promise<void> {
+    bind();
+    targetInput = input;
+    appendSeparator = options?.appendSeparator ?? null;
+    chooseCallback = null;
+    const grant = deps.requestAndroidFolder?.() ?? null;
+    if (grant) {
+      // The system picker is authoritative here: a cancellation must not
+      // fall through to the in-page browser.
+      const path = await grantPath(grant);
+      if (path) commitValue(path);
+      resetPickState();
+      return;
+    }
+    await openBrowser(input.value);
+  }
+
+  /**
+   * Pick a folder for a caller with no field to fill (the new-local-tab
+   * flow): the callback receives the chosen path; cancelling the picker
+   * never calls it.
+   */
+  async function pickLocalDirectoryPath(
+    initialPath: string,
+    onChoose: (path: string) => void,
+  ): Promise<void> {
+    bind();
+    targetInput = null;
+    appendSeparator = null;
+    chooseCallback = onChoose;
+    const grant = deps.requestAndroidFolder?.() ?? null;
+    if (grant) {
+      const path = await grantPath(grant);
+      const callback = chooseCallback;
+      resetPickState();
+      if (path && callback) callback(path);
+      return;
+    }
+    await openBrowser(initialPath);
+  }
+
+  return { pickLocalDirectory, pickLocalDirectoryPath };
 }
