@@ -98,11 +98,15 @@ test('mobile file actions fit narrow screens and form icon buttons are touch-siz
     'the eight actions flex to the screen width instead of scrolling');
   assert.match(barBlock, /\.mobile-file-actions \.action-btn \{[^}]*flex: 1 1 0/);
   assert.match(barBlock, /\.mobile-file-actions \.action-btn \{[^}]*min-width: 0/);
-  assert.match(barBlock, /\.mobile-file-actions \.action-icon \{ font-size: 20px; \}/);
-  assert.match(css, /@media \(max-width: 480px\) \{\s*\.mobile-file-actions \.action-label \{ display: none; \}/,
-    'labels collapse to icon-only buttons on very narrow screens');
+  assert.match(barBlock, /\.mobile-file-actions \.action-icon \{ font-size: 30px; \}/,
+    'action icons are large in their buttons');
+  assert.match(barBlock, /\.mobile-file-actions \.action-label \{ display: block; font-size: var\(--fs-base\);/,
+    'action labels stay visible with the icons at every width');
+  assert.doesNotMatch(css, /\.mobile-file-actions \.action-label \{ display: none; \}/,
+    'labels are never dropped from the mobile action bar');
   assert.match(css, /\.keyfile-input-row \.btn-icon \{[^}]*min-width: var\(--control-lg\)/);
-  assert.match(css, /\.keyfile-input-row svg \{ width: 20px; height: 20px;/);
+  assert.match(css, /\.keyfile-input-row svg \{ width: calc\(var\(--control-lg\) \* 0\.72\); height: calc\(var\(--control-lg\) \* 0\.72\);/,
+    'form icon buttons scale their glyph with the button');
   assert.match(css, /--control-xs: calc\(24px/);
   assert.match(css, /--control-sm: calc\(28px/);
   assert.match(css, /--control-md: calc\(30px/);
