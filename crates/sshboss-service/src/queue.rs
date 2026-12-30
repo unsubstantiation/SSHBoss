@@ -796,7 +796,7 @@ fn delete_snapshotted_local_tree(
 ) -> Result<(), String> {
     let mut ordered: Vec<&LocalTreeChildSnapshot> = children.iter().collect();
     ordered.sort_by(|a, b| b.rel.len().cmp(&a.rel.len()).then_with(|| b.rel.cmp(&a.rel)));
-    for child in ordered {
+    for child in &ordered {
         let path = local.join(&child.rel);
         let after = std::fs::symlink_metadata(&path)
             .map_err(|e| format!("Move incomplete: destination was uploaded, but local source '{}' could not be verified before deletion: {e}", path.display()))?;
