@@ -105,7 +105,7 @@ async function run() {
       check('Spanish selected', doc.documentElement.lang === 'es');
       check('translated title', doc.querySelector('title').textContent.includes('Transferencia segura'));
       check('translated ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panel local');
-      check('translated toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nueva sesión');
+      check('translated menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === 'Nueva sesión');
       check('vault gate static text is translated after parsing',
         doc.querySelector('#vaultGateTitle').textContent === 'Desbloquear el almacén de SSHBoss' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'Contraseña del almacén' &&
@@ -155,7 +155,7 @@ async function run() {
       check('French selected', doc.documentElement.lang === 'fr');
       check('French title', doc.querySelector('title').textContent.includes('Transfert de fichiers sécurisé'));
       check('French ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Panneau local');
-      check('French toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Nouvelle session');
+      check('French menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === 'Nouvelle session');
       check('French vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'Déverrouiller le coffre SSHBoss' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'Mot de passe du coffre');
@@ -183,7 +183,7 @@ async function run() {
       check('Japanese selected', doc.documentElement.lang === 'ja');
       check('Japanese title', doc.querySelector('title').textContent.includes('安全なファイル転送'));
       check('Japanese ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'ローカルパネル');
-      check('Japanese toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === '新しいセッション');
+      check('Japanese menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === '新しいセッション');
       check('Japanese vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'SSHBoss ボルトのロックを解除' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'ボルトパスワード');
@@ -210,7 +210,7 @@ async function run() {
       check('Simplified Chinese selected', doc.documentElement.lang === 'zh');
       check('Simplified Chinese title', doc.querySelector('title').textContent.includes('安全文件传输'));
       check('Simplified Chinese ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === '本地面板');
-      check('Simplified Chinese toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === '新建会话');
+      check('Simplified Chinese menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === '新建会话');
       check('Simplified Chinese vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === '解锁 SSHBoss 保管库' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === '保管库密码');
@@ -237,7 +237,7 @@ async function run() {
       check('Ukrainian selected', doc.documentElement.lang === 'uk');
       check('Ukrainian title', doc.querySelector('title').textContent.includes('безпечне передавання файлів'));
       check('Ukrainian ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'Локальна панель');
-      check('Ukrainian toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'Новий сеанс');
+      check('Ukrainian menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === 'Новий сеанс');
       check('Ukrainian vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'Розблокувати сховище SSHBoss' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'Пароль сховища');
@@ -264,7 +264,7 @@ async function run() {
       check('Korean selected', doc.documentElement.lang === 'ko');
       check('Korean title', doc.querySelector('title').textContent.includes('안전한 파일 전송'));
       check('Korean ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === '로컬 패널');
-      check('Korean toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === '새 세션');
+      check('Korean menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === '새 세션');
       check('Korean vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'SSHBoss 보관함 잠금 해제' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === '보관함 비밀번호');
@@ -291,7 +291,7 @@ async function run() {
       check('Thai selected', doc.documentElement.lang === 'th');
       check('Thai title', doc.querySelector('title').textContent.includes('การถ่ายโอนไฟล์อย่างปลอดภัย'));
       check('Thai ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'แผงในเครื่อง');
-      check('Thai toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'เซสชันใหม่');
+      check('Thai menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === 'เซสชันใหม่');
       check('Thai vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'ปลดล็อกห้องนิรภัย SSHBoss' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'รหัสผ่านห้องนิรภัย');
@@ -318,7 +318,7 @@ async function run() {
       check('Hindi selected', doc.documentElement.lang === 'hi');
       check('Hindi title', doc.querySelector('title').textContent.includes('सुरक्षित फ़ाइल ट्रांसफ़र'));
       check('Hindi ARIA', doc.querySelector('#localPane').getAttribute('aria-label') === 'स्थानीय पैनल');
-      check('Hindi toolbar', doc.querySelector('[data-click-action="shell-new-session"] .tool-label').textContent === 'नया सेशन');
+      check('Hindi menu', doc.querySelector('[data-menu-action="new-session"]').textContent.replace('Ctrl+N', '').trim() === 'नया सेशन');
       check('Hindi vault gate labels',
         doc.querySelector('#vaultGateTitle').textContent === 'SSHBoss वॉल्ट अनलॉक करें' &&
         doc.querySelector('label[for="vaultPassword"]').textContent === 'वॉल्ट पासवर्ड');

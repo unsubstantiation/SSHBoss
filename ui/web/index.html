@@ -21,7 +21,6 @@
         <div class="menu-dropdown" id="tabsMenu" role="menu">
           <div class="menu-section-title">Sessions</div>
           <button role="menuitem" data-menu-action="new-session">New session <span class="shortcut">Ctrl+N</span></button>
-          <button role="menuitem" data-menu-action="new-local-tab">New local tab...</button>
           <button role="menuitem" data-menu-action="reconnect-session">Reconnect</button>
           <button role="menuitem" data-menu-action="disconnect-session">Close current session <span class="shortcut">F10</span></button>
           <div class="menu-separator"></div>
@@ -40,23 +39,12 @@
         <button type="button" class="menu-item" aria-haspopup="true" aria-expanded="false"
                 data-toggle-menu="localMenu">Local</button>
         <div class="menu-dropdown" id="localMenu" role="menu">
-          <div class="menu-section-title">Navigation</div>
-          <button role="menuitem" data-menu-action="local-go-to-directory">Go to directory <span class="shortcut">Ctrl+L</span></button>
-          <button role="menuitem" data-menu-action="local-parent-directory">Parent directory <span class="shortcut">Backspace</span></button>
-          <button role="menuitem" data-menu-action="local-refresh">Refresh</button>
-          <div class="menu-separator"></div>
           <div class="menu-section-title">Local Items</div>
-          <button role="menuitem" data-menu-action="local-new-file">New file <span class="shortcut">Shift+F4</span></button>
-          <button role="menuitem" data-menu-action="local-new-directory">New directory <span class="shortcut">F7</span></button>
           <button role="menuitem" data-menu-action="local-rename">Rename <span class="shortcut">F2</span></button>
           <button role="menuitem" data-menu-action="local-duplicate">Duplicate…</button>
           <button role="menuitem" data-menu-action="local-properties">Properties / rights <span class="shortcut">F9</span></button>
           <button role="menuitem" data-menu-action="local-create-link">Create symbolic link</button>
           <button role="menuitem" data-menu-action="local-delete">Delete <span class="shortcut">F8</span></button>
-          <div class="menu-separator"></div>
-          <div class="menu-section-title">Bookmarks</div>
-          <button role="menuitem" data-menu-action="local-add-bookmark">Bookmark this directory...</button>
-          <button role="menuitem" data-menu-action="local-open-bookmarks">Bookmarks...</button>
         </div>
       </div>
 
@@ -64,27 +52,12 @@
         <button type="button" class="menu-item" aria-haspopup="true" aria-expanded="false"
                 data-toggle-menu="remoteMenu">Remote</button>
         <div class="menu-dropdown" id="remoteMenu" role="menu">
-          <div class="menu-section-title">Navigation</div>
-          <button role="menuitem" data-menu-action="remote-go-to-directory">Go to directory <span class="shortcut">Ctrl+R</span></button>
-          <button role="menuitem" data-menu-action="remote-parent-directory">Parent directory</button>
-          <button role="menuitem" data-menu-action="remote-refresh">Refresh</button>
-          <div class="menu-separator"></div>
           <div class="menu-section-title">Remote Items</div>
-          <button role="menuitem" data-menu-action="remote-new-file">New file <span class="shortcut">Shift+F4</span></button>
-          <button role="menuitem" data-menu-action="remote-new-directory">New directory <span class="shortcut">F7</span></button>
-          <button role="menuitem" data-menu-action="remote-edit">Edit</button>
           <button role="menuitem" data-menu-action="remote-rename">Rename <span class="shortcut">F2</span></button>
           <button role="menuitem" data-menu-action="remote-duplicate">Duplicate…</button>
           <button role="menuitem" data-menu-action="remote-properties">Change rights <span class="shortcut">F9</span></button>
           <button role="menuitem" data-menu-action="remote-create-link">Create symbolic link</button>
           <button role="menuitem" data-menu-action="remote-delete">Delete <span class="shortcut">F8</span></button>
-          <div class="menu-separator"></div>
-          <div class="menu-section-title">Bookmarks &amp; Protocol</div>
-          <button role="menuitem" data-menu-action="remote-add-bookmark">Bookmark this directory...</button>
-          <button role="menuitem" data-menu-action="remote-open-bookmarks">Bookmarks...</button>
-          <button role="menuitem" data-menu-action="remote-copy-to-server">Copy to another server... <span class="shortcut">F5</span></button>
-          <button role="menuitem" id="s3VersionsMenuItem" data-menu-action="open-s3-versions">S3 object versions...</button>
-          <button role="menuitem" id="davToolsMenuItem" data-menu-action="open-webdav-tools">WebDAV locks and properties...</button>
         </div>
       </div>
 
@@ -94,20 +67,9 @@
         <div class="menu-dropdown" id="filesMenu" role="menu">
           <div class="menu-section-title">Open &amp; Transfer</div>
           <button role="menuitem" data-menu-action="view-selection">View <span class="shortcut">F3</span></button>
-          <button role="menuitem" data-menu-action="edit-selection">Edit <span class="shortcut">F4</span></button>
-          <button role="menuitem" data-menu-action="copy-to-other-pane">Copy to other panel <span class="shortcut">F5</span></button>
-          <button role="menuitem" data-menu-action="move-to-other-pane">Move to other panel <span class="shortcut">F6</span></button>
           <button role="menuitem" id="androidShareMenuItem" hidden data-menu-action="share-selection">Share files…</button>
           <div class="menu-separator"></div>
-          <div class="menu-section-title">Manage</div>
-          <button role="menuitem" data-menu-action="focused-new-file">New file <span class="shortcut">Shift+F4</span></button>
-          <button role="menuitem" data-menu-action="focused-new-directory">New directory <span class="shortcut">F7</span></button>
-          <button role="menuitem" data-menu-action="focused-rename">Rename <span class="shortcut">F2</span></button>
-          <button role="menuitem" data-menu-action="focused-duplicate">Duplicate…</button>
-          <button role="menuitem" data-menu-action="focused-delete">Delete <span class="shortcut">F8</span></button>
-          <div class="menu-separator"></div>
           <div class="menu-section-title">Inspect</div>
-          <button role="menuitem" data-menu-action="focused-properties">Properties / rights <span class="shortcut">F9</span></button>
           <button role="menuitem" data-menu-action="open-properties">Properties</button>
           <button role="menuitem" data-menu-action="calculate-checksum">Calculate checksum</button>
         </div>
@@ -118,14 +80,11 @@
                 data-toggle-menu="markMenu">Mark</button>
         <div class="menu-dropdown" id="markMenu" role="menu">
           <div class="menu-section-title">Selection</div>
-          <button role="menuitem" data-menu-action="select-all">Select all <span class="shortcut">Ctrl+A</span></button>
-          <button role="menuitem" data-menu-action="clear-selection">Clear selection</button>
           <button role="menuitem" data-menu-action="invert-selection">Invert selection</button>
           <button role="menuitem" data-menu-action="select-by-mask">Select files... <span class="shortcut">+</span></button>
           <button role="menuitem" data-menu-action="unselect-by-mask">Unselect files... <span class="shortcut">-</span></button>
           <div class="menu-separator"></div>
           <div class="menu-section-title">Comparison</div>
-          <button role="menuitem" data-menu-action="compare-directories">Compare directories <span class="shortcut">Shift+F2</span></button>
           <button role="menuitem" data-menu-action="compare-directories-options">Compare directories options...</button>
         </div>
       </div>
@@ -135,7 +94,6 @@
                 data-toggle-menu="commandsMenu">Commands</button>
         <div class="menu-dropdown" id="commandsMenu" role="menu">
           <div class="menu-section-title">Sync &amp; Search</div>
-          <button role="menuitem" data-menu-action="synchronize-directories">Synchronize directories</button>
           <button role="menuitem" data-menu-action="keep-directory-up-to-date">Keep remote directory up to date</button>
           <button role="menuitem" data-menu-action="find-files">Find files</button>
           <button role="menuitem" data-menu-action="custom-commands">Custom commands...</button>
@@ -143,7 +101,6 @@
           <div class="menu-section-title">Shell, Desktop &amp; Telemetry</div>
           <button role="menuitem" data-menu-action="open-terminal">Open remote terminal</button>
           <button role="menuitem" data-menu-action="open-mosh-terminal">Open Mosh terminal…</button>
-          <button role="menuitem" data-menu-action="open-command-console">SSHBoss command console</button>
           <button role="menuitem" id="serverMonitorMenuItem" data-menu-action="open-server-monitor">Server monitor</button>
           <button role="menuitem" data-menu-action="open-remote-desktop">Remote desktop (RDP)…</button>
           <div class="menu-separator"></div>
@@ -159,16 +116,10 @@
                 data-toggle-menu="optionsMenu">Options</button>
         <div class="menu-dropdown" id="optionsMenu" role="menu">
           <div class="menu-section-title">Layout &amp; View</div>
-          <button role="menuitem" data-menu-action="toggle-single-panel">Toggle single-panel view</button>
-          <button role="menuitem" data-menu-action="toggle-synchronized-browsing">Toggle synchronized browsing</button>
-          <button id="hiddenFilesMenuItem" role="menuitem" data-menu-action="toggle-hidden-files"><span id="hiddenFilesMenuLabel">Hide hidden files</span> <span class="shortcut">Ctrl+H</span></button>
-          <button role="menuitem" data-menu-action="toggle-bottom-panel">Toggle bottom panel</button>
           <button id="themeToggleMenuItem" role="menuitem" data-menu-action="toggle-theme">Switch to light theme</button>
           <button id="uiScaleMenuItem" role="menuitem" data-menu-action="cycle-ui-scale"></button>
           <div class="menu-separator"></div>
           <div class="menu-section-title">Panels &amp; Settings</div>
-          <button role="menuitem" data-menu-action="open-transfer-queue">Transfer queue</button>
-          <button role="menuitem" data-menu-action="open-logs">Logs</button>
           <button role="menuitem" data-menu-action="open-xml-log">XML action log...</button>
           <button role="menuitem" data-menu-action="open-transfer-settings">Transfer settings...</button>
           <button role="menuitem" data-menu-action="open-preferences">Preferences...</button>
@@ -195,13 +146,6 @@
       <div class="menu-bar-right">
         <button type="button" class="action-center-launch" data-click-action="shell-action-center" aria-label="Browse all actions" title="Browse all actions"><span aria-hidden="true">⌕</span><span>Actions</span><kbd>Ctrl+Shift+P</kbd></button>
         <div id="statusBadge" class="badge-disconnected" role="status" aria-live="polite">Disconnected</div>
-        <button type="button" class="btn-icon tiny chrome-icon-btn" data-click-action="shell-host-keys" title="SSH host keys…" aria-label="SSH host keys">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5.5" cy="8.5" r="3"/><path d="M8 8.5h6.5M12 8.5v2.5M14 8.5v2"/></svg>
-        </button>
-        <button type="button" class="btn-icon tiny chrome-icon-btn" data-click-action="shell-preferences" title="Preferences" aria-label="Preferences">
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="2.3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
-        </button>
-        <button type="button" class="btn-icon tiny chrome-icon-btn" id="themeToggleBtn" data-click-action="shell-toggle-theme" title="Toggle theme" aria-label="Toggle theme">◐</button>
         <label class="language-control" title="Language">
           <select id="languageSelect" aria-label="Language" data-change-action="language-select">
             <option value="">System default</option>
@@ -213,61 +157,12 @@
     <div class="workspace-bar">
       <div class="tabs-bar" aria-label="Open sessions">
         <div id="tabStrip" class="tab-strip" role="tablist"></div>
-        <span id="emptyTabHint" class="empty-tab-hint" data-click-action="shell-new-session">No active session</span>
+        <span id="emptyTabHint" class="empty-tab-hint">No active session</span>
         <button type="button" class="tab-new" title="Open another session" aria-label="Open another session" data-click-action="shell-new-tab">+</button>
         <button type="button" class="tab-local-btn" title="New local tab..." aria-label="New local tab..." data-click-action="shell-new-local-tab">⇄</button>
       </div>
 
       <div class="app-toolbar" role="toolbar" aria-label="Quick actions">
-        <div class="toolbar-cluster">
-          <button class="toolbar-button primary" data-click-action="shell-new-session" title="Open the session manager">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg><span class="tool-label">New session</span>
-          </button>
-          <button class="toolbar-button icon-compact" data-click-action="shell-reconnect" title="Reconnect the active session" aria-label="Reconnect">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg><span class="tool-label sr-compact">Reconnect</span>
-          </button>
-          <button class="toolbar-button icon-compact" data-click-action="shell-workspaces" title="Manage workspaces" aria-label="Workspaces">
-            <svg class="tool-svg" viewBox="0 0 16 16"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/></svg><span class="tool-label sr-compact">Workspaces</span>
-          </button>
-          <button class="toolbar-button icon-compact" data-click-action="shell-session-url" title="Generate session URL..." aria-label="Session URL">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M6.5 9.5l3-3M5.5 11.5l-1.3 1.3a2.2 2.2 0 0 1-3.1-3.1L2.4 8.4M10.5 4.5l1.3-1.3a2.2 2.2 0 0 1 3.1 3.1l-1.3 1.3"/></svg><span class="tool-label sr-compact">Session URL</span>
-          </button>
-        </div>
-        <div class="toolbar-divider" aria-hidden="true"></div>
-        <div class="toolbar-cluster">
-          <button class="toolbar-button icon-compact" data-click-action="shell-compare-options" title="Compare directories options..." aria-label="Compare directories">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M3 5.5h10M3 10.5h10M10 3l-4 10"/></svg><span class="tool-label sr-compact">Compare</span>
-          </button>
-          <button class="toolbar-button" data-click-action="shell-synchronize" title="Synchronize the current directories">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M2.5 5.5h11M10.5 2.5l3 3-3 3M13.5 10.5h-11M5.5 7.5l-3 3 3 3"/></svg><span class="tool-label">Synchronize</span>
-          </button>
-          <button class="toolbar-button icon-compact" data-click-action="shell-keep-up-to-date" title="Keep remote directory up to date" aria-label="Keep remote directory up to date">
-            <svg class="tool-svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.5"/></svg><span class="tool-label sr-compact">Keep up to date</span>
-          </button>
-          <button class="toolbar-button" data-click-action="shell-search" title="Find remote files">
-            <svg class="tool-svg" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.3 3.3"/></svg><span class="tool-label">Find</span>
-          </button>
-        </div>
-        <div class="toolbar-divider" aria-hidden="true"></div>
-        <div class="toolbar-cluster">
-          <button class="toolbar-button tertiary" data-click-action="shell-terminal" title="Open a terminal on the remote server">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M3 4.5l3.5 3.5L3 11.5M8 11.5h5"/></svg><span class="tool-label">Terminal</span>
-          </button>
-          <button class="toolbar-button" data-click-action="shell-remote-desktop" title="Open remote desktop (RDP via SSH)" id="remoteDesktopToolbarBtn">
-            <svg class="tool-svg" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="8.5" rx="1.2"/><path d="M5.5 13.5h5M8 11v2.5"/></svg><span class="tool-label">Desktop</span>
-          </button>
-          <button class="toolbar-button" data-click-action="shell-server-monitor" id="serverMonitorToolbarBtn" title="Monitor CPU, memory, disks and GPUs across SSH servers">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M2 12.5h12M4 10V7M7.5 10V4M11 10V5.5"/></svg><span class="tool-label">Monitor</span>
-          </button>
-          <button class="toolbar-button" id="installVaultKeyBtn" hidden data-click-action="shell-install-vault-key"
-                  title="Install a vault SSH key on this server" aria-label="Install a vault SSH key on this server">
-            <svg class="tool-svg" viewBox="0 0 16 16"><circle cx="4.6" cy="8" r="2.6"/><path d="M7.2 8H14M11.4 8v2.5M13.4 8v1.9"/></svg><span class="tool-label">Install key</span>
-          </button>
-          <button class="toolbar-button icon-compact" data-click-action="shell-custom-commands" title="Custom commands" aria-label="Custom commands">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M9 2L4 9h4l-1 5 5-7H8z"/></svg><span class="tool-label sr-compact">Custom commands</span>
-          </button>
-        </div>
-        <div class="toolbar-divider" aria-hidden="true"></div>
         <div class="toolbar-cluster">
           <button class="toolbar-button icon-compact" id="syncBrowseBtn"
                   title="Synchronized browsing is off: each pane browses on its own"
@@ -280,9 +175,6 @@
           </button>
           <button class="toolbar-button icon-compact" id="explorerModeBtn" data-click-action="shell-toggle-explorer" title="Toggle single-panel view" aria-label="Single-panel">
             <svg class="tool-svg" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M7 3v10"/></svg><span class="tool-label sr-compact">Single-panel</span>
-          </button>
-          <button class="toolbar-button" data-click-action="shell-transfer-settings" title="Transfer settings">
-            <svg class="tool-svg" viewBox="0 0 16 16"><path d="M2.5 5h11M2.5 11h11"/><circle cx="5.5" cy="5" r="1.6"/><circle cx="10.5" cy="11" r="1.6"/></svg><span class="tool-label">Transfers</span>
           </button>
         </div>
       </div>
@@ -355,11 +247,6 @@
         <span id="localSummary" class="pane-summary">No files</span>
         <div class="pane-footer-controls">
           <input type="search" id="localFilterInput" class="pane-filter-input" placeholder="Filter…" aria-label="Filter local files" data-input-action="filter-local-pane">
-          <span class="pane-actions">
-            <button class="btn tiny" data-click-action="local-select-by-mask" title="Select files...">Select</button>
-            <button class="btn tiny" data-click-action="local-properties" title="Properties">Properties</button>
-            <button class="btn tiny" data-click-action="local-checksum" title="Calculate checksum">Hash</button>
-          </span>
         </div>
       </div>
     </div>
@@ -434,9 +321,8 @@
             <div class="remote-hub-header">
               <div>
                 <div class="remote-hub-title">Connect Remote Session</div>
-                <div class="hint">Enter a host or session URL below, pick a saved site, or open Site Manager.</div>
+                <div class="hint">Enter a host or session URL below, or pick a saved site.</div>
               </div>
-              <button type="button" class="btn tiny" data-click-action="shell-new-session">Site Manager</button>
             </div>
             <div class="quick-connect-grid" data-enter-action="quick-connect">
               <select id="quickProtocol" class="select-field" aria-label="Protocol" data-change-action="quick-protocol">
@@ -457,12 +343,6 @@
               <div class="field-group-label">Saved sessions</div>
               <div id="quickConnectSites" class="quick-sites-grid"></div>
             </div>
-            <div class="remote-hub-actions">
-              <button type="button" class="btn tiny" data-click-action="remote-open-session-url">Open session URL...</button>
-              <button type="button" class="btn tiny" data-click-action="remote-import-sessions">Import sessions...</button>
-              <button type="button" class="btn tiny" data-click-action="shell-workspaces">Manage workspaces...</button>
-              <button type="button" class="btn tiny" data-click-action="shell-new-local-tab">New local tab...</button>
-            </div>
           </div>
         </div>
       </div>
@@ -470,11 +350,6 @@
         <span id="remoteSummary" class="pane-summary">Not connected</span>
         <div class="pane-footer-controls">
           <input type="search" id="remoteFilterInput" class="pane-filter-input" placeholder="Filter…" aria-label="Filter remote files" data-input-action="filter-remote-pane">
-          <span class="pane-actions">
-            <button class="btn tiny" data-click-action="remote-select-by-mask" title="Select files...">Select</button>
-            <button class="btn tiny" data-click-action="remote-properties" title="Properties">Properties</button>
-            <button class="btn tiny" data-click-action="remote-checksum" title="Calculate checksum">Hash</button>
-          </span>
         </div>
       </div>
     </div>
@@ -501,7 +376,6 @@
         <button class="btn tiny" data-click-action="log-open-xml">XML action log...</button>
       </div>
       <div class="queue-controls" id="cliControlsGroup" hidden>
-        <button class="btn tiny" type="button" data-click-action="shell-terminal">Open remote terminal</button>
         <button class="btn tiny" type="button" data-click-action="cli-clear-console">Clear</button>
       </div>
       <div class="dock-size-controls">

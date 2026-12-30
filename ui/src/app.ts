@@ -4413,7 +4413,8 @@ function mountServerMonitor() {
     },
     onClose: () => {
       closeModal('serverMonitorModal');
-      $('serverMonitorToolbarBtn').focus();
+      const monitorBtn = $('serverMonitorToolbarBtn');
+      if (monitorBtn) monitorBtn.focus();
     },
     onError: message => toastError(message, t('The monitoring request failed.')),
     onNotice: (message, tone) => toast(message, tone === 'warn'),

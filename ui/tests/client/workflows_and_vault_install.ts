@@ -1202,11 +1202,10 @@ export default async function runSuite(ctx: ClientHarness) {
       mainChildren[0] === 'localPane' &&
       mainChildren[1].includes('commander-actions') &&
       mainChildren[2] === 'remotePane');
-    check('menu-bar-right hosts statusBadge, themeToggleBtn, and languageSelect without duplicate toolbar brand',
+    check('menu-bar-right hosts statusBadge and languageSelect',
       !!doc.querySelector('.menu-bar-right #statusBadge') &&
-      !!doc.querySelector('.menu-bar-right #themeToggleBtn') &&
       !!doc.querySelector('.menu-bar-right #languageSelect') &&
-      doc.querySelectorAll('.app-toolbar .toolbar-cluster').length === 4);
+      doc.querySelectorAll('.app-toolbar .toolbar-cluster').length === 1);
 
     window.toggleExplorerMode();
     check('explorerModeBtn reflects active single-panel state and clears when exiting explorer mode',
@@ -1676,7 +1675,7 @@ export default async function runSuite(ctx: ClientHarness) {
   {
     const KEY = 'vaultkey://0123456789abcdef0123456789abcdef';
     const LABEL = 'work-laptop-key';
-    const installButton = doc.getElementById('installVaultKeyBtn');
+    const installButton = doc.getElementById('installVaultKeyMenuItem');
     /* A success toast is the #toast box; only an error goes to the log panel,
      * so the two are read from the two places they are actually written. */
     const toastText = () => doc.getElementById('toast').textContent;
@@ -1705,29 +1704,28 @@ export default async function runSuite(ctx: ClientHarness) {
       return !!choice;
     };
 
-    check('the install-key button is a toolbar button the markup starts hidden',
-      !!installButton && installButton.classList.contains('toolbar-button') &&
-        /id="installVaultKeyBtn"\s+hidden/.test(html), String(!!installButton));
+    check('the install-key menu item is hidden in the markup by default',
+      !!installButton && /id="installVaultKeyMenuItem" hidden/.test(html), String(!!installButton));
 
     responses['/api/status'] = statusWith(Object.assign({}, baseTab, { site: 'prod' }));
     await window.refreshStatus();
-    check('the install-key button is offered for a connected SSH-family session',
+    check('the install-key menu item is offered for a connected SSH-family session',
       !!installButton && installButton.hidden === false, String(installButton && installButton.hidden));
 
     responses['/api/status'] = statusWith(Object.assign({}, baseTab,
       { session: Object.assign({}, baseTab.session, { protocol: 'ftp' }) }));
     await window.refreshStatus();
-    check('the install-key button is hidden for a session with no channel to run copyid',
+    check('the install-key menu item is hidden for a session with no channel to run copyid',
       installButton.hidden === true, String(installButton.hidden));
 
     responses['/api/status'] = statusWith(Object.assign({}, baseTab, { connected: false }));
     await window.refreshStatus();
-    check('the install-key button is hidden while the session is not connected',
+    check('the install-key menu item is hidden while the session is not connected',
       installButton.hidden === true, String(installButton.hidden));
 
     responses['/api/status'] = statusWith(Object.assign({}, baseTab, { is_local: true }));
     await window.refreshStatus();
-    check('the install-key button is hidden for a local-to-local tab',
+    check('the install-key menu item is hidden for a local-to-local tab',
       installButton.hidden === true, String(installButton.hidden));
 
     /* The refusal is the page's own, before anything is asked of the server. */
@@ -1741,7 +1739,7 @@ export default async function runSuite(ctx: ClientHarness) {
 
     responses['/api/status'] = statusWith(Object.assign({}, baseTab, { site: 'prod' }));
     await window.refreshStatus();
-    check('the install-key button returns for a connected SSH session',
+    check('the install-key menu item returns for a connected SSH session',
       installButton.hidden === false, String(installButton.hidden));
 
     /* Declining the question reaches neither the server nor the store. */
