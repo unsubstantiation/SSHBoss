@@ -1352,7 +1352,7 @@ test('the shared page has no static inline event attributes and registers every 
     'menu commands are not encoded in inline handlers');
   const menuActions = [...doc.querySelectorAll('[data-menu-action]')]
     .map(element => element.getAttribute('data-menu-action'));
-  assert.equal(menuActions.length, 88, 'the menu action inventory stays complete');
+  assert.equal(menuActions.length, 49, 'the deduplicated menu action inventory stays complete');
   for (const action of new Set(menuActions)) {
     assert.ok(appTs.includes(`'${action}':`), `menu action ${action} has a registered callback`);
   }

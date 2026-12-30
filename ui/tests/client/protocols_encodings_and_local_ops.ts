@@ -984,9 +984,9 @@ export default async function runSuite(ctx: ClientHarness) {
 
     window.toggleHiddenFiles();
     const afterHideNames = Array.from(doc.querySelectorAll('#localFileList tr')).map(r => r.dataset.name);
-    check('toggleHiddenFiles hides dotfiles, updates menu label, and prunes hidden selection',
+    check('toggleHiddenFiles hides dotfiles, updates toolbar toggle, and prunes hidden selection',
       !afterHideNames.includes('.env') &&
-      doc.getElementById('hiddenFilesMenuLabel').textContent === 'Show hidden files' &&
+      doc.getElementById('hiddenFilesToolbarBtn').getAttribute('aria-pressed') === 'false' &&
       !window.eval('state.local.selection.has(".env")'));
     window.toggleHiddenFiles();
 
