@@ -1094,6 +1094,7 @@ impl ScriptInterpreter {
                             .insert("s3_protocol".to_string(), "1".to_string());
                         ProtocolScheme::S3
                     }
+                    "telnet" => ProtocolScheme::Telnet,
                     _ => {
                         let h = self.trp(
                             "Unsupported protocol '{protocol}'.",

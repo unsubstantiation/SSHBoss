@@ -1133,6 +1133,9 @@ impl CommanderService {
         let Some(session) = tab.remote.as_ref() else {
             return api_error(400, "Not connected");
         };
+        if session.telnet_session().is_some() {
+            return api_error(400, "Mosh needs an SSH connection; a Telnet session has none.");
+        }
         let Some(ssh) = session.ssh_connection() else {
             return api_error(
                 501,
@@ -1187,15 +1190,54 @@ impl CommanderService {
         let tab = match self.connected_remote_tab(&body) { Ok(tab) => tab, Err(reply) => return reply };
         let id = tab.id;
         let session = match tab.remote.as_ref() { Some(session) => session, None => return api_error(400, "Not connected") };
-        let ssh = match session.ssh_connection() {
-            Some(ssh) => ssh.clone(),
-            // A terminal is an SSH shell; FTP, WebDAV and S3 have none, and
-            // saying so is better than opening a window that cannot work.
-            None => return api_error(501, "This connection has no SSH shell; open an SSH or SFTP session for a terminal."),
-        };
         let cols = body.get("cols").and_then(Value::as_u64).unwrap_or(100) as u32;
         let rows = body.get("rows").and_then(Value::as_u64).unwrap_or(30) as u32;
         let force_ssh = flag_field(&body, "force_ssh");
+        // A Telnet tab's terminal is the session itself: there is no SSH shell
+        // to open one over, and nothing to check or install on the far end.
+        // Mosh (an SSH session over UDP) has nothing to run on.
+        if let Some(telnet) = session.telnet_session() {
+            let wants_mosh = !force_ssh && body.get("mosh").and_then(Value::as_bool)
+                .unwrap_or_else(|| tab.spec.as_ref()
+                    .and_then(|s| s.raw_fields.get("mosh"))
+                    .is_some_and(|v| v == "1"));
+            if wants_mosh {
+                return api_error(400, "Mosh needs an SSH connection; a Telnet session has none.");
+            }
+            let terminal_id = self.state.lock().expect("state mutex").terminals.allocate_id();
+            return match terminal_bridge::EmbeddedTerminal::open_over_telnet(
+                terminal_id.clone(),
+                id,
+                telnet,
+                cols,
+                rows,
+            )
+            .await
+            {
+                Ok(terminal) => {
+                    let (cols, rows) = terminal.dimensions();
+                    self.state.lock().expect("state mutex").terminals.insert(terminal);
+                    ApiReply {
+                        status: 200,
+                        payload: json!({
+                            "success": true,
+                            "terminal": terminal_id,
+                            "transport": "telnet",
+                            "cols": cols,
+                            "rows": rows,
+                        }),
+                    }
+                }
+                Err(error) => api_error(400, error),
+            };
+        }
+        let ssh = match session.ssh_connection() {
+            Some(ssh) => ssh.clone(),
+            // A terminal is an SSH shell or a Telnet stream; FTP, WebDAV and S3
+            // have neither, and saying so is better than opening a window that
+            // cannot work.
+            None => return api_error(501, "This connection has no SSH shell; open an SSH or SFTP session for a terminal."),
+        };
         let tab_mosh = tab
             .spec
             .as_ref()

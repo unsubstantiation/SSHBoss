@@ -18,7 +18,7 @@ export interface ForegroundTransferTask {
   bytes_total?: number | null;
 }
 
-export type ForegroundTerminalKind = 'terminal' | 'mosh' | null;
+export type ForegroundTerminalKind = 'terminal' | 'mosh' | 'telnet' | null;
 
 type ForegroundMode = 'none' | 'transfers' | 'terminal';
 

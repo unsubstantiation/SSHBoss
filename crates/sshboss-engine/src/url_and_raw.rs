@@ -216,7 +216,7 @@ fn percent_decode_component(input: &str, context: &str) -> Result<String, String
 }
 
 /// Strictly parses a session URL (`sftp://`, `ssh://`, `scp://`, `ftp://`, `ftps://`, `ftpes://`,
-/// `dav://`, `davs://`, `http://`, `https://`, `webdav://`, `webdavs://`, `s3://`).
+/// `dav://`, `davs://`, `http://`, `https://`, `webdav://`, `webdavs://`, `s3://`, `rdp://`, `x2go://`, `telnet://`).
 pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
     if url.contains('?') || url.contains('#') {
         return Err(
@@ -251,8 +251,9 @@ pub fn parse_site_url(url: &str) -> Result<ParsedSiteSpec, String> {
         }
         "rdp" => (ProtocolScheme::Rdp, 3389u16),
         "x2go" => (ProtocolScheme::X2Go, 22u16),
+        "telnet" => (ProtocolScheme::Telnet, 23u16),
         _ => {
-            return Err("Unsupported URL protocol scheme (expected sftp, scp, ftp, ftps, ftpes, http, https, dav, davs, webdav, webdavs, s3, rdp or x2go).".to_string());
+            return Err("Unsupported URL protocol scheme (expected sftp, scp, ftp, ftps, ftpes, http, https, dav, davs, webdav, webdavs, s3, rdp, x2go or telnet).".to_string());
         }
     };
 

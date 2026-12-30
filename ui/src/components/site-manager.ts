@@ -175,6 +175,8 @@ export interface SiteManagerDeps {
   loadRemote(path: string): Promise<unknown>;
   loadTransferPresets(): Promise<unknown>;
   openRemoteDesktop(tabId: number | string): unknown;
+  /** Opens the remote terminal of the active tab (a Telnet tab's only view). */
+  openTerminal(): unknown;
   showHostKeyChallenge(challenge: Record<string, unknown>): void;
   apiGet<T = Record<string, unknown>>(path: string): Promise<T>;
   apiPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<T>;
@@ -188,7 +190,7 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
     $, t, state, activeTab, canInstallVaultKey, openModal,
     closeModal, toast, errorMessage, addClientLog, switchTab,
     renderRemoteEmptyHub, refreshStatus, refreshLogs, loadLocal,
-    loadRemote, loadTransferPresets, openRemoteDesktop,
+    loadRemote, loadTransferPresets, openRemoteDesktop, openTerminal,
     showHostKeyChallenge, apiGet, apiPost,
   } = deps;
   const toastError = makeToastError(toast, errorMessage);
@@ -1154,6 +1156,10 @@ export function createSiteManagerController(deps: SiteManagerDeps) {
       await loadLocal(state.local.path);
       const openedProto = (result.tab.session?.protocol || result.tab.protocol || '').toLowerCase();
       if (['rdp', 'x2go'].includes(openedProto)) openRemoteDesktop(result.tab.id);
+      // A Telnet tab is an interactive terminal: there is no listing to load,
+      // so the page opens the remote terminal straight away, the way a
+      // desktop tab opens its viewer.
+      else if (openedProto === 'telnet') openTerminal();
       else await loadRemote(state.remote.path);
       toast(result.warning || (local ? t('Opened the local panes.') :
         t('Connected to {host}.', { host: result.tab.session?.host || (useAlt ? session.alt_hostname : session.host) })), !!result.warning);

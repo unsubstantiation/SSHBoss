@@ -12,7 +12,8 @@ export type ProtocolScheme =
   | 's3'
   | 'local'
   | 'rdp'
-  | 'x2go';
+  | 'x2go'
+  | 'telnet';
 
 export interface TunnelConfig {
   enabled: boolean;

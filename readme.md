@@ -15,6 +15,7 @@ A failed or cancelled transfer can leave partial files or duplicates. Read
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
 | RDP, X2Go (KDrive, NX) | Built-in viewers |
+| Telnet | Interactive terminal only, in cleartext; no file operations |
 
 ## Documentation
 

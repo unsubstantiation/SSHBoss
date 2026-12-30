@@ -70,7 +70,7 @@ A saved site can have an **Alt Hostname** and **Alt Port** (the primary port if 
 Connect** uses them immediately. **Use as fallback** also tries them, on Connect and on automatic
 reconnect, after a direct TCP connection to the primary address fails.
 
-- Fallback works for direct SSH, SFTP, SCP, FTP/FTPS, WebDAV and S3. WebDAV and S3 connect lazily, so
+- Fallback works for direct SSH, SFTP, SCP, FTP/FTPS, WebDAV, S3 and Telnet. WebDAV and S3 connect lazily, so
   SSHBoss first probes the primary address with a short TCP connection, and switches only when every
   address refuses it.
   For proxies and tunnels, use **Alt Connect**, since the destination is meant to be unreachable.
@@ -78,6 +78,13 @@ reconnect, after a direct TCP connection to the primary address fails.
   timeout. For WebDAV and S3, a timeout or DNS failure is no proof the alternate will do better.
 - The alternate has its own SSH host key, and TLS checks its own name. It receives the same
   credentials, so it must be trusted equally.
+
+## Telnet
+
+Telnet (`telnet://user@host:23`) is an interactive terminal only: there is no directory pane,
+no transfer and no remote editing for such a tab. The terminal button opens the Telnet stream
+in the embedded terminal, and the session reads as unencrypted (see [security](security.md)).
+Credentials stored on the site are written to the server once when the stream opens.
 
 ## Automatic reconnect
 

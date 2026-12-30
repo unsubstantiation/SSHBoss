@@ -2535,6 +2535,8 @@ impl CommanderService {
                     script_snippet.push_str(&format!("\ncd \"{}\"", t.remote_dir));
                 }
                 let proto_str = spec.session.protocol.as_str();
+                // Only the SSH family has an OpenSSH equivalent; a Telnet URL
+                // has none (the URL itself is the only form offered).
                 let openssh_command = if matches!(proto_str, "sftp" | "scp" | "ssh")
                     && !spec.session.host.is_empty()
                     && !spec.session.host.starts_with('-')

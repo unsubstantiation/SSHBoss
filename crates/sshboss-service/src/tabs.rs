@@ -411,8 +411,10 @@ pub fn parse_gui_session_spec(
             b.username.clone()
         } else if matches!(
             protocol,
-            ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh
+            ProtocolScheme::Sftp | ProtocolScheme::Scp | ProtocolScheme::Ssh | ProtocolScheme::Telnet
         ) {
+            // A Telnet login name is the OS account the server hosts, so it
+            // starts from the same default an SSH site does.
             default_os_username()
         } else {
             String::new()

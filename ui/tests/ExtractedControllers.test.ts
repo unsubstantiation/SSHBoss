@@ -810,7 +810,7 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
   const siteState = {
     sessions: [],
     selectedSite: null,
-    protocolDefaultPorts: { sftp: 22, ftp: 21, ftps: 990, dav: 80, webdav: 443, s3: 443, rdp: 3389, x2go: 22 },
+    protocolDefaultPorts: { sftp: 22, ftp: 21, ftps: 990, dav: 80, webdav: 443, s3: 443, rdp: 3389, x2go: 22, telnet: 23 },
     tabs: [],
     activeTab: 1,
     explorer: false,
@@ -839,6 +839,7 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
     loadRemote: async () => {},
     loadTransferPresets: async () => {},
     openRemoteDesktop: () => {},
+    openTerminal: () => {},
     showHostKeyChallenge: () => {},
     apiGet: async (): Promise<any> => ({
       sessions: [
@@ -852,6 +853,7 @@ test('createSiteManagerController, createTransferAndPreferencesController, and c
   assert.equal(sm.defaultPort('s3'), 443);
   assert.equal(sm.defaultPort('ftp'), 21);
   assert.equal(sm.defaultPort('rdp'), 3389);
+  assert.equal(sm.defaultPort('telnet'), 23);
   await sm.loadSessions();
   assert.equal(siteState.sessions.length, 2);
   doc.getElementById('siteSortSelect').value = 'recent';

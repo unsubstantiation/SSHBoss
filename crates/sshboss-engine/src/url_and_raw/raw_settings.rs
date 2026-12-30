@@ -129,6 +129,13 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
     let is_ssh = is_ssh_scheme(proto);
     let is_ftp = is_ftp_scheme(proto);
     let is_s3 = proto == ProtocolScheme::S3;
+    // ProxyKind::Telnet / LocalCommand are driven by this build's own transport
+    // for the SSH family, the FTP family, the WebDAV family and Telnet; only S3
+    // goes through curl, which cannot run either of those two proxy methods.
+    let runs_own_tcp_transport = is_ssh || is_ftp || is_webdav_scheme(proto) || proto == ProtocolScheme::Telnet;
+    // A Telnet session speaks no TLS at all, so a TLS-only setting is refused
+    // for it just as it is for an SSH session.
+    let refuses_tls_settings = is_ssh || proto == ProtocolScheme::Telnet;
 
     for pair in pairs {
         let Some((raw_k, raw_v)) = pair.split_once('=') else {
@@ -148,7 +155,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                     "socks5" | "socks" | "2" => "SOCKS5",
                     "http" | "3" => "HTTP",
                     "telnet" | "4" => {
-                        if !is_ssh {
+                        if !runs_own_tcp_transport {
                             return Err(
                                 "This protocol connects through curl, which cannot run a telnet proxy; use SOCKS4, SOCKS5 or HTTP, or a protocol this build serves with its own transport."
                                     .to_string(),
@@ -157,7 +164,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                         "Telnet"
                     }
                     "cmd" | "local" | "command" | "5" => {
-                        if !is_ssh {
+                        if !runs_own_tcp_transport {
                             return Err(
                                 "This protocol connects through curl, which cannot run a local command proxy; use SOCKS4, SOCKS5 or HTTP, or a protocol this build serves with its own transport."
                                     .to_string(),
@@ -366,7 +373,7 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
 
             // TLS settings
             "mintlsversion" | "maxtlsversion" => {
-                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                require_setting(!refuses_tls_settings, key_trimmed, "is not applicable to SSH or Telnet sessions")?;
                 parse_tls_version_bound(val)?;
                 let store_k = if key_lc == "mintlsversion" {
                     "min_tls_version"
@@ -389,26 +396,26 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
                 }
             }
             "tlscertificatefile" => {
-                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                require_setting(!refuses_tls_settings, key_trimmed, "is not applicable to SSH or Telnet sessions")?;
                 store_field(spec, "tls_certificate_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "tlscertificatekeyfile" => {
-                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                require_setting(!refuses_tls_settings, key_trimmed, "is not applicable to SSH or Telnet sessions")?;
                 store_field(spec, "tls_certificate_key_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "cacertificatefile" => {
-                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                require_setting(!refuses_tls_settings, key_trimmed, "is not applicable to SSH or Telnet sessions")?;
                 store_field(spec, "ca_certificate_file", sshboss_platform::terminal::expand_tilde(val));
             }
             "cacertificatedir" => {
-                require_setting(!is_ssh, key_trimmed, "is not applicable to SSH sessions")?;
+                require_setting(!refuses_tls_settings, key_trimmed, "is not applicable to SSH or Telnet sessions")?;
                 store_field(spec, "ca_certificate_dir", sshboss_platform::terminal::expand_tilde(val));
             }
             "pinnedpublickey" => {
                 require_setting(
-                    !is_ssh,
+                    !refuses_tls_settings,
                     key_trimmed,
-                    "is not applicable to SSH sessions (use -hostkey)",
+                    "is not applicable to SSH or Telnet sessions (use -hostkey)",
                 )?;
                 if !val.is_empty() && !is_valid_spki_pin_list(val) {
                     return Err(format!(
