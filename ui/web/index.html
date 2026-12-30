@@ -508,6 +508,31 @@
     </div>
   </div>
 
+  <!-- Local folder picker for the directory fields that used to be type-only. -->
+  <div class="modal-overlay" id="folderPickerModal" role="dialog" aria-modal="true" aria-label="Choose a local folder">
+    <div class="modal-box" style="width:540px;">
+      <div class="modal-header">
+        <span>Choose a local folder</span>
+        <button type="button" class="modal-close" data-close-modal="folderPickerModal" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="modal-body">
+        <div class="dialog-section">
+          <div class="field-stack"><label for="folderPickerRoot">Root:</label>
+            <select id="folderPickerRoot" class="select-field"></select>
+          </div>
+          <div class="folder-picker-path" id="folderPickerPath"></div>
+          <div id="folderPickerList" class="folder-picker-list"></div>
+          <div class="hint" id="folderPickerStatus"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn folder-picker-up" id="folderPickerUpBtn">Up</button>
+        <button type="button" class="btn" data-close-modal="folderPickerModal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="folderPickerChooseBtn">Choose this folder</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Session URL (upstream's Generate URL dialog). -->
   <div class="modal-overlay" id="sessionUrlModal" role="dialog" aria-modal="true" aria-label="Session URL">
     <div class="modal-box" style="width:580px;">
@@ -1200,8 +1225,22 @@
             <div class="dialog-section">
               <div class="form-grid-2">
                 <div class="field-stack form-row remote-only-row"><label for="siteRemoteDir">Remote dir:</label><input type="text" id="siteRemoteDir" class="input-field" value="/"></div>
-                <div class="field-stack form-row"><label for="siteLocalDir">Local dir:</label><input type="text" id="siteLocalDir" class="input-field"></div>
-                <div class="field-stack form-row local-only-row" style="display:none;"><label for="siteOtherLocalDir">Other local dir:</label><input type="text" id="siteOtherLocalDir" class="input-field"></div>
+                <div class="field-stack form-row"><label for="siteLocalDir">Local dir:</label>
+                  <div class="keyfile-input-row">
+                    <input type="text" id="siteLocalDir" class="input-field">
+                    <button type="button" class="btn-icon tiny" id="siteLocalDirPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="siteLocalDir" aria-label="Choose local directory…" title="Choose local directory…">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="field-stack form-row local-only-row" style="display:none;"><label for="siteOtherLocalDir">Other local dir:</label>
+                  <div class="keyfile-input-row">
+                    <input type="text" id="siteOtherLocalDir" class="input-field">
+                    <button type="button" class="btn-icon tiny" id="siteOtherLocalDirPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="siteOtherLocalDir" aria-label="Choose local directory…" title="Choose local directory…">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                    </button>
+                  </div>
+                </div>
               </div>
               <div class="hint local-only-row" style="display:none;">Both panes are directories on this machine; no server is contacted.</div>
               <div class="form-grid-host remote-only-row">
@@ -2273,7 +2312,13 @@
         <div class="dialog-section">
           <div class="form-grid-2">
             <div class="field-stack"><label for="kudLocal">Local directory:</label>
-              <input type="text" id="kudLocal" class="input-field"></div>
+              <div class="keyfile-input-row">
+                <input type="text" id="kudLocal" class="input-field">
+                <button type="button" class="btn-icon tiny" id="kudLocalPickBtn" data-click-action="connection-pick-local-directory" data-picker-target="kudLocal" aria-label="Choose local directory…" title="Choose local directory…">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+                </button>
+              </div>
+            </div>
             <div class="field-stack"><label for="kudRemote">Remote directory:</label>
               <input type="text" id="kudRemote" class="input-field"></div>
             <div class="field-stack"><label for="kudTransferMode">Transfer mode:</label>

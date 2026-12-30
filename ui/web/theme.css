@@ -87,10 +87,10 @@
   --cell-padding-x: calc(6px * var(--ui-scale));
   /* Control heights. A button, a menu row and a field are the same idea at
    * four crisp steps so chrome bands stay compact without crowding labels. */
-  --control-xs: calc(20px * var(--ui-scale));
-  --control-sm: calc(24px * var(--ui-scale));
-  --control-md: calc(26px * var(--ui-scale));
-  --control-lg: calc(32px * var(--ui-scale));
+  --control-xs: calc(24px * var(--ui-scale));
+  --control-sm: calc(28px * var(--ui-scale));
+  --control-md: calc(30px * var(--ui-scale));
+  --control-lg: calc(36px * var(--ui-scale));
 
   /* Motion, so a transition cannot invent its own duration either. */
   --ease: cubic-bezier(.4, 0, .2, 1);
@@ -625,8 +625,8 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   justify-content: center;
   flex: none;
   gap: 0;
-  width: 24px;
-  min-height: 24px;
+  width: 32px;
+  min-height: 32px;
   padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -643,7 +643,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   color: var(--danger);
 }
 .action-btn.danger-spine:hover .action-icon { color: var(--danger); }
-.action-btn .action-icon { color: var(--accent); font-size: var(--fs-sm); line-height: 1; }
+.action-btn .action-icon { color: var(--accent); font-size: var(--fs-lg); line-height: 1; }
 .action-btn .action-label { display: none; }
 .action-btn.active { background: var(--accent-soft); color: var(--accent-hover); border-color: var(--accent); }
 .pane {
@@ -1177,6 +1177,13 @@ table.file-table tr.selected td { color: var(--selection-text); }
   border-top: 1px solid var(--border);
   background: var(--surface-raised);
 }
+.folder-picker-path { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-picker-list { display: flex; flex-direction: column; gap: var(--space-1); max-height: 300px; overflow-y: auto; padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-input); }
+.folder-picker-row { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-lg); padding: var(--space-1) var(--space-3); border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--text); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.folder-picker-row::before { content: "\1F4C1"; flex: none; }
+.folder-picker-row:hover { background: var(--surface-hover); border-color: var(--accent); }
+.folder-picker-empty { padding: var(--space-3); color: var(--muted); font-size: var(--fs-sm); }
+.folder-picker-up { margin-right: auto; }
 .dialog-section {
   display: flex;
   flex-direction: column;
@@ -1314,8 +1321,8 @@ table.file-table tr.selected td { color: var(--selection-text); }
 .form-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); }
 .keyfile-input-row { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--space-2); }
 .keyfile-input-row .input-field { flex: 1; min-width: 0; }
-.keyfile-input-row .btn-icon { flex: none; }
-.keyfile-input-row svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.keyfile-input-row .btn-icon { flex: none; min-width: var(--control-lg); min-height: var(--control-lg); }
+.keyfile-input-row svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .form-row > label:first-child, .form-row > label:not(:has(input)) { flex: none; width: 110px; color: var(--muted); font-size: var(--fs-sm); }
 .form-row input:not([type="checkbox"]), .form-row select { flex: 1; }
 .form-row label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: var(--space-3); width: auto; color: var(--text); }
@@ -2507,14 +2514,19 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
   .mobile-file-actions {
     display: flex;
     flex: none;
-    gap: var(--space-2);
-    overflow-x: auto;
-    padding: var(--space-2);
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
     border-top: 1px solid var(--border);
     background: var(--surface-raised);
   }
-  .mobile-file-actions .action-btn { width: auto; min-width: 64px; min-height: 44px; padding: var(--space-2) var(--space-3); }
-  .mobile-file-actions .action-label { display: block; }
+  .mobile-file-actions .action-btn { flex: 1 1 0; width: auto; min-width: 0; min-height: 48px; padding: var(--space-1); gap: var(--space-1); }
+  .mobile-file-actions .action-icon { font-size: 20px; }
+  .mobile-file-actions .action-label { display: block; font-size: var(--fs-sm); line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-width: 480px) {
+  .mobile-file-actions .action-label { display: none; }
+  .mobile-file-actions .action-btn { min-height: 52px; }
 }
 
 /* Touch modes are active only while their toggles are pressed. */

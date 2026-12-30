@@ -2175,6 +2175,11 @@ function bindConnectionSecurityDialogActions() {
     'connection-site-tab-network': () => switchSiteFormTab('network'),
     'connection-site-tab-protocol': () => switchSiteFormTab('protocol'),
     'connection-site-key-browse': () => $('siteKeyFileInput').click(),
+    'connection-pick-local-directory': (target: any) => {
+      const inputId = target?.getAttribute?.('data-picker-target');
+      const input = inputId ? $(inputId) : null;
+      if (input) void pickLocalDirectory(input);
+    },
     'connection-site-key-vault': () => openSshKeyVaultPicker('siteKey'),
     'connection-tunnel-key-browse': () => $('siteTunnelKeyFileInput').click(),
     'connection-tunnel-key-vault': () => openSshKeyVaultPicker('siteTunnelKey'),
@@ -4497,6 +4502,18 @@ function closeModal(id: string): void {
 }
 const { openActionCenter, closeActionCenter } = Object.assign(window,
   window.SSHBossCore.createActionCenter({ doc: document, t, openModal, closeModal, closeMenus }));
+const { pickLocalDirectory } = Object.assign(window,
+  window.SSHBossCore.createFolderPicker({
+    doc: document,
+    transport: pageTransport(),
+    t,
+    openModal,
+    closeModal,
+    requestAndroidFolder: () => canGrantFolders()
+      ? () => window.SSHBossCore.requestAndroidFolder()
+      : null,
+    onError: message => toastError(message, t('Cannot read the directory.')),
+  }));
 
 async function openProjectWebsite() {
   const url = 'https://fairuniversal.com';

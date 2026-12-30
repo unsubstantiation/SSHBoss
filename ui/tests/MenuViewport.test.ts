@@ -89,3 +89,22 @@ test('menu dropdowns and context menus are capped at the viewport width', () => 
   assert.match(contextRule, /max-height:\s*calc\(100vh - var\(--space-3\) - var\(--space-3\)\)/);
   assert.match(contextRule, /overflow-y:\s*auto/);
 });
+
+test('mobile file actions fit narrow screens and form icon buttons are touch-sized', () => {
+  const barAt = css.indexOf('.mobile-file-actions {\n    display: flex;');
+  assert.ok(barAt > 0, 'the narrow-screen mobile file actions rule exists');
+  const barBlock = css.slice(barAt, barAt + 900);
+  assert.doesNotMatch(barBlock, /overflow-x/,
+    'the eight actions flex to the screen width instead of scrolling');
+  assert.match(barBlock, /\.mobile-file-actions \.action-btn \{[^}]*flex: 1 1 0/);
+  assert.match(barBlock, /\.mobile-file-actions \.action-btn \{[^}]*min-width: 0/);
+  assert.match(barBlock, /\.mobile-file-actions \.action-icon \{ font-size: 20px; \}/);
+  assert.match(css, /@media \(max-width: 480px\) \{\s*\.mobile-file-actions \.action-label \{ display: none; \}/,
+    'labels collapse to icon-only buttons on very narrow screens');
+  assert.match(css, /\.keyfile-input-row \.btn-icon \{[^}]*min-width: var\(--control-lg\)/);
+  assert.match(css, /\.keyfile-input-row svg \{ width: 20px; height: 20px;/);
+  assert.match(css, /--control-xs: calc\(24px/);
+  assert.match(css, /--control-sm: calc\(28px/);
+  assert.match(css, /--control-md: calc\(30px/);
+  assert.match(css, /--control-lg: calc\(36px/);
+});
