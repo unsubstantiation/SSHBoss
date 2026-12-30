@@ -2,18 +2,17 @@ name: Pull request checks
 
 # The only workflow allowed to run on a pull request, and deliberately the
 # smallest one that can still catch what master kept catching: a branch that had
-# never been compiled, or that fails a test. Release builds, the GUI smoke
-# tests, the Debian 12 bundle and the KDrive and xrdp sessions run on master
-# after every merge; repeating them here kept a pull request waiting for about
-# twenty minutes. Every other workflow is pinned to pushes to master by
-# crates/sshboss-xtask/tests/workflow_and_attribution.rs, and that pin exists
-# because those workflows carry signing keys, artifact publication and protected
-# environments.
+# never been compiled, or that fails a test. The Linux, Windows and Android
+# builds and packages and the cross-OS backup-portability tests run on pushes
+# to master; the GUI smokes, the Android emulator and the KDrive, X2Go and xrdp
+# sessions run only when started by hand; a tag publishes a release. Repeating
+# those here kept a pull request waiting for about twenty minutes, and those
+# workflows carry signing keys, artifact publication and a protected
+# environment.
 #
 # This one carries none of that. It has no secrets, a read-only token, no
 # environment, no artifact upload and no release step, so a fork's code can run
-# here and learn nothing it could not read from the public repository. The test
-# that pins the pin also pins those absences.
+# here and learn nothing it could not read from the public repository.
 on:
   pull_request:
     branches: [master]
@@ -92,10 +91,10 @@ jobs:
 
       # The tests the Debian job runs on master: a branch that fails one of them
       # should fail here, before it is merged, rather than in the run that
-      # follows the merge. The repository checks (translations, page routes,
-      # hygiene, workflow files) are tests of the xtask crate and run with them.
-      # One run reports every failing suite, and the short output keeps them all
-      # in the part of the log `run-cargo-ci` turns into annotations.
+      # follows the merge. The repository gates (translations, page routes,
+      # hygiene, workflow files) are `cargo xtask` checks run by hand, not
+      # tests. One run reports every failing suite, and the short output keeps
+      # them all in the part of the log `run-cargo-ci` turns into annotations.
       # The service crate's live cases run against in-process Rust loopback
       # fixtures in `sshboss-test-support` (`SftpTestServer`, `DavTestServer`,
       # `S3TestServer`, `FtpTestServer`, and `ProxyTestServer`).

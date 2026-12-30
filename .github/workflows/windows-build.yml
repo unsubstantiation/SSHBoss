@@ -176,11 +176,11 @@ jobs:
         shell: bash
         run: cargo build -q --locked -p sshboss-xtask
 
-      # One run holds every suite: the recovery and process-death cases, the
-      # WebDAV and proxy cases against the loopback fixtures in
-      # `sshboss-test-support`, and the repository gates, which are tests of
-      # the xtask crate. Naming single packages instead makes Cargo compile
-      # shared dependencies again with other features.
+      # One run holds every suite: the recovery and process-death cases and
+      # the WebDAV and proxy cases against the loopback fixtures in
+      # `sshboss-test-support`. The repository gates are `cargo xtask` checks
+      # run by hand. Naming single packages instead makes Cargo compile shared
+      # dependencies again with other features.
       - name: Run the Rust workspace tests
         shell: bash
         run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace

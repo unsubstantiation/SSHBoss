@@ -49,7 +49,7 @@ jobs:
       - name: Build and test the UI
         run: |
           # The UI test script builds the bundle the APK embeds, so pin its
-          # stamp to the commit's instant (index D2).
+          # stamp to the commit's instant.
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
           # The stamp is only pinned if that substitution produced the commit's
           # epoch; an empty value fails here, naming this step, rather than
@@ -161,7 +161,7 @@ jobs:
       - name: Build and test the UI
         run: |
           # The UI test script builds the bundle the APK embeds, so pin its
-          # stamp to the commit's instant (index D2).
+          # stamp to the commit's instant.
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
           # The stamp is only pinned if that substitution produced the commit's
           # epoch; an empty value fails here, naming this step, rather than

@@ -80,7 +80,8 @@ malware. Android uses its Keystore and a private `no_backup` directory
   the server login; it does not unlock the local vault.
 - **TLS** is verified for FTPS, WebDAV, S3 and RDP. The exception is RDP's standard security mode
   (`rdp`), selectable per site: it is unencrypted by design (legacy no-encryption variant only) and
-  every such connection logs a warning. NLA and TLS modes never fall back to it.
+  every such connection is logged and warned about in the viewer. NLA and TLS modes never fall back
+  to it.
 - **Jump hosts** are mandatory when configured. The jump never gets the destination's
   credentials, but it sees traffic metadata and the content of unencrypted protocols.
   Each preceding hop may have its own password or key passphrase; those are stored

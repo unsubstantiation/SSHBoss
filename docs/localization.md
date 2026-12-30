@@ -3,7 +3,7 @@
 SSHBoss ships in English, Spanish, German, French, Japanese, Simplified Chinese, Ukrainian, Korean,
 Thai and Hindi. Every interface message in `locales/*.json` is translated in each language. A few words
 are spelled the same in a language (protocol names such as Telnet, or cognates such as French `Mode`).
-Those stay identical on purpose, and the xtask translation checks keep that set explicit.
+Those stay identical on purpose.
 
 **Not translated:** server prompts, protocol data, logs, system error details, file contents, names,
 paths, fingerprints and command names.

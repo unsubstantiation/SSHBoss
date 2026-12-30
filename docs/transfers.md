@@ -69,10 +69,12 @@ Downloads go to a private temporary file, then move into place.
 A folder move is a copy followed by deletion, never one transaction. Each entry is deleted only
 while it still matches the snapshot taken before the copy: conditional on its strong ETag for
 WebDAV and S3 files, and on size and modification time for SFTP, SCP and FTP, where a change
-that keeps both is not seen. An entry that changed is kept, the rest of the move stops, and the
-task reports the move incomplete. Cancelling stops the deletion where it is; it cannot undo a
-delete that has started. **Do not use `get -delete` or `put -delete`** in the console unless you
-accept that a file changed after the check can still be deleted.
+that keeps both is not seen. Entries checked by size and time are all verified before the first
+delete; a changed entry is kept and the task reports the move incomplete. Deletion is not atomic:
+a failed condition or remove stops the move and leaves what is left in place. Cancelling before
+the deletion starts keeps the source; a delete that has started is not undone. **Do not use
+`get -delete` or `put -delete`** in the console unless you accept that a file changed after the
+check can still be deleted.
 
 ## Android granted folders
 

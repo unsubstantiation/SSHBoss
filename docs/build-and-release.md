@@ -46,8 +46,9 @@ The version is the build date in Alaska Standard Time (UTC−9, fixed all year).
 | Debian package | `YYYY.M.D.HHMM` | `2026.11.15.1950` |
 
 CI uses the commit's time through `SOURCE_DATE_EPOCH`, so two builds in the same hour
-have the same name. For a release, set the date in `Cargo.toml`, `tauri.conf.json`,
-`ui/package.json`, `ui/package-lock.json` and a new `debian/changelog` entry. Then run
+have the same name. For a release, set the date in `Cargo.toml`,
+`crates/sshboss-tauri/tauri.conf.json`, `ui/package.json`, `ui/package-lock.json` and a new
+`debian/changelog` entry. Then run
 `cargo xtask check-build-version`.
 
 ```sh

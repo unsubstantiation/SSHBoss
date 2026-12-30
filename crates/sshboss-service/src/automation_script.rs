@@ -46,9 +46,9 @@ impl Action {
     }
 }
 
-/// The actions a script may name. `docs/automation-channel.md` documents them and
-/// `crates/sshboss-xtask/tests/automation_actions.rs` fails if the two lists disagree, in
-/// either direction, or if a route here stops being one the service dispatches.
+/// The actions a script may name. `docs/automation-channel.md` documents them,
+/// and `service_tests/automation_and_webdav_tests.rs` fails if an action here is
+/// left unexercised or a route stops answering.
 pub const ACTIONS: &[Action] = &[
     Action::new("status", "GET", "/api/status"),
     Action::new("sessions", "GET", "/api/sessions"),
