@@ -158,9 +158,7 @@ pub(crate) const VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS: &str =
 pub(crate) const DROPPED_NAMES_WITH_WHITESPACE_UNSUPPORTED: &str =
     "Dropped names with leading or trailing whitespace are not supported.";
 
-// The refusals that were written out at more than one site with one spelling. Each
-// is one answer, so each is one constant: a site that spelled it out again would
-// be a second home for the same sentence, which `check_repo_hygiene.py` fails.
+// One constant per refusal, so each answer has a single home in the service crate.
 pub(crate) const BINARY_FILE_EDIT_REFUSED: &str =
     "Refusing to edit binary file containing NUL bytes.";
 pub(crate) const CHECKSUM_OF_A_DIRECTORY_UNSUPPORTED: &str =

@@ -56,16 +56,22 @@ Downloads go to a private temporary file, then move into place.
 | --- | --- |
 | Local to local | Same filesystem, new destination only |
 | Local file to remote | Uploads, rechecks the local file, then deletes it. A detected change keeps the source |
+| Local folder to remote | Uploads the tree, then deletes each entry that still matches the snapshot taken before the upload. Needs approval |
 | Remote file to local | Downloads, then deletes. Cancelling cannot undo a delete that has started |
+| Remote folder to local | Downloads the tree, then deletes each entry that still matches the snapshot taken before the download. Needs approval |
 | Within one WebDAV session | Server-side, no overwrite. A directory needs approval |
 | SFTP directory within one session | One server rename to a path that must not exist |
 | Other remote files (same session or another server) | Copied through this computer, then the source is deleted. Not atomic. Another server needs approval |
-| Any other remote directory | Refused |
+| Other remote folders (same session or another server) | Refused: move the files, then remove the folder separately |
 | To or from an Android granted folder | Refused: copy, check, then delete |
 | With overwrite or a file mask | Refused |
 
-A WebDAV or S3 source is deleted only if its ETag still matches. For SFTP, SCP and FTP only size
-and time are compared. **Do not use `get -delete` or `put -delete`** in the console unless you
+A folder move is a copy followed by deletion, never one transaction. Each entry is deleted only
+while it still matches the snapshot taken before the copy: conditional on its strong ETag for
+WebDAV and S3 files, and on size and modification time for SFTP, SCP and FTP, where a change
+that keeps both is not seen. An entry that changed is kept, the rest of the move stops, and the
+task reports the move incomplete. Cancelling stops the deletion where it is; it cannot undo a
+delete that has started. **Do not use `get -delete` or `put -delete`** in the console unless you
 accept that a file changed after the check can still be deleted.
 
 ## Android granted folders
@@ -135,7 +141,8 @@ New resume or move routes must:
 
 - bind approvals to the exact source, destination, mode and validator;
 - refuse a missing or weak validator. Equal size and time do not prove equal content, and there is
-  no silent fallback to best effort;
+  no silent fallback to best effort. A folder move captures one validator per child before it
+  copies anything, and the directory-move approval covers that weaker per-child check;
 - never change the original partial file, or publish or delete after a failed check;
 - delete a source only with proof that it is the copied version; otherwise keep it and report an
   incomplete move;

@@ -99,8 +99,6 @@ end
 | `vault-lock` | `POST` | `/api/vault/lock` | lock now |
 | `pending-shares` | `GET` | `/api/shell/pending` | the hand-off a file manager or Android share staged |
 
-`crates/sshboss-xtask/tests/automation_actions.rs` checks that this table matches the application.
-
 ## Protocol
 
 While it runs, the window writes `<config dir>/.instance-ipc`, readable only by you, containing

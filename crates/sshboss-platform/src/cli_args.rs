@@ -10,11 +10,9 @@
 //!   selection. It records a pending manifest and exits; the running window picks
 //!   the selection up from disk (`/api/shell/pending`).
 //!
-//! Both used to be unreachable, because `main.rs` started Tauri without looking at
-//! its arguments, so the shipped artifact ignored the command line its own
-//! documentation described (audit item A3). This module is the whole argument
-//! surface: it is pure — arguments in, an `Action` out — so the decisions can be
-//! tested on any host, and executing them happens in the caller.
+//! This module is the whole argument surface: it is pure — arguments in, an
+//! `Action` out — so the decisions can be tested on any host, and executing
+//! them happens in the caller.
 //!
 //! Anything this module does not recognise is *not* an error: the caller opens the
 //! window exactly as before. That keeps double-clicking the binary, a desktop
@@ -182,7 +180,7 @@ pub fn is_session_url(url: &str) -> bool {
 /// can never be reviewed, so acknowledging it is the only way it leaves; a
 /// second well-formed URL stays staged for the next take. Both halves come
 /// from `is_session_url`, so an Android intent and a desktop argument cannot
-/// be judged by two different rules (audit C8).
+/// be judged by two different rules.
 pub fn split_reviewable_session_url(urls: Vec<String>) -> (Option<String>, Vec<String>) {
     let mut taken = None;
     let mut acknowledge = Vec::new();
@@ -270,7 +268,7 @@ mod tests {
         // Android stages ACTION_VIEW intents; the take hands the page the first
         // URL it can review, acknowledges that one and every URL that can never
         // be reviewed, and leaves a second well-formed URL staged for the next
-        // take (audit C8).
+        // take.
         let (taken, acknowledge) = split_reviewable_session_url(vec![
             "https://example.com".to_string(),
             "sftp://alice@example.test/path%20name".to_string(),

@@ -741,7 +741,7 @@ mod transfer_safety_tests {
     /// The classifier above is the policy; this is a site that applies it. A
     /// local-to-local copy with the filter set asks for both timestamps, and a
     /// destination under a regular file answers `ENOTDIR` on this platform, which
-    /// is not "not there": the copy used to transfer anyway.
+    /// is not "not there"
     #[test]
     #[cfg(not(windows))]
     fn local_copy_with_newer_only_refuses_a_destination_it_cannot_check() {
@@ -934,10 +934,10 @@ mod transfer_safety_tests {
     }
 
     /// A reconnect re-points every side of the tab's queued jobs at the new
-    /// session (audit ed3ed0c, J2): the one session of a download, and the
-    /// source side of a transfer between two sessions, whose row is the source
-    /// tab's - while its target side belongs to the tab it names, so a
-    /// reconnect of *that* tab re-binds it and nothing else. Before this the
+    /// session: the one session of a download, and the source side of a
+    /// transfer between two sessions, whose row is the source tab's - while
+    /// its target side belongs to the tab it names, so a reconnect of *that*
+    /// tab re-binds it and nothing else.
     /// retry after a drop ran on the session the job was queued with.
     #[test]
     fn a_reconnect_rebinds_every_side_of_the_tabs_jobs() {

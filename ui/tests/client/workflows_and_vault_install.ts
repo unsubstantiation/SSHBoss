@@ -436,8 +436,7 @@ export default async function runSuite(ctx: ClientHarness) {
     window.__TAURI_INTERNALS__.invoke = beforeLaunchInvoke;
 
     // An Android ACTION_VIEW deep link reaches the same review, never a
-    // connection: the page used to skip the take on the android platform,
-    // before the host had a launch-URL command to answer it (audit C8).
+    // connection.
     const origHostCapabilities = window.SSHBossCore.hostCapabilities;
     window.SSHBossCore.hostCapabilities = (opts = {}) => ({ ...origHostCapabilities(opts), platform: 'android' });
     let androidPendingUrl: string | null = 'sftp://carol@example.test/dir';

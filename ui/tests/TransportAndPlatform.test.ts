@@ -1671,6 +1671,43 @@ test('drop approvals leave retained conflicts for the queue instead of prompting
   assert.equal(confirmations, 0);
 });
 
+test('directory move risk is prompted with the shared transfer risk message', async () => {
+  const prompts: string[] = [];
+  const calls: any[] = [];
+  const apiPost = async (_endpoint: string, payload: any) => {
+    calls.push({ ...payload });
+    return payload.accept_directory_move_risk
+      ? { success: true }
+      : { success: false, directory_move_risk: true, error: 'Directory move requires confirmation' };
+  };
+  const handler = loadApprovalDecision(apiPost, {}, (message: string) => {
+    prompts.push(message);
+    return true;
+  });
+  const result = await handler('/api/transfer/move', { names: ['tree'] }, []);
+  assert.equal(result.success, true);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /not transactional/);
+  assert.deepEqual(calls[0], { names: ['tree'] });
+  assert.deepEqual(calls[1], { names: ['tree'], accept_directory_move_risk: true });
+
+  // Refusing the prompt sends no further request and reports the server error.
+  const declinedPrompts: string[] = [];
+  const declinedCalls: any[] = [];
+  const declinedHandler = loadApprovalDecision(
+    async (_endpoint: string, payload: any) => {
+      declinedCalls.push({ ...payload });
+      return { success: false, directory_move_risk: true, error: 'Directory move requires confirmation' };
+    },
+    {},
+    (message: string) => { declinedPrompts.push(message); return false; },
+  );
+  const declined = await declinedHandler('/api/transfer/move', { names: ['tree'] }, []);
+  assert.equal(declined.success, false);
+  assert.equal(declinedPrompts.length, 1);
+  assert.equal(declinedCalls.length, 1);
+});
+
 test('overwrite confirmation forwards the original WebDAV conflict ETag', async () => {
   const calls: { endpoint: string; payload: any }[] = [];
   const apiPost = async (endpoint: string, payload: any) => {

@@ -1,8 +1,7 @@
-//! Granular ports of the upstream `live-sftp` suite, plus change-guards proving
-//! where this build deliberately diverges from a corresponding case. Ported
-//! tests retain upstream case names for review. Everything runs against the
-//! shared in-memory mock SSH/SFTP server — the same one the `proto-ssh` suite
-//! uses — driving the script interpreter end to end.
+//! Granular SFTP script cases and change-guards for the upload safety rules.
+//! Everything runs against the shared in-memory mock SSH/SFTP server — the
+//! same one the `proto-ssh` suite uses — driving the script interpreter end
+//! to end.
 //!
 //! Unguarded SFTP uploads stay refused by design ("Unguarded SFTP/FTP
 //! uploads are disabled; ..."). Scripts that must overwrite on the server
@@ -124,7 +123,7 @@ async fn test_chmod_symbolic_mode_recurses_over_directories_and_files() {
         .await
         .expect("create the symlink");
 
-    // Reset the tree to the upstream fixture modes.
+    // Reset the tree to the fixture modes.
     sftp.chmod("/home/tester/modedir/nested/data.txt", 0o640).await.unwrap();
     sftp.chmod("/home/tester/modedir/nested", 0o750).await.unwrap();
     sftp.chmod("/home/tester/modedir", 0o755).await.unwrap();
@@ -316,8 +315,8 @@ async fn test_timestamps_survive_in_both_directions() {
 
 /// `-speed=` throttles, `-append` appends on download, and
 /// `-preservetime=all` preserves directory modification times as well as
-/// file times, in both directions. The `put -append` half of the upstream
-/// case stays refused even with the acknowledgment — the staged publish
+/// file times, in both directions. `put -append` stays refused even with
+/// the acknowledgment — the staged publish
 /// replaces atomically, it does not extend end-of-file — and the refusal
 /// is pinned here.
 #[tokio::test]
@@ -373,7 +372,7 @@ async fn test_transfer_speed_append_and_preservetime_all() {
         "the downloaded tree keeps its directory stamp"
     );
 
-    // The upstream `put -append` is not offered: the acknowledged staged
+    // `put -append` is not offered: the acknowledged staged
     // publish replaces atomically, it does not extend end-of-file.
     let (ok, out) = run_line(
         &mut interp,
@@ -650,7 +649,7 @@ async fn sftp_resume_support_off_and_size_threshold_control_staging() {
 /// the delete phases: the preview lists the surviving file and neither of
 /// the excluded ones. Without the acknowledgment the run aborts naming the
 /// refusal and uploads nothing; with `option sftpriskypublish on` the full
-/// upstream flow runs: `keep.txt` lands on the server and the excluded
+/// flow runs: `keep.txt` lands on the server and the excluded
 /// remote file survives `-delete`.
 #[tokio::test]
 async fn test_synchronize_filemask_prunes_excluded_subtrees() {
@@ -701,7 +700,7 @@ async fn test_synchronize_filemask_prunes_excluded_subtrees() {
     let keep_remote = sftp.stat("/home/tester/sync-exclusion/keep.txt").await.unwrap();
     assert!(keep_remote.is_none(), "the refused upload never landed");
 
-    // With the acknowledgment the full upstream flow runs: keep.txt lands,
+    // With the acknowledgment the full flow runs: keep.txt lands,
     // the excluded source stays local and the excluded remote file survives
     // the delete phase.
     let (ok, out) = run_line(
@@ -907,8 +906,7 @@ async fn test_synchronize_conflict_policy_and_keepuptodate() {
     sftp.close().await.unwrap();
 }
 
-/// The upstream case name is `test_keepuptodate_wakes_on_a_local_change`:
-/// a file that arrives in the watched tree wakes the watcher, so the next
+/// /// a file that arrives in the watched tree wakes the watcher, so the next
 /// pass runs straight away instead of waiting for the rescan interval.
 ///
 /// The interval is set far longer than the test may take, so only the
@@ -979,7 +977,7 @@ async fn test_keepuptodate_wakes_on_a_local_change() {
 /// The default posture stays refused: without the acknowledgment
 /// `keepuptodate` fails closed naming the refusal instead of mirroring the
 /// watch directory. This pins the refusal by name as a change-guard; with
-/// `option sftpriskypublish on` the full upstream case runs (see
+/// `option sftpriskypublish on` the full flow runs (see
 /// `test_synchronize_conflict_policy_and_keepuptodate`).
 #[tokio::test]
 async fn test_keepuptodate_reports_the_unguarded_sftp_upload_by_name() {
@@ -1052,7 +1050,7 @@ async fn test_etag_names_a_protocol_that_has_no_etags() {
         .unwrap();
     assert_eq!(copied, b"[global]\n");
 
-    // And the upstream case's trailing 'put' runs too: the bytes land
+    // The trailing 'put' runs too: the bytes land
     // unchanged, through the acknowledged staged publish.
     let source = tmp.path().join("etag-refused.txt");
     fs::write(&source, b"written with no precondition\n").unwrap();

@@ -682,9 +682,7 @@ async fn workspace_round_trip_and_unavailable_actions_fail_closed() {
 }
 
 /// The Custom commands page's Run button posts `{action:"run", ...}` and has
-/// to get an answer about the files it named. It used to get "Not connected"
-/// for every tab, connected or not, because the page's endpoint was a stub
-/// in the synchronous table and nothing ran.
+/// to get an answer about the files it named for every tab, connected or not.
 #[tokio::test]
 async fn the_custom_command_run_button_answers_for_each_selected_file() {
     let tmp = std::env::temp_dir().join(format!("sshboss-custom-run-{}", std::process::id()));

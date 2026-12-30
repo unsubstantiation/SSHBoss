@@ -9,8 +9,7 @@
  *
  * Why a canvas rather than DOM nodes: a 200x50 screen is 10,000 cells, and
  * 10,000 `<span>` elements per frame is a layout engine doing terminal work.
- * One canvas repaint per changed frame is the same amount of work xterm.js did
- * and needs no dependency to be correct.
+ * One canvas repaint per changed frame needs no dependency to be correct.
  *
  * This is also the seam for a faster renderer later: everything outside this
  * file speaks in `TerminalFrame`, so a WebGL or native implementation can

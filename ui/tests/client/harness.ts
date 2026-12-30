@@ -716,7 +716,7 @@ function errorLog() {
   return text('logOutput');
 }
 
-/* The entry an action just added, which is what the popup used to show: the
+/* The entry an action just added: the
  * panel keeps everything, so a check about one failure reads the last line. */
 function lastLogLine() {
   const box = window.document.getElementById('logOutput');

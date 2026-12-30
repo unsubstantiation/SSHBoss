@@ -6,7 +6,7 @@ import type { LocalListResponse, LocalRootEntry } from '../types/api.js';
 /**
  * Folder picker for the plain directory text fields (Site Manager local
  * dirs, the Keep-up-to-date local dir, search start folder, X2Go shared
- * folders), which used to be type-only.
+ * folders).
  *
  * Where the shell can grant Android SAF trees, the system picker runs and
  * the granted root's path fills the field. Everywhere else the picker

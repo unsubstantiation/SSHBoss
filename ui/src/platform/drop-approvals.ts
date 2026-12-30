@@ -27,6 +27,7 @@ const DROP_RISKS: TransferRiskFlag[] = [
   'ftp_rename_risk',
   'best_effort_resume_risk',
   'directory_copy_risk',
+  'directory_move_risk',
 ];
 
 /**

@@ -695,9 +695,7 @@ export class TerminalSession {
   /** Tells the backend to close the shell and stops painting. */
   public async close(): Promise<void> {
     // `stop` is the whole teardown - timers, the keyboard, the canvas, the
-    // viewport listener - and it used to be copied here. Two copies meant the
-    // listeners added since the copy was made were left attached: a closed
-    // terminal went on hearing taps.
+    // viewport listener - so no listener is left attached after closing.
     this.stop();
     if (!this.backendClosed) {
       this.backendClosed = true;

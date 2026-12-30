@@ -648,7 +648,7 @@ async fn bounded_exec_interleaves_streams_and_enforces_combined_limit() {
 }
 
 // ---------------------------------------------------------------------------
-// Granular ports of cases from the retired `live-sftp` suite. Each test mirrors
+// Granular SFTP/SCP integration cases against the shared mock SSH server. Each test
 // the case of the same name in source/linux/tests/LiveSftpTest.py and runs
 // against the shared in-memory mock; the test itself is the current evidence.
 // ---------------------------------------------------------------------------
@@ -1035,7 +1035,7 @@ async fn test_cp_without_copy_data_or_onto_self_does_not_clobber_or_leave_empty_
 /// `SSH_FXP_RENAME` and never `posix-rename`, which would replace a
 /// destination that appeared in between. This mock replaces a taken
 /// destination for either request, like a careless server, so the counters
-/// are what tell the two apart (audit f4bf01d, E2).
+/// are what tell the two apart.
 #[tokio::test]
 async fn sftp_directory_move_renames_without_asking_the_server_to_replace() {
     let user_key = common::generate_ed25519_ssh_key(0x3d, "tester@sshboss");

@@ -3,8 +3,8 @@
 //!
 //! Used by `sshboss-xtask` smoke harnesses (`android-emulator-smoke`,
 //! `windows-automation-smoke`, `desktop-uri-smoke`) that spawn a child fixture process.
-//! Reads the same `SSHBOSS_TEST_*` environment variables as the retired Python
-//! fixtures, prints `READY <port>` on stdout (flushed), and runs until killed.
+//! Uses `SSHBOSS_TEST_*` environment variables, prints `READY <port>` on
+//! stdout (flushed), and runs until killed.
 
 use std::io::Write as _;
 use std::path::PathBuf;

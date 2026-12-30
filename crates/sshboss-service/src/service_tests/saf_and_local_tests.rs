@@ -683,9 +683,9 @@ async fn saf_opaque_ids_and_a_revoked_grant_name_the_document_and_never_empty_th
 /// granted folder can never be given the remote's timestamp either (setting
 /// one is refused). Every file this mock session serves reports `mtime` 0,
 /// the way a host that answers no `MDTM` and lists no times does, so a
-/// bidirectional preview used to date one side against nothing and plan a
-/// transfer of every file the pair held - again on every run, since no write
-/// it could perform would ever make the two timestamps agree.
+/// bidirectional preview must not date one side against nothing and plan a
+/// transfer of every file the pair held on every run, since no write it could
+/// perform would ever make the two timestamps agree.
 #[tokio::test]
 async fn saf_bidirectional_preview_leaves_a_peer_it_cannot_date_alone() {
     let tmp = std::env::temp_dir().join(format!("sshboss-saf-undated-{}", std::process::id()));
@@ -852,7 +852,7 @@ async fn local_symlink_validation_refuses_bad_names() {
 /// the other pane of a local tab through `/api/remote/link`. Windows
 /// creation needs a privilege this suite cannot grant itself, so it
 /// stays review-level there while validation runs everywhere.
-/// Runs on Windows as well (audit b09a993, H4): GitHub's Windows runner
+/// Runs on Windows as well: GitHub's Windows runner
 /// holds the symlink privilege. An account without it is answered with
 /// the product's own sentence, and that alone skips the case.
 #[cfg(any(unix, windows))]

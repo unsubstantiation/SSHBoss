@@ -1,12 +1,7 @@
-//! Rust ports of selected upstream `live-scp` cases, exercising behavior through
-//! the engine against the shared in-memory mock SSH server. The mock serves the
-//! remote shell (`ls -l -a --full-time`, `mkdir`, `rm`, `rmdir`, `mv`, `cp`,
-//! `chmod`, `ln`, `touch -t`, `readlink`, `sha256sum`) and the server's own
-//! `scp -f` / `scp -t`.
-//!
-//! Ported cases retain their upstream test names so their correspondence can be
-//! reviewed. The executable Rust tests, not a separate parity ledger, are the
-//! evidence for current behavior.
+//! Script-driven SCP and remote-shell cases exercising the engine against the
+//! shared in-memory mock SSH server. The mock serves the remote shell
+//! (`ls -l -a --full-time`, `mkdir`, `rm`, `rmdir`, `mv`, `cp`, `chmod`, `ln`,
+//! `touch -t`, `readlink`, `sha256sum`) and the server's own `scp -f` / `scp -t`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

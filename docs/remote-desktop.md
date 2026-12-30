@@ -7,7 +7,12 @@ Both viewers run inside SSHBoss.
 1. Create a site or open a session, choose **Remote desktop (RDP)**, and enter the host and port.
    To go through SSH, turn on **Use SSH tunnel** for the site, or select a connected SSH tab in the dialog.
 2. Open **RDP** and enter the user name, password and optional domain (or reuse the saved password
-   stored in the vault when the site has one). The initial size comes from the dialog or the saved site. Later window changes request a
+   stored in the vault when the site has one — it is used only when the tab is that saved RDP site at
+   the same host, port and user name, and a locked vault cannot supply it). For a saved site,
+   **Save password** stores the password you typed once the connection succeeds; leaving it empty
+   keeps the stored one and does not save anything new. A save needs an unlocked vault, and a save
+   failure is reported in the viewer without closing the connection that just opened. The initial
+   size comes from the dialog or the saved site. Later window changes request a
    new size from the server, and a refusal is logged.
 3. The server's certificate must be trusted and match the host you entered, even over SSH. For a
    private authority, paste its certificate under **Additional CA certificate** after verifying it.
@@ -177,10 +182,3 @@ fixture set.
   abandoned viewer closes after 60 seconds.
 - A one-pixel update marks input as processed. It has no identifier, so an unrelated update could be
   mistaken for it.
-
-**Provenance:** the KDrive wire format was worked out from the public behavior of the GPL-3.0
-[Casement KDrive client](https://github.com/Inkbraid/casement-plugin-x2go). This is an independent
-implementation; no code or captured data was copied, and it must stay that way. NX sessions carry X11
-drawing commands, which SSHBoss does not implement. Instead it launches the user's own installed
-`nxproxy` (GPL-2.0-only [`nxcomp`](https://github.com/ArcticaProject/nx-libs), kept outside this
-codebase as an external process) and tunnels its connection over SSH, as x2goclient does.

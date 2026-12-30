@@ -59,24 +59,6 @@ malware. Android uses its Keystore and a private `no_backup` directory
 ([Android](android.md#biometric-unlock)). For recovery after a password change or restore, see
 [vault and backup](vault-and-backup.md#biometric-unlock-and-recovery).
 
-### Hardware security keys
-
-Hardware security keys are not a vault-unlock alternative on desktop. The password stays the
-portable way in on every platform. Precisely:
-
-- **SSH authentication with a security key works.** A `sk-` security-key credential
-  offered by your SSH agent authenticates to servers like any other agent key, including
-  on jump hops. That protects the server login; it does not unlock the local vault.
-- **Android unlock is hardware-bound.** There the wrapping key lives in the hardware-backed
-  Android Keystore and a biometric match releases it (see
-  [Android](android.md#biometric-unlock)).
-- **Desktop unlock is not.** Windows Hello and fprintd only gate the application prompt, as
-  described above; same-user code can bypass them. A roaming security key cannot unlock the
-  desktop vault: that would need the WebAuthn PRF (or CTAP2 `hmac-secret`) extension to
-  derive a wrapping key from the authenticator, plus per-vault enrollment and recovery
-  rules. Until that exists, treat desktop biometric unlock as a convenience gate inside
-  your user account, not as hardware protection.
-
 ## Application interface
 
 - The service runs inside the application. The page receives sites with secrets removed.
@@ -93,6 +75,9 @@ portable way in on every platform. Precisely:
   refused. Nothing skips verification. A pin or known-hosts entry written as an **MD5**
   fingerprint is still accepted, with a log warning, because MD5 is weak. Pin the SHA-256
   fingerprint instead.
+- **Security-key SSH logins:** an `sk-` security-key credential offered by your SSH agent
+  authenticates to servers like any other agent key, including on jump hops. That protects
+  the server login; it does not unlock the local vault.
 - **TLS** is verified for FTPS, WebDAV, S3 and RDP. The exception is RDP's standard security mode
   (`rdp`), selectable per site: it is unencrypted by design (legacy no-encryption variant only) and
   every such connection logs a warning. NLA and TLS modes never fall back to it.

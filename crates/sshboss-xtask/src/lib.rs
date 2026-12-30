@@ -1,4 +1,4 @@
-//! Workspace build, translation, packaging, parity, hygiene, and CI tooling
+//! Workspace build, translation, packaging, hygiene, and CI tooling
 //! (`cargo xtask` / `cargo run --locked -p sshboss-xtask -- <subcommand>`).
 
 use std::path::{Path, PathBuf};

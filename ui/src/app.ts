@@ -2670,22 +2670,11 @@ async function moveToOtherPane() {
     toast(t("Moving into or out of an Android granted folder is unsupported; copy the item and delete the source manually after verifying it."), true);
     return;
   }
-  const directories = names.filter(name => {
-    const entry = state[source].entries.find((item: any) => item.name === name);
-    return entry && entry.is_dir;
-  });
-  // A local-to-local move rewrites a tree on this machine, so a folder is
-  // one entry the queue can copy recursively. A remote move still uses a
-  // single upload/download command per file.
-  if (directories.length && !tab.is_local) {
-    toast(t("Cross-panel move currently supports files only. Copy folders, then remove them separately."), true);
-    return;
-  }
   const direction = source === 'local' ? 'upload' : 'download';
   const destination = source === 'local' ? state.remote.path : state.local.path;
   const question = tab.is_local ?
     t("Move {count} item(s) to {destination}?\n\nLocal moves require a new destination on the same filesystem.", {count: names.length, destination}) :
-    t("Move {count} file(s) to {destination}?\n\nThe source is removed only after its transfer completes successfully.", {count: names.length, destination});
+    t("Move {count} item(s) to {destination}?\n\nEach source is removed only after its copy completes successfully. A folder keeps its changed entries and reports the move incomplete.", {count: names.length, destination});
   if (!confirm(question)) return;
   // A move deletes its source when the transfer lands, so it never takes
   // the mask or the speed limit from the dialog by accident: those decide
@@ -2706,7 +2695,7 @@ async function moveToOtherPane() {
   } else if (result.success) {
     toast(tab.is_local ?
       t("{count} local move(s) queued.", {count: names.length}) :
-      t("{count} move(s) queued. Source files are removed after successful transfer.", {count: names.length}));
+      t("{count} move(s) queued. Source files and folders are removed after successful transfer.", {count: names.length}));
     switchTab('queue');
     refreshQueue();
   } else {
@@ -2806,7 +2795,7 @@ async function renamePrompt(side: any) {
   if (result.conflict && confirm(t("An item named {name} already exists here. Replace it?", {name: newName}))) {
     result = await apiPost(endpoint, { tab: tabId(), old_name: names[0], new_name: newName, overwrite: true });
   }
-  if (result.directory_move_risk && confirm(t("The server's directory ETag may not cover all children. Files added or changed concurrently may be moved too. Continue?"))) {
+  if (result.directory_move_risk && confirm(SSHBossCore.transferRiskMessage(t, 'directory_move_risk'))) {
     result = await apiPost(endpoint, { tab: tabId(), old_name: names[0], new_name: newName, accept_directory_move_risk: true });
   }
   if (!result.success) toastError(result.error, t("Cannot rename."));
@@ -3353,10 +3342,10 @@ async function retryAllFailedTasks() {
 const LOG_LEVELS = ['info', 'error', 'cmd', 'success'];
 
 /* The panel shows two kinds of entry: the log the backend keeps, and the
- * ones the page adds itself - an error, which used to be a popup, and the
- * answer to a command the page ran. Both are held here because the backend
- * log is fetched again every four seconds and the panel is rebuilt from it;
- * an entry that was only in the markup would be gone at the next fetch. */
+ * ones the page adds itself - an error and the answer to a command the page
+ * ran. Both are held here because the backend log is fetched again every four
+ * seconds and the panel is rebuilt from it; an entry that was only in the
+ * markup would be gone at the next fetch. */
 let serverLogs: any[] = [];
 const clientLogs: any[] = [];
 let unreadErrors = 0;

@@ -26,30 +26,21 @@ jobs:
       # only the fixture.
       - name: Build the CI tooling
         run: cargo build -q --locked -p sshboss-xtask
-      # At ff34541 (run 46815452200) this step consumed the job's whole
-      # 30-minute bound and was cancelled inside it, so the KDrive cases never
-      # ran and the run's only verdict was "cancelled" - a check that reported
-      # nothing. Its own bound makes the failure name the fixture install
-      # instead of the job, and leaves the cases the budget they need. Dropping
+      # Its own bound makes a slow fixture install name itself instead of
+      # cancelling the job, and leaves the cases the budget they need. Dropping
       # -qq from the install means the log's last line names the package apt was
-      # working on, which is the difference between "apt was slow" and "apt hung"
-      # being answerable from the annotation.
-      # One step became three so a hang names itself: the twelve-minute budget
-      # at ff5e3ff died in this step and the annotation could not say whether
-      # the index, the packages or the account setup was what hung. Each half
-      # of the install gets one bounded retry, because a mirror that refused
-      # once is not a verdict on the fixture (chunk 8, D11).
+      # working on, so "apt was slow" and "apt hung" are distinguishable from
+      # the annotation. The install is split into bounded steps so a hang names
+      # which half stalled; each half gets one bounded retry, because a mirror
+      # that refused once is not a verdict on the fixture.
       - name: Update the apt index for the KDrive fixture
         timeout-minutes: 4
         run: ./target/debug/sshboss-xtask live-fixture-update-apt
-      # apt itself hung in this install twice in a row on master (32e1974 and
-      # 376d5f5: 613 s each, the step's whole ceiling, after nine runs of
-      # 71-143 s), and a hang takes the retry loop with it - attempt 1 never
-      # returns, so attempt 2 never starts. Since audit 376d5f5 (O2) each
-      # attempt runs under a clock of its own, inside the ceiling, so the
-      # retry gets its turn; dpkg is given no terminal to draw on; apt's
-      # downloads carry a timeout and retries of their own; and an attempt
-      # that died in the middle of a package is repaired before the next.
+      # Each attempt runs under a clock of its own, inside the ceiling, so a
+      # hang in attempt 1 does not take the retry loop with it; dpkg is given
+      # no terminal to draw on; apt's downloads carry a timeout and retries of
+      # their own; and an attempt that died in the middle of a package is
+      # repaired before the next.
       # The package set is two steps so a hang names which half: the X2Go
       # and KDrive servers, then the desktop session they display.
       - name: Install the X2Go server and KDrive packages

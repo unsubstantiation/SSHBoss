@@ -491,8 +491,7 @@ export default async function runSuite(ctx: ClientHarness) {
     doc.getElementById('siteTunnelLocalPort').value === '0');
 
   // The site form's port follows the protocol while it is still a default,
-  // and keeps a port the user typed. The form used to leave 22 under every
-  // protocol, so an FTP site was stored with the SSH port.
+  // and keeps a port the user typed.
   window.newSite();
   doc.getElementById('siteProtocol').value = 'ftp';
   window.siteProtocolChanged();
@@ -517,8 +516,8 @@ export default async function runSuite(ctx: ClientHarness) {
   check('a stored site without a port shows the port of its protocol',
     doc.getElementById('sitePort').value === '990' &&
       window.currentSiteForm().port === 990);
-  // Upstream keeps explicit TLS ('ftpes://') and implicit TLS ('ftps://')
-  // apart, so a site says which one it uses instead of a bare 'FTP'.
+  // Explicit TLS ('ftpes://') and implicit TLS ('ftps://') are separate
+  // protocols, so a site says which one it uses.
   const protocolOptions = Array.from(doc.getElementById('siteProtocol').options)
     .map(option => option.value);
   check('the site form offers both TLS schemes',

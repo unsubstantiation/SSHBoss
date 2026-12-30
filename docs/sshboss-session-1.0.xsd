@@ -4,9 +4,7 @@
   urn:sshboss:session:1.0, which names this writer: a log produced here says so,
   and a log produced by another program is not claimed as ours.
 
-  The schema's shape follows the action-log design this project descends from,
-  and the acknowledgement in NOTICE records that history. It is written so tests
-  can validate logs offline:
+  The schema is written so tests can validate logs offline:
 
     - '<session>' holds operations directly, or '<group>' elements (one
       per script command; this client always groups), each holding
@@ -19,9 +17,8 @@
       '<type>' is the single 'ls' type character in upper case ('D' for
       a directory), 'stat' one '<file>' with no '<filename>'.
     - Every timestamp is UTC in the 'YYYY-MM-DDTHH:MM:SS.NNNZ' spelling.
-    - 'difference' (one synchronization comparison item) takes the
-      parameters upstream emits for it: action, type, filename, size,
-      modification, in the order its emitter writes them.
+    - 'difference' (one synchronization comparison item) carries the
+      action, type, filename, size and modification parameters in that order.
 
   An operation the format has no element for (creating a symbolic link
   is the documented example) is simply absent from the log.
@@ -184,9 +181,9 @@
     </xs:sequence>
   </xs:complexType>
 
-  <!-- One synchronization comparison item. Upstream writes 'action'
-       first, then the local and/or remote file's type/filename/size/
-       modification groups; a reader takes them in order. -->
+  <!-- One synchronization comparison item: 'action' first, then the
+       local and/or remote file's type/filename/size/modification
+       groups; a reader takes them in order. -->
   <xs:complexType name="differenceType">
     <xs:sequence>
       <xs:choice minOccurs="0" maxOccurs="unbounded">
@@ -252,8 +249,8 @@
         <xs:group ref="operations"/>
       </xs:choice>
       <xs:attribute name="name" type="xs:string"/>
-      <!-- Upstream always writes 'start'; 'id' appears on sessions an
-           assembly drives. Neither is needed by a reader. -->
+      <!-- 'start' identifies the session start; 'id' is optional.
+           Neither is needed by a reader. -->
       <xs:attribute name="start" type="xs:dateTime"/>
       <xs:attribute name="id" type="xs:string"/>
     </xs:complexType>

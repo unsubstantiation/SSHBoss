@@ -2165,7 +2165,7 @@ fn publish_saf_tree(
 /// overwrite preconditions and a local path is not a publish, so those give
 /// `None`. The guard in `upload_single_file` asks this, and so does the
 /// service when a synchronize run has to be acknowledged before it is
-/// queued - one list, so the two cannot drift apart (audit 376d5f5, O14).
+/// queued - one list, so the two cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StagedPublish {
     Sftp,

@@ -282,8 +282,7 @@ jobs:
     steps:
       # cmake is not a GUI package either: libopus_sys (via opus2, for the
       # RDP audio backends) builds its bundled Opus with CMake, and a bare
-      # Debian container has none — hosted Ubuntu runners preinstall it,
-      # which is why only this job failed at 1012d46.
+      # Debian container has none — hosted Ubuntu runners preinstall it.
       - name: Install Debian build and GUI test dependencies
         run: |
           apt-get update -qq

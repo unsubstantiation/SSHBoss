@@ -411,14 +411,12 @@ mod stage_tests {
 
     /// A coordinator that cannot be taken decides nothing about the material.
     ///
-    /// The removal used to sit inside the coordinator's `if let Ok(..)`, so a root
-    /// the coordinator could not use left the decrypted key on disk and said
-    /// nothing at all - the report was inside the same block. The root is
-    /// retargeted under a regular file because a runner cannot make the real one
-    /// unreadable, and `create_private_dir` under a file fails the same way on
-    /// every host, with no symlink privilege and no second user. What survives is
-    /// the empty lock file, which the next recovery pass takes; that is asserted
-    /// too, because "it self-heals" is the whole reason leaving it is not reported.
+    /// The root is retargeted under a regular file because a runner cannot
+    /// make the real one unreadable, and `create_private_dir` under a file fails
+    /// the same way on every host, with no symlink privilege and no second user.
+    /// What survives is the empty lock file, which the next recovery pass takes;
+    /// that is asserted too, because "it self-heals" is the whole reason leaving
+    /// it is not reported.
     ///
     /// This case does not touch the unwiped-material slot: the slot is
     /// process-wide, and draining it here could take the entry

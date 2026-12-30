@@ -65,9 +65,10 @@ Builds are not claimed to be reproducible bit for bit.
 
 | When | What runs |
 | --- | --- |
-| Pull request | Rust and interface tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications, dependency audit |
-| Push to `master` | Linux and Windows builds with window tests, the signed Android APK, and the KDrive, xrdp and backup-portability tests |
-| Tag push, or started by hand | **Release** publishing (below); the manual Android emulator smoke ([Android](android.md)) |
+| Pull request | Rust and UI tests on Linux, engine and platform tests on Windows, compile checks for the Windows and Android applications, dependency audit |
+| Push to `master` | Linux and Windows builds and packages, the signed Android APK, and the cross-OS backup-portability tests |
+| Tag push, or started by hand | **Release** publishing (below) |
+| Started by hand, or on a schedule | Android emulator smoke ([Android](android.md)), native Linux and Windows GUI smokes, xrdp and X2Go integration, and the weekly Windows RDP integration |
 
 Downloads are artifacts of `master` runs. Tagging a commit (`v*`), or starting **Release**
 by hand with an existing tag, runs `.github/workflows/release.yml`. It attaches that

@@ -91,7 +91,7 @@ async fn a_script_runs_through_the_same_dispatch_as_the_page() {
     assert_eq!(reply.status, 400, "{}", reply.payload);
 }
 
-/// Audit 376d5f5, O11: every named action in `automation_script::ACTIONS`
+/// Every named action in `automation_script::ACTIONS`
 /// runs through `dispatch_automation` -> `POST /api/automation/run`
 /// against its real backing state (including a live loopback WebDAV server
 /// for `open-tab`, `list-remote`, queued transfer control and `close-tab`)
@@ -1638,7 +1638,7 @@ async fn exercise_locked_webdav_upload_cleanup(local: &Path) {
 /// A real machine's readings through an authenticated exec channel. The
 /// parsers had only recorded text; here the fixture's exec channel runs
 /// the probe in a real shell on this host, and the snapshot is compared
-/// with the same files and commands read directly (audit 8d1cbc6, G4).
+/// with the same files and commands read directly.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
@@ -1707,19 +1707,15 @@ async fn live_sftp_monitor_reads_this_machine_through_the_exec_channel() {
 }
 
 /// A session carried through a real SOCKS5 proxy and a real HTTP CONNECT
-/// proxy, each checking its credential end to end. The upstream suite's
-/// `TestProxyServer.py` speaks both (RFC 1928 with RFC 1929 credentials,
-/// Basic auth on CONNECT), prints `AUTH`, `CONNECT host:port` and
-/// `REJECT wrong-password`, and closes on a bad credential; it was checked
-/// against curl before this case was written (200 through the right
-/// credential, exits 97 and 56 on the wrong one). The dialler's own cases
-/// prove the handshake, the no-downgrade rule and that a failed proxy
-/// never falls back to a direct connection; this is the half they cannot
-/// produce - a server that refuses (audit b09a993, H1). Since audit
-/// 376d5f5 (O5) the case is portable - the fixtures run under the
-/// interpreter `python3()` names and no `cfg` holds it back - and the
-/// Windows job sets the gate with paramiko installed; its first Windows
-/// run is master's Windows job on that merge.
+/// proxy, each checking its credential end to end. `TestProxyServer.py`
+/// speaks both (RFC 1928 with RFC 1929 credentials, Basic auth on CONNECT),
+/// prints `AUTH`, `CONNECT host:port` and `REJECT wrong-password`, and closes
+/// on a bad credential. The dialler's own cases prove the handshake, the
+/// no-downgrade rule and that a failed proxy never falls back to a direct
+/// connection; this is the half they cannot
+/// produce - a server that refuses. The case is portable: the fixtures run
+/// under the interpreter `python3()` names, no `cfg` holds it back, and the
+/// Windows job sets the gate with paramiko installed.
 #[tokio::test]
 async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
     if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }
@@ -1791,22 +1787,20 @@ async fn live_proxy_sessions_are_carried_through_socks5_and_http_connect() {
 }
 
 /// A session carried through a real SOCKS4 proxy in both of its forms,
-/// each checking its credential end to end. The upstream suite's
-/// `TestProxyServer.py` speaks the classic request (VN 4, CD 1, port,
+/// each checking its credential end to end. `TestProxyServer.py`
+/// speaks the classic request (VN 4, CD 1, port,
 /// IPv4 address, `userid\0`) and the SOCKS4a form (`0.0.0.1`, then the
 /// domain after the userid), answers CD 90 or 91 in an eight-byte reply
 /// as a client reads it, and reports `AUTH <userid>`,
 /// `CONNECT <name>:<port>` with the name as the client sent it, and
-/// `REJECT wrong-userid` without a tunnel; it was checked against curl's
-/// own `--socks4` and `--socks4a` before this case was written (a real
-/// request through each, exit 97 on a wrong userid). A tab whose host
+/// `REJECT wrong-userid` without a tunnel. A tab whose host
 /// is a name leaves the resolving to the proxy and goes out as SOCKS4a;
 /// one whose host is an address goes out as plain SOCKS4 - the proxy's
 /// report tells the two apart (`localhost` against `127.0.0.1`). The
 /// dialer's own cases cover the handshake and the no-fallback rule; this
-/// is the half they cannot produce - a server that refuses (audit
-/// 49700ea, L2). Portable since audit 376d5f5 (O5), like its SOCKS5
-/// and HTTP twin: the Windows job sets the gate with paramiko installed.
+/// is the half they cannot produce - a server that refuses. Portable,
+/// like its SOCKS5 and HTTP twin: the Windows job sets the gate with
+/// paramiko installed.
 #[tokio::test]
 async fn live_proxy_sessions_are_carried_through_socks4_and_socks4a() {
     if std::env::var_os("SSHBOSS_LIVE_PROXY").is_none() { return; }

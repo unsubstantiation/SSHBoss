@@ -933,7 +933,7 @@ impl RemoteSession for ScpSession {
 // Recursive streams: `scp -r`'s D/E records over one exec channel.
 //
 // The listing walk above transfers a tree one file per exec; this is the
-// protocol's own recursive mode (audit 49700ea, L1). The peer's records are
+// protocol's own recursive mode. The peer's records are
 // untrusted input, so: every name is validated before it is joined to a
 // destination and may never carry a separator; every record is counted
 // against bounds - depth, entries, declared bytes - that match the queue's
@@ -1267,7 +1267,7 @@ fn create_tree_directory(path: &Path) -> Result<bool, String> {
 /// Best effort: a directory's modification time through the platform's own
 /// opener, which asks for write access where a read-only open of a directory is
 /// refused (Windows) and records a refusal instead of dropping it; files get
-/// theirs through the stage before publication (audit 6908e41, M2).
+/// theirs through the stage before publication.
 fn apply_directory_time(path: &Path, mtime: i64) {
     if mtime <= 0 {
         return;
@@ -1809,7 +1809,7 @@ mod tests {
         assert!(scp_parse_header_line("C0644 10 ../escape\n").is_err());
     }
 
-    // --- recursive streams (audit 49700ea, L1) -------------------------------
+    // --- recursive streams -------------------------------
 
     fn tree_options(bounds: ScpTreeBounds, existing: ScpExisting) -> ScpTreeOptions<'static> {
         ScpTreeOptions {

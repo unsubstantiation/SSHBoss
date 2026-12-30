@@ -1,10 +1,6 @@
-//! Rust ports of upstream `script` cases, plus engine-level cases for which the
-//! retired `unit` and `live-*` suites were the only evidence. These cases
-//! exercise behavior through the shipped engine APIs and script interpreter.
-//!
-//! Ported cases retain their upstream test names so their correspondence can be
-//! reviewed. The executable Rust tests, not a separate parity ledger, are the
-//! evidence for current behavior.
+//! Engine-level script and interpreter cases exercising behavior through the
+//! shipped engine APIs and script interpreter.
+
 
 use std::sync::Arc;
 
@@ -43,7 +39,6 @@ fn ambient_var() -> Option<(String, String)> {
     })
 }
 
-/// The upstream case name is `test_script_parameters`.
 #[tokio::test]
 async fn test_script_parameters() {
     let expanded = expand_script_parameters("echo %1%-%2%-end", &["one".into(), "two".into()])
@@ -108,7 +103,6 @@ async fn test_script_parameters() {
     );
 }
 
-/// The upstream case name is `test_option_resume_values`.
 #[tokio::test]
 async fn test_option_resume_values() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -149,8 +143,6 @@ async fn test_option_resume_values() {
     );
 }
 
-/// The upstream case name is
-/// `test_transfer_presets_and_permission_switches`.
 #[tokio::test]
 async fn test_transfer_presets_and_permission_switches() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -258,7 +250,6 @@ async fn test_transfer_presets_and_permission_switches() {
     assert!(out.contains("speed"), "the refusal names the setting: {out}");
 }
 
-/// The upstream case name is `test_stored_sessions`.
 #[tokio::test]
 async fn test_stored_sessions() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -314,8 +305,7 @@ async fn test_stored_sessions() {
     );
 }
 
-/// The upstream case name is `test_stored_session_folders`: a site stored in
-/// a folder is listed under it, and the folder can be removed as a whole.
+/// A site stored in a folder is listed under it, and the folder can be removed as a whole.
 #[tokio::test]
 async fn test_stored_session_folders() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -401,9 +391,8 @@ async fn test_a_stored_session_keeps_its_tunnel_local_port() {
     assert_eq!(tunnel.local_port, 1080, "the local port survives");
 }
 
-/// The upstream case name is `test_a_stored_session_keeps_its_proxy`:
-/// the proxy a site is saved with is the one the site reads back, and a
-/// proxy the protocol cannot run is refused rather than quietly dropped.
+/// The proxy a site is saved with is the one the site reads back, and a proxy the protocol
+/// cannot run is refused rather than quietly dropped.
 #[tokio::test]
 async fn test_a_stored_session_keeps_its_proxy() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -488,9 +477,8 @@ async fn test_a_stored_session_keeps_its_proxy() {
     );
 }
 
-/// The upstream case name is `test_tunnel_settings_validation_is_fail_closed`:
-/// a jump host that is not named, or a name that cannot be a host, is
-/// refused before any connection is attempted.
+/// A jump host that is not named, or a name that cannot be a host, is refused before any
+/// connection is attempted.
 #[tokio::test]
 async fn test_tunnel_settings_validation_is_fail_closed() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -537,7 +525,6 @@ async fn test_tunnel_settings_validation_is_fail_closed() {
     );
 }
 
-/// The upstream case name is `test_session_export_import`.
 #[tokio::test]
 async fn test_session_export_import() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -582,8 +569,6 @@ async fn test_session_export_import() {
     );
 }
 
-/// The upstream case name is
-/// `test_rawsettings_refuse_a_setting_this_build_would_drop`.
 #[tokio::test]
 async fn test_rawsettings_refuse_a_setting_this_build_would_drop() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -612,7 +597,6 @@ async fn test_rawsettings_refuse_a_setting_this_build_would_drop() {
     );
 }
 
-/// The upstream case name is `test_rawsettings_validate_their_values`.
 #[tokio::test]
 async fn test_rawsettings_validate_their_values() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -655,8 +639,7 @@ async fn test_rawsettings_validate_their_values() {
         "the refusal names the missing setting: {out}"
     );
 
-    // '-rawsettings=N' takes exactly N parameters, the way upstream's list
-    // switches do.
+    // '-rawsettings=N' takes exactly N parameters, as list switches do.
     let (ok, out) = run_line(
         &mut interp,
         "open sftp://alice@example.com/ -rawsettings=2 ProxyHost=proxy",
@@ -669,10 +652,8 @@ async fn test_rawsettings_validate_their_values() {
     );
 }
 
-/// The upstream case name is `test_ftp_and_tls_raw_settings` (the retired
-/// `unit` suite's `TestFtpAndTlsSettings`): the FTP engine's policy and the
-/// TLS policy are applied by name, in the forms people write them, and a
-/// value outside that set is refused by name.
+/// The FTP engine's policy and the TLS policy are applied by name, in the forms people write
+/// them, and a value outside that set is refused by name.
 #[tokio::test]
 async fn test_ftp_and_tls_raw_settings() {
     let mut spec = ParsedSiteSpec::default();
@@ -718,7 +699,7 @@ async fn test_ftp_and_tls_raw_settings() {
         "the refusal names the setting: {refused}"
     );
 
-    // 'Ftps' is upstream's TFtps, by number: 0 is plain FTP, 1 implicit TLS,
+    // 'Ftps' is numbered: 0 is plain FTP, 1 implicit TLS,
     // 2 and 3 explicit TLS.
     for (value, protocol) in [
         ("1", ProtocolScheme::Ftps),
@@ -934,10 +915,7 @@ fn test_every_documented_raw_setting_is_accepted_by_name() {
 }
 
 
-/// The upstream case name is `test_raw_settings_survive_a_stored_session`
-/// (the retired `live-curl` suite's
-/// `test_saved_session_keeps_ftp_and_tls_settings`): a setting the session
-/// stores is read back, so a site opened later behaves the way it was
+/// A setting the session stores is read back, so a site opened later behaves the way it was
 /// saved.
 #[tokio::test]
 async fn test_raw_settings_survive_a_stored_session() {
@@ -983,11 +961,8 @@ async fn test_raw_settings_survive_a_stored_session() {
     validate_session_settings(&spec).expect("the restored settings are valid");
 }
 
-/// The upstream case name is `test_preset_matches_a_session_and_a_mask`
-/// (the retired `live-dav` suite's
-/// `test_transfer_preset_drives_ascii_and_loads_with_the_site`): a preset
-/// whose rule names the host applies to that host's transfers, and a preset
-/// whose rule names a file mask applies to the files that mask names.
+/// A preset whose rule names the host applies to that host's transfers, and a preset whose
+/// rule names a file mask applies to the files that mask names.
 #[tokio::test]
 async fn test_preset_matches_a_session_and_a_mask() {
     let mut store = TransferPresetStore::default();
@@ -1042,9 +1017,8 @@ async fn test_preset_matches_a_session_and_a_mask() {
     );
 }
 
-/// The upstream case name is `test_relative_timestamp_offsets`: a relative
-/// time moves a moment by a number of units, in the directions and the
-/// units people write.
+/// A relative time moves a moment by a number of units, in the directions and the units
+/// people write.
 #[tokio::test]
 async fn test_relative_timestamp_offsets() {
     // A base of 2026-03-15T12:34:56Z.
@@ -1089,8 +1063,7 @@ async fn test_relative_timestamp_offsets() {
     );
 }
 
-/// The upstream case name is `test_timestamp_format_tokens`: the timestamp
-/// formats are the ones upstream's `FormatDateTime` produces.
+/// The timestamp formats follow the `FormatDateTime` token set.
 #[tokio::test]
 async fn test_timestamp_format_tokens() {
     const MONTHS: [&str; 12] = [
@@ -1159,8 +1132,7 @@ async fn test_timestamp_format_tokens() {
     );
 }
 
-/// The upstream case name is `test_xml_action_log`: the XML action log
-/// writes this program's session format - one `<session>` root in its own
+/// The XML action log writes this program's session format - one `<session>` root in its own
 /// `urn:sshboss:session:1.0` namespace, one `<group>` per command named by its masked line,
 /// and a `<failure>` with the command's errors when it failed.
 #[tokio::test]
@@ -1186,7 +1158,7 @@ async fn test_xml_action_log() {
     );
     assert!(
         text.contains("name=\"nosession\""),
-        "a run that never connected keeps the upstream fallback name: {text}"
+        "a run that never connected keeps the fallback name: {text}"
     );
     assert!(
         text.contains("<group name=\"option batch continue\""),
@@ -1400,9 +1372,8 @@ async fn test_xml_log_fixtures_match_the_session_schema() {
     );
 }
 
-/// The upstream case name is `test_xml_action_log_is_closed`: the log ends
-/// in one complete document, not in a half element, even when no command
-/// ever opened a session.
+/// The log ends in one complete document, not in a half element, even when no command ever
+/// opened a session.
 #[tokio::test]
 async fn test_xml_action_log_is_closed() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -1433,9 +1404,8 @@ async fn test_xml_action_log_is_closed() {
     );
 }
 
-/// The upstream case name is `test_preset_store_round_trips`: the preset
-/// file is written and read back, so a preset stored by one run is the
-/// preset the next run finds.
+/// The preset file is written and read back, so a preset stored by one run is the preset the
+/// next run finds.
 #[tokio::test]
 async fn test_preset_store_round_trips() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -1489,9 +1459,8 @@ async fn test_preset_store_round_trips() {
     );
 }
 
-/// The upstream case name is `test_preset_describes_a_smart_resume`: the
-/// description of a preset names its resume support the way upstream's own
-/// listing does - 'on', 'off', or the threshold in KiB.
+/// The description of a preset names its resume support as 'on', 'off',
+/// or the threshold in KiB.
 #[tokio::test]
 async fn test_preset_describes_a_smart_resume() {
     let mut preset = TransferPreset {
@@ -1541,8 +1510,7 @@ async fn test_preset_describes_a_smart_resume() {
     );
 }
 
-/// The upstream case name is `test_help_lists_commands_and_command_help`:
-/// the help lists the commands, and every command it lists has its own help.
+/// The help lists the commands, and every command it lists has its own help.
 #[tokio::test]
 async fn test_help_lists_commands_and_command_help() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -1582,8 +1550,7 @@ async fn test_help_lists_commands_and_command_help() {
     );
 }
 
-/// The upstream case name is `test_script_command_list`: the command list
-/// the interpreter answers with is the one the help prints, so a command
+/// The command list the interpreter answers with is the one the help prints, so a command
 /// cannot be reachable without being documented.
 #[tokio::test]
 async fn test_script_command_list() {
@@ -1672,10 +1639,8 @@ async fn test_the_help_exit_and_delsession_aliases_and_the_show_answer() {
 /// `versions` is the console command the S3 object-versions addition
 /// named without a case: the S3-only refusal on any other session, the
 /// syntax line, the empty answer, and the listing itself - two uploads of
-/// one object through the interpreter against the upstream suite's S3
-/// fixture, whose version ids are deliberately URL-hostile, listed newest
-/// first with the latest marked and the older one a plain version, each
-/// with its own size.
+/// one object with URL-hostile version ids, listed newest first with the
+/// latest marked and the older one a plain version, each with its own size.
 #[tokio::test]
 async fn versions_lists_an_s3_objects_versions_through_the_interpreter() {
     use sshboss_test_support::{S3ServerConfig, S3TestServer};
@@ -2092,7 +2057,7 @@ async fn test_option_resume_modes_decide_staging_through_the_interpreter() {
     assert!(ok, "exit: {out}");
 }
 
-/// Audit 376d5f5, O12: a transfer preset driving an ASCII upload against the
+/// A transfer preset driving an ASCII upload against the
 /// loopback WebDAV server, per-item automatic mask matching that keeps binary
 /// siblings untouched, a preset stored with a site loading when `sessions`
 /// opens that site, and failing closed when a site's stored preset has been

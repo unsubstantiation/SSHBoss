@@ -146,7 +146,7 @@ pub fn patch_android_build_task(root: &Path) -> Result<(), String> {
 }
 
 /// Keep the generated project on the available and tested Android API level.
-/// Fail closed if the upstream template changes shape rather than silently
+/// Fail closed if the generated template changes shape rather than silently
 /// raising the target SDK and changing runtime behavior.
 fn patch_android_sdk_levels(text: &str) -> Result<String, String> {
     let mut result = text.to_string();

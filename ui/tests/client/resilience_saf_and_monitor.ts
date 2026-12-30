@@ -13,7 +13,7 @@ export default async function runSuite(ctx: ClientHarness) {
   const { LOCAL_DIRS, REMOTE_DIRS } = mockState;
   /* Payload shapes. The backend is the only source of these objects, so a
    * field that is missing or of the wrong type has to be survivable: each
-   * of these used to throw out of a render or a poll, which left the page
+   * of these can throw out of a render or a poll, which leaves the page
    * silently stale - no tabs, no queue, no logs - with the error only in
    * the browser console. */
   check('a message that is not a string is translated to nothing',
@@ -477,7 +477,7 @@ export default async function runSuite(ctx: ClientHarness) {
   await window.refreshLogs();
 
   // ---- Errors are log entries, not popups -------------------------------
-  /* A failure used to be a toast: gone after four seconds, and nothing to read
+  /* A failure is logged in the panel rather than a transient toast: nothing to read
    * back for anyone who was not looking at that moment. Every failure the page
    * reports goes through toast(message, true), so the backend is made
    * unreachable here - the one failure that reaches every caller - and the

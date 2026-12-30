@@ -1,10 +1,8 @@
 //! The terminal *model*: what the screen is, not how it is painted.
 //!
-//! The embedded terminal used to be `xterm.js`, a JavaScript emulator that both
-//! parsed the VT stream and painted it into a DOM node. This crate owns the
-//! parsing half in Rust, on top of `alacritty_terminal` (Alacritty's VT parser
-//! and grid, published separately from the Alacritty binary and carrying no
-//! renderer, window or GPU dependency).
+//! This crate owns the VT parsing and screen model in Rust, on top of
+//! `alacritty_terminal` (Alacritty's VT parser and grid, published separately
+//! from the Alacritty binary and carrying no renderer, window or GPU dependency).
 //!
 //! Splitting the two halves is what makes more than one presentation possible
 //! from one model: the desktop app shows a terminal in its own OS window, and
@@ -38,9 +36,8 @@ use serde::Serialize;
 
 /// The scrollback depth a new screen starts with.
 ///
-/// This is the one number the page used to pass to `xterm.js` (`scrollback:
-/// 5000`); keeping it here keeps a terminal's history independent of which
-/// window happens to be showing it.
+/// Keeping this here keeps a terminal's history independent of which window
+/// happens to be showing it.
 pub const DEFAULT_SCROLLBACK: usize = 5_000;
 
 /// Attribute bits for one cell, resolved by the model.
@@ -353,9 +350,9 @@ impl TerminalScreen {
             return Err(ScreenError::EmptyDimensions);
         }
         let shared = Arc::default();
-        // Spelled out rather than `..Default::default()`: the crate is pinned
-        // to one release, and a new field upstream is exactly the change that
-        // should be read before a terminal picks up a default nobody reviewed.
+        // Spelled out rather than `..Default::default()` so a new field in a
+        // newer alacritty_terminal release is reviewed before a terminal picks
+        // up a default nobody chose.
         let defaults = Config::default();
         let config = Config {
             scrolling_history: scrollback,
@@ -1366,7 +1363,7 @@ mod tests {
     /// arrive as CR LF because the PTY turned them, not because this case
     /// wrote them. The screen shows a line as written and a 200-column line
     /// wrapped across three rows below it, with the cursor on the row after
-    /// them (audit 8d1cbc6, G6).
+    /// them.
     #[cfg(unix)]
     #[test]
     fn a_real_pty_output_reaches_the_rendered_screen() {
@@ -1404,7 +1401,7 @@ mod tests {
     /// identical runs here, but not guaranteed), so this case asserts only
     /// what holds either way - an output line that ends with the text and
     /// never carries the `echo`, and a shell prompt on the screen. A resize
-    /// repainting is the page's half and stays there (audit b09a993, H6).
+    /// repainting is the page's half and stays there.
     #[cfg(unix)]
     #[test]
     fn an_interactive_shell_prompt_and_echoed_input_reach_the_rendered_screen() {

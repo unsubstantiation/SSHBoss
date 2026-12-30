@@ -370,11 +370,9 @@ pub mod commands {
 
     /// Opens one terminal in its own OS window.
     ///
-    /// A terminal used to be a modal inside the main window, so a person
-    /// watching a build had it either in front of the file panes or behind
-    /// them. A window can be alt-tabbed to on its own, moved to a second
+    /// A window can be alt-tabbed to on its own, moved to a second
     /// screen, and kept beside the editor while the file panes stay where they
-    /// were; that is the whole reason it is a window and not a modal.
+    /// are; that is the whole reason it is a window and not a modal.
     ///
     /// The new window is labelled `terminal-<id>`, which is what tells the page
     /// inside it which terminal it is showing. Reopening the same terminal

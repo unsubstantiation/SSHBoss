@@ -643,8 +643,8 @@ mod tests {
 
     /// `security.proxy-isolation` said what remains is isolation observed end
     /// to end - traffic through a real SOCKS relay and a real HTTP CONNECT
-    /// proxy with the bypass list honoured. The upstream suite's proxy
-    /// fixture is both relays and reports what it was asked, and the mock
+    /// proxy with the bypass list honoured. The proxy fixture is both relays
+    /// and reports what it was asked, and the mock
     /// SSH server is the target: a site whose policy names the relay gets an
     /// SFTP session through it and the relay's report holds the authenticated
     /// request for the target; a site whose exclude list names the host under
@@ -881,7 +881,7 @@ mod tests {
     /// certificate that is not one - and the system roots alone, or a
     /// directory holding another CA, are refused by the verifier with its own
     /// words, not by a connection error. No case had driven a connection with
-    /// these settings in force (audit 6908e41, M3).
+    /// these settings in force.
     #[tokio::test]
     async fn a_davs_site_connects_through_the_ca_directory_and_file_raw_settings() {
         let pki = sshboss_test_support::generate_test_tls_pki(9);

@@ -6,7 +6,9 @@ use sshboss_proto::rdp_connector::{
     apply_desktop_options, desktop_config, negotiate_with_channels, NegotiateFailure, RdpAudioPlayback, RdpChannelOptions, RdpDriveMapping, RdpUdpRequest,
     MAX_RDP_PIXELS,
 };
+use sshboss_engine::url_and_raw::ParsedSiteSpec;
 use sshboss_proto::remote_desktop::DesktopOptions;
+use sshboss_types::ProtocolScheme;
 use sshboss_proto::rdp_session::RdpSession;
 use sshboss_proto::rdp_transport::{self, RdpRoute};
 
@@ -39,15 +41,37 @@ impl CommanderService {
         ApiReply { status: 200, payload: json!({"success": true, "cancelled": pending.is_some()}) }
     }
 
-    /// Open an explicitly requested NLA or verified TLS-only session. Credentials are supplied for
-    /// this attempt and are never stored or included in responses. SSH routes
-    /// use an already authenticated tab; failures do not fall back to direct.
+    /// Open an explicitly requested NLA or verified TLS-only session. The
+    /// password is supplied for this attempt and is never included in
+    /// responses or logs; an empty password reuses the tab's saved site
+    /// password for the same identity. With `save_password: true` a typed
+    /// password is stored for the tab's saved site once the connection
+    /// succeeds, and only while the site still matches that session. A save
+    /// failure is reported in the answer, never by failing the open.
+    /// SSH routes use an already authenticated tab; failures do not fall back
+    /// to direct.
     pub(crate) async fn rdp_open(&self, mut body: Value) -> ApiReply {
         let Some(tab_id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab."); };
         let Some(host) = take_text(&mut body, "host", 253).filter(|s| !s.is_empty()) else { return api_error(400, "Invalid RDP host."); };
         let Some(username) = take_text(&mut body, "username", 512).filter(|s| !s.is_empty()) else { return api_error(400, "RDP username required."); };
-        let Some(password) = take_text(&mut body, "password", 4096) else { return api_error(400, "RDP password required."); };
-        let password = zeroize::Zeroizing::new(password);
+        // The typed password is used for this attempt only; it is never
+        // stored unless the request explicitly asks for it, and never
+        // included in responses or logs. An empty field may reuse the
+        // tab's saved RDP site password for the same identity.
+        let password = match body.as_object_mut().and_then(|object| object.remove("password")) {
+            Some(Value::String(value)) if value.len() <= 4096 => value,
+            _ => return api_error(400, "RDP password required."),
+        };
+        let typed_password_empty = password.is_empty();
+        let mut password = zeroize::Zeroizing::new(password);
+        let request_save_password = match body.get("save_password") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return api_error(400, "Invalid RDP save password setting."),
+        };
+        // Only a password the user just typed can be stored; reusing the
+        // stored one saves nothing new.
+        let save_requested = request_save_password && !typed_password_empty;
         let domain = match body.get("domain") {
             None | Some(Value::Null) => None,
             Some(_) => match take_text(&mut body, "domain", 512) {
@@ -153,7 +177,7 @@ impl CommanderService {
         let body_compression = match body_bool("compression", "Invalid RDP compression setting.") { Ok(v) => v, Err(reply) => return reply };
         let body_fullscreen = match body_bool("fullscreen", "Invalid RDP fullscreen setting.") { Ok(v) => v, Err(reply) => return reply };
         let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
-        let (ssh, raw_fields, route_warning) = {
+        let (ssh, raw_fields, route_warning, tab_spec, tab_site) = {
             let mut state = self.state.lock().expect("state mutex");
             state.rdp.retain(|_, entry| !entry.bridge.is_finished());
             if state.rdp.contains_key(&tab_id) || state.rdp_pending.contains_key(&tab_id) {
@@ -164,6 +188,8 @@ impl CommanderService {
             }
             let Some(tab) = state.tabs.get(&tab_id) else { return api_error(400, "No such tab."); };
             let raw_fields = tab.spec.as_ref().map(|spec| spec.raw_fields.clone()).unwrap_or_default();
+            let tab_spec = tab.spec.clone();
+            let tab_site = tab.site_name.clone();
             let configured_jump = tab.spec.as_ref().and_then(|spec| spec.session.tunnel.as_ref())
                 .is_some_and(|tunnel| tunnel.enabled && !tunnel.host.trim().is_empty());
             let configured_proxy = tab.spec.as_ref().and_then(|spec| spec.raw_fields.get("proxy_method"))
@@ -190,9 +216,21 @@ impl CommanderService {
                 Some(ssh)
             } else { None };
             state.rdp_pending.insert(tab_id, RdpPending { cancel: cancel.clone(), request_id });
-            (ssh, raw_fields, route_warning)
+            (ssh, raw_fields, route_warning, tab_spec, tab_site)
         };
         let _reservation = RdpOpenReservation { state: self.state.clone(), tab: tab_id, cancel: cancel.clone() };
+        // An empty password field reuses the tab's saved RDP site password,
+        // but only for the exact identity the viewer asked for. A locked
+        // vault or a changed site leaves nothing to reuse.
+        if password.is_empty() {
+            let _guard = self.session_key_lock.lock().expect("session key lock");
+            let stored = tab_spec.as_ref().and_then(|spec| {
+                let store = SessionStore::load_from_dir(&self.config_root(), self.secret_vault.as_ref()).ok()?;
+                saved_rdp_password(spec, tab_site.as_deref(), &store, &host, port, &username)
+            });
+            let Some(stored) = stored else { return api_error(400, "RDP password required."); };
+            password = zeroize::Zeroizing::new(stored);
+        }
         // Channel options: per-open body overrides win over site raw settings.
         let site_opts = DesktopOptions::from_raw_fields(&raw_fields);
         let channels = RdpChannelOptions {
@@ -240,6 +278,9 @@ impl CommanderService {
         let compression = body_compression.unwrap_or(site_opts.compression);
         let fullscreen = body_fullscreen.unwrap_or(site_opts.fullscreen);
         let display_host = host.clone();
+        let request_host = host.clone();
+        let request_username = username.clone();
+        let connect_password = password.clone();
         let connect = async move {
             const MAX_REDIRECTS: u32 = 2;
             let mut current_host = host.clone();
@@ -257,7 +298,7 @@ impl CommanderService {
                     .map_err(NegotiateFailure::Failed)?;
                 let mut config = desktop_config(
                     current_username.clone(),
-                    (*password).clone(),
+                    connect_password.as_str().to_owned(),
                     current_domain.clone(),
                     width,
                     height,
@@ -393,15 +434,95 @@ impl CommanderService {
                 return api_error(409, "The tab changed while RDP was connecting.");
             }
         };
+        // The connection is proven before the typed password is kept. A tab
+        // without a saved site (or a request that did not ask) stores nothing,
+        // and a failure here never discards the connection that just opened:
+        // the answer reports whether the password was saved.
+        let (password_saved, password_save_error) = if save_requested {
+            match self.persist_rdp_password(tab_id, &request_host, port, &request_username, password.as_str()) {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
+            }
+        } else {
+            (false, None)
+        };
         ApiReply { status: 200, payload: json!({ "success": true, "tab": tab_id, "generation": generation,
             "width": actual.width, "height": actual.height, "unicode_input": unicode_input, "chunk_bytes": FRAME_CHUNK_BYTES,
             "redirects_followed": redirects_followed,
             "security": security_mode.payload_name(), "security_warning": security_mode.warning(),
             "route_warning": route_warning.clone(),
             "remote_app": remote_app_requested,
+            "password_saved": password_saved,
+            "password_save_error": password_save_error,
             "color_depth": color_depth, "compression": compression, "fullscreen": fullscreen,
             "channels": { "clipboard": channel_summary.0, "audio_playback": format!("{:?}", channel_summary.1).to_lowercase(),
                 "audio_capture": channel_summary.2, "drives": channel_summary.3, "egfx": channel_summary.4 } }) }
+    }
+
+    /// Store the password of a successful RDP open for the tab's saved site.
+    /// Only the connected identity may receive it: the saved site must still
+    /// be an RDP site for the same endpoint, user name and protocol as both
+    /// the tab's connection and the viewer's request. A stored secret the
+    /// current vault key could not read is replaced by the one that just
+    /// connected.
+    fn persist_rdp_password(
+        &self,
+        tab_id: u64,
+        host: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+    ) -> Result<(), String> {
+        let (spec, site_name, config_root) = {
+            let state = self.state.lock().expect("state mutex");
+            let Some(tab) = state.tabs.get(&tab_id) else {
+                return Err("The saved site no longer exists.".to_string());
+            };
+            let Some(spec) = tab.spec.clone() else {
+                return Err("Only a saved site can store the RDP password.".to_string());
+            };
+            let Some(site_name) = tab.site_name.clone() else {
+                return Err("Only a saved site can store the RDP password.".to_string());
+            };
+            (spec, site_name, state.config_root.clone())
+        };
+        let _guard = self.session_key_lock.lock().expect("session key lock");
+        match self.secret_vault.status(&config_root) {
+            Ok("unlocked") => {}
+            Ok(_) => return Err("Unlock the local vault before saving the RDP password.".to_string()),
+            Err(error) => return Err(error.to_string()),
+        }
+        let mut store = SessionStore::load_from_dir(&config_root, self.secret_vault.as_ref())?;
+        let mut site = store.find(&site_name).cloned().ok_or("The saved site no longer exists.")?;
+        if spec.session.protocol != ProtocolScheme::Rdp
+            || site.protocol != ProtocolScheme::Rdp
+            || site.protocol != spec.session.protocol
+            || !tabs::site_matches_endpoint(&site, host, port)
+            || !tabs::site_matches_endpoint(&site, &spec.session.host, spec.session.port)
+            || site.username != username
+            || site.username != spec.session.username
+        {
+            return Err("The saved site no longer matches the connected RDP session.".to_string());
+        }
+        site.password = Some(password.to_string());
+        site.password_raw = None;
+        site.password_error = None;
+        store.upsert(site);
+        store.save_to_dir(&config_root, self.secret_vault.as_ref())?;
+        // Keep the tab's redacted session view honest for the next status
+        // request; the flag is not a secret and never carries the password.
+        {
+            let mut state = self.state.lock().expect("state mutex");
+            if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                if tab.site_name.as_deref() == Some(site_name.as_str()) {
+                    if let Some(object) = tab.session_json.as_object_mut() {
+                        object.insert("has_password".into(), json!(true));
+                    }
+                }
+            }
+        }
+        self.add_log(&format!("Saved the RDP password for {site_name}"), "success");
+        Ok(())
     }
 
     /// Retrieve an ordered slice of one complete framebuffer. Each call is
@@ -495,6 +616,32 @@ impl CommanderService {
             Err(error) => api_error(400, error),
         }
     }
+}
+
+/// The stored password of the tab's saved RDP site, only for the exact
+/// identity the viewer is connecting to. A form override or a later site
+/// edit must not redirect the secret.
+fn saved_rdp_password(
+    spec: &ParsedSiteSpec,
+    site_name: Option<&str>,
+    store: &SessionStore,
+    host: &str,
+    port: u16,
+    username: &str,
+) -> Option<String> {
+    let site = store.find(site_name?)?;
+    if spec.session.protocol != ProtocolScheme::Rdp
+        || site.protocol != ProtocolScheme::Rdp
+        || site.protocol != spec.session.protocol
+        || !tabs::site_matches_endpoint(site, host, port)
+        || !tabs::site_matches_endpoint(site, &spec.session.host, spec.session.port)
+        || site.username != username
+        || site.username != spec.session.username
+        || site.password_error.is_some()
+    {
+        return None;
+    }
+    site.password.clone().filter(|password| !password.is_empty())
 }
 
 /// Resolve the drives to announce: explicit `rdp_drives` mappings when
@@ -995,5 +1142,162 @@ mod tests {
         assert_eq!(reply.status, 400);
         assert!(!reply.payload.to_string().contains("secret"));
         assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+    }
+    /// A saved RDP site whose password can be stored or reused: the tab is
+    /// the saved site at the same endpoint and user name.
+    fn insert_saved_rdp_tab(service: &CommanderService, name: &str, host: &str, port: u16, username: &str) -> u64 {
+        let config = service.config_root();
+        let (spec, _) = tabs::parse_gui_session_spec(
+            &json!({"protocol": "rdp", "host": host, "port": port, "username": username}),
+            Some(name), &config, service.secret_vault.as_ref(),
+        ).unwrap();
+        let mut tab = test_tab(9);
+        tab.is_local = false;
+        tab.spec = Some(spec);
+        tab.site_name = Some(name.to_string());
+        service.state.lock().unwrap().tabs.insert(9, tab);
+        9
+    }
+
+    fn save_rdp_site(service: &CommanderService, name: &str, host: &str, port: u16, username: &str, password: &str) {
+        let reply = service.dispatch(req("POST", "/api/sessions/save", json!({
+            "name": name,
+            "session": {"protocol": "rdp", "host": host, "port": port, "username": username, "password": password}
+        })));
+        assert_eq!(reply.status, 200, "{}", reply.payload);
+    }
+
+    #[tokio::test]
+    async fn rdp_open_validates_save_password_and_requires_a_password_or_stored_site() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        service.state.lock().unwrap().tabs.insert(7, test_tab(7));
+        let invalid = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab": 7, "host": "127.0.0.1", "username": "u", "password": "secret",
+            "width": 800, "height": 600, "save_password": "yes"
+        }))).await;
+        assert_eq!(invalid.status, 400, "{}", invalid.payload);
+        assert_eq!(invalid.payload["error"], "Invalid RDP save password setting.");
+        // A tab without a saved site has no stored password to reuse.
+        let missing = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab": 7, "host": "127.0.0.1", "username": "u", "password": "", "width": 800, "height": 600
+        }))).await;
+        assert_eq!(missing.status, 400, "{}", missing.payload);
+        assert_eq!(missing.payload["error"], "RDP password required.");
+        assert!(service.state.lock().unwrap().rdp_pending.is_empty());
+
+        // A saved site with no stored password cannot supply one either.
+        save_rdp_site(&service, "win", "127.0.0.1", 3389, "alice", "");
+        insert_saved_rdp_tab(&service, "win", "127.0.0.1", 3389, "alice");
+        let not_stored = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab": 9, "host": "127.0.0.1", "port": 3389, "username": "alice",
+            "password": "", "width": 800, "height": 600
+        }))).await;
+        assert_eq!(not_stored.status, 400, "{}", not_stored.payload);
+        assert_eq!(not_stored.payload["error"], "RDP password required.");
+    }
+
+    #[tokio::test]
+    async fn rdp_open_reuses_a_stored_site_password_only_for_the_asked_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        save_rdp_site(&service, "win", "127.0.0.1", 3389, "alice", "stored-pass");
+        insert_saved_rdp_tab(&service, "win", "127.0.0.1", 3389, "alice");
+        // A different user name is never given the stored password.
+        let other_user = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab": 9, "host": "127.0.0.1", "port": 3389, "username": "bob",
+            "password": "", "width": 800, "height": 600
+        }))).await;
+        assert_eq!(other_user.status, 400, "{}", other_user.payload);
+        assert_eq!(other_user.payload["error"], "RDP password required.");
+        // The matching identity passes the password check and dials; with
+        // nothing listening the failure is the connection, not the password.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        save_rdp_site(&service, "win", "127.0.0.1", port, "alice", "stored-pass");
+        insert_saved_rdp_tab(&service, "win", "127.0.0.1", port, "alice");
+        let dialed = service.dispatch_async(req("POST", "/api/rdp/open", json!({
+            "tab": 9, "host": "127.0.0.1", "port": port, "username": "alice",
+            "password": "", "width": 800, "height": 600
+        }))).await;
+        assert_ne!(dialed.payload["error"], "RDP password required.", "{}", dialed.payload);
+        assert!(!dialed.payload.to_string().contains("stored-pass"));
+    }
+
+    #[test]
+    fn saved_rdp_password_answers_only_for_the_exact_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path();
+        let vault = sshboss_test_support::UnlockedVault;
+        let (spec, _) = tabs::parse_gui_session_spec(
+            &json!({"protocol": "rdp", "host": "127.0.0.1", "port": 3389, "username": "alice"}),
+            None, config, &vault,
+        ).unwrap();
+        let mut store = SessionStore::new();
+        let mut site = StoredSite::new("win", ProtocolScheme::Rdp, "127.0.0.1");
+        site.username = "alice".into();
+        site.password = Some("stored-pass".into());
+        store.upsert(site);
+        assert_eq!(saved_rdp_password(&spec, Some("win"), &store, "127.0.0.1", 3389, "alice").as_deref(), Some("stored-pass"));
+        assert_eq!(saved_rdp_password(&spec, Some("win"), &store, "127.0.0.1", 3389, "bob"), None);
+        assert_eq!(saved_rdp_password(&spec, Some("win"), &store, "127.0.0.2", 3389, "alice"), None);
+        assert_eq!(saved_rdp_password(&spec, Some("other"), &store, "127.0.0.1", 3389, "alice"), None);
+        assert_eq!(saved_rdp_password(&spec, None, &store, "127.0.0.2", 3389, "alice"), None);
+        let mut unavailable = store.find("win").unwrap().clone();
+        unavailable.password_error = Some("The vault key is needed to decrypt the saved password".into());
+        store.upsert(unavailable);
+        assert_eq!(saved_rdp_password(&spec, Some("win"), &store, "127.0.0.1", 3389, "alice"), None);
+    }
+
+    #[test]
+    fn rdp_password_persists_only_for_the_matching_saved_site() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = unlocked_service(temp.path().join("config"), Arc::new(NativeLocalFs::new()));
+        save_rdp_site(&service, "win", "127.0.0.1", 3389, "alice", "");
+        let config = service.config_root();
+        insert_saved_rdp_tab(&service, "win", "127.0.0.1", 3389, "alice");
+        let mismatch = "The saved site no longer matches the connected RDP session.";
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.1", 3389, "bob", "s3cret").unwrap_err(), mismatch);
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.1", 3390, "alice", "s3cret").unwrap_err(), mismatch);
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.2", 3389, "alice", "s3cret").unwrap_err(), mismatch);
+        let store = SessionStore::load_from_dir(&config, service.secret_vault.as_ref()).unwrap();
+        assert!(store.find("win").unwrap().password.is_none());
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.1", 3389, "alice", "s3cret"), Ok(()));
+        let store = SessionStore::load_from_dir(&config, service.secret_vault.as_ref()).unwrap();
+        assert_eq!(store.find("win").unwrap().password.as_deref(), Some("s3cret"));
+        let ini = service.secret_vault.read_session_ini(&config).unwrap();
+        assert!(!ini.contains("s3cret"), "the stored password is encrypted");
+        assert_eq!(service.state.lock().unwrap().tabs.get(&9).unwrap().session_json["has_password"], true);
+        // A tab without a saved site stores nothing.
+        let mut plain = test_tab(10);
+        plain.spec = service.state.lock().unwrap().tabs.get(&9).unwrap().spec.clone();
+        service.state.lock().unwrap().tabs.insert(10, plain);
+        assert_eq!(service.persist_rdp_password(10, "127.0.0.1", 3389, "alice", "s3cret").unwrap_err(),
+            "Only a saved site can store the RDP password.");
+        // A saved site that no longer exists is refused, not recreated.
+        service.state.lock().unwrap().tabs.get_mut(&9).unwrap().site_name = Some("gone".into());
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.1", 3389, "alice", "s3cret").unwrap_err(),
+            "The saved site no longer exists.");
+    }
+
+    #[test]
+    fn rdp_password_save_needs_an_unlocked_vault() {
+        let config = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let service = CommanderService::application(config.path().to_path_buf(), Arc::new(NativeLocalFs::new()), Ok(app.path().to_path_buf()));
+        service.state.lock().unwrap().tabs.insert(9, test_tab(9));
+        let (spec, _) = tabs::parse_gui_session_spec(
+            &json!({"protocol": "rdp", "host": "127.0.0.1", "port": 3389, "username": "alice"}),
+            None, config.path(), service.secret_vault.as_ref(),
+        ).unwrap();
+        {
+            let mut state = service.state.lock().unwrap();
+            let tab = state.tabs.get_mut(&9).unwrap();
+            tab.spec = Some(spec);
+            tab.site_name = Some("win".into());
+        }
+        assert_eq!(service.persist_rdp_password(9, "127.0.0.1", 3389, "alice", "s3cret").unwrap_err(),
+            "Unlock the local vault before saving the RDP password.");
     }
 }

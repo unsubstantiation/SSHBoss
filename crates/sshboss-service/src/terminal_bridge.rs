@@ -1,12 +1,11 @@
 //! Embedded SSH shell bridge multiplexed over a tab's pooled `SshConnection`.
 //!
-//! Two consumers read the same shell. The ring buffer keeps the raw bytes for
-//! window to ask for them after an offset, which is how the page and the
-//! desktop window both used to get their output. The [`TerminalScreen`] is the
+//! Two consumers read the same shell. The ring buffer keeps the raw bytes so
+//! a window can ask for them after an offset. The [`TerminalScreen`] is the
 //! parsed state of the same bytes: the VT stream is fed to it as it arrives,
 //! so a window can be handed cells and a cursor instead of a byte history and
 //! a second emulator. Emulating once, here, is what lets two windows show the
-//! same terminal and what stops the page from needing `xterm.js` at all.
+//! same terminal.
 //!
 //! The ring stays because it is the only thing that can answer "what did I miss
 //! while no window was open", and because a screen that has scrolled away its

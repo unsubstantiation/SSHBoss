@@ -1,11 +1,9 @@
 /**
  * The line a terminal window shows while a transfer is running.
  *
- * Upstream drew a percentage line in the terminal its CLI ran in. This product
- * has no CLI and no terminal to draw one in, but it does have an embedded
- * terminal, and a user watching a long upload should not have to leave it to see
- * whether the transfer is moving. So the terminal window owns a status strip
- * above the canvas and asks this module what to put in it.
+ * A user watching a long upload should not have to leave the embedded
+ * terminal to see whether the transfer is moving. The terminal window owns a
+ * status strip above the canvas and asks this module what to put in it.
  *
  * Three deliberate decisions:
  *

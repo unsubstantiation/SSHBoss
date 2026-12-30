@@ -131,3 +131,25 @@ test('a cancellation that overtakes open is retried for the same request', async
   assert.equal(cancels.length, 2); assert.equal(cancels[0], cancels[1]);
   assert.equal(s.errors.length, 0); s.dom.window.close();
 });
+
+test('the open reply reports whether the typed password was stored', async () => {
+  const api: RdpServiceApi = {
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', password_saved: true, password_save_error: null} : {success: true}; },
+    async get() { return {success: true, frame: null}; },
+  };
+  const s = setup(api);
+  assert.deepEqual(await s.viewer.open(options), {passwordSaved: true, passwordSaveError: null});
+  assert.equal(s.errors.length, 0); s.viewer.close(); s.dom.window.close();
+});
+
+test('a password save error in the open reply is returned to the caller', async () => {
+  const refusal = 'Unlock the local vault before saving the RDP password.';
+  const api: RdpServiceApi = {
+    async post(path) { return path.endsWith('/open') ? {success: true, generation: '1', password_saved: false, password_save_error: refusal} : {success: true}; },
+    async get() { return {success: true, frame: null}; },
+  };
+  const s = setup(api);
+  // The viewer opens; only the password save failed.
+  assert.deepEqual(await s.viewer.open(options), {passwordSaved: false, passwordSaveError: refusal});
+  assert.equal(s.errors.length, 0); s.viewer.close(); s.dom.window.close();
+});
