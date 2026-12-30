@@ -666,28 +666,22 @@ async function disconnectActiveTab() {
 function newTab() { openSiteManager(); }
 
 async function openNewLocalTabPrompt() {
-  const baseDir = state.local.path || '/';
-  const otherRaw = prompt(t('Second local directory:'), baseDir);
-  if (otherRaw === null) return;
-  const otherDir = otherRaw.trim();
-  if (!otherDir) {
-    toast(t('A destination directory is required.'), true);
-    return;
-  }
-  const result = await apiPost('/api/tabs/local', {
-    local_dir: state.local.path || otherDir,
-    other_local_dir: otherDir,
+  await pickLocalDirectoryPath(state.local.path || '/', async otherDir => {
+    const result = await apiPost('/api/tabs/local', {
+      local_dir: state.local.path || otherDir,
+      other_local_dir: otherDir,
+    });
+    if (!result || !result.success) {
+      toastError(result && result.error, t('Cannot open local tab.'));
+      return;
+    }
+    await refreshStatus();
+    if (result.tab && result.tab.id !== undefined && result.tab.id !== null) {
+      state.activeTab = result.tab.id;
+    }
+    await refreshPanes(null);
+    toast(t('Opened local tab {name}.', { name: (result.tab && result.tab.name) || otherDir }));
   });
-  if (!result || !result.success) {
-    toastError(result && result.error, t('Cannot open local tab.'));
-    return;
-  }
-  await refreshStatus();
-  if (result.tab && result.tab.id !== undefined && result.tab.id !== null) {
-    state.activeTab = result.tab.id;
-  }
-  await refreshPanes(null);
-  toast(t('Opened local tab {name}.', { name: (result.tab && result.tab.name) || otherDir }));
 }
 
 /* An unknown host key is a question, not an error: show what the server
@@ -2175,6 +2169,13 @@ function bindConnectionSecurityDialogActions() {
     'connection-site-tab-network': () => switchSiteFormTab('network'),
     'connection-site-tab-protocol': () => switchSiteFormTab('protocol'),
     'connection-site-key-browse': () => $('siteKeyFileInput').click(),
+    'connection-pick-local-directory': (target: any) => {
+      const inputId = target?.getAttribute?.('data-picker-target');
+      const input = inputId ? $(inputId) : null;
+      if (!input) return;
+      const separator = target?.getAttribute?.('data-picker-append');
+      void pickLocalDirectory(input, separator ? { appendSeparator: separator } : undefined);
+    },
     'connection-site-key-vault': () => openSshKeyVaultPicker('siteKey'),
     'connection-tunnel-key-browse': () => $('siteTunnelKeyFileInput').click(),
     'connection-tunnel-key-vault': () => openSshKeyVaultPicker('siteTunnelKey'),
@@ -4497,6 +4498,18 @@ function closeModal(id: string): void {
 }
 const { openActionCenter, closeActionCenter } = Object.assign(window,
   window.SSHBossCore.createActionCenter({ doc: document, t, openModal, closeModal, closeMenus }));
+const { pickLocalDirectory, pickLocalDirectoryPath } = Object.assign(window,
+  window.SSHBossCore.createFolderPicker({
+    doc: document,
+    transport: pageTransport(),
+    t,
+    openModal,
+    closeModal,
+    requestAndroidFolder: () => canGrantFolders()
+      ? () => window.SSHBossCore.requestAndroidFolder()
+      : null,
+    onError: message => toastError(message, t('Cannot read the directory.')),
+  }));
 
 async function openProjectWebsite() {
   const url = 'https://fairuniversal.com';

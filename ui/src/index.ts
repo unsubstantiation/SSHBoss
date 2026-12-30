@@ -47,6 +47,7 @@ export * from './platform/drop-approvals.js';
 export * from './platform/page-bridge.js';
 export * from './components/monitor.js';
 export * from './components/action-center.js';
+export * from './components/folder-picker.js';
 export * from './components/key-session.js';
 export * from './components/s3-dav-tools.js';
 export * from './components/checksum-tools.js';

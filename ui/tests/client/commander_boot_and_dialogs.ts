@@ -872,6 +872,34 @@ export default async function runSuite(ctx: ClientHarness) {
       doc.getElementById('siteKeyFileInput').type === 'file' &&
       !!doc.getElementById('siteTunnelKeyBrowseBtn') && !!doc.getElementById('siteTunnelKeyVaultBtn') &&
       doc.getElementById('siteTunnelKeyFileInput').type === 'file');
+
+  // The Local dir field opens a folder picker instead of being type-only.
+  {
+    const savedRoots = responses['/api/local/roots'];
+    responses['/api/local/roots'] = { success: true, roots: [
+      { path: '/tmp/slowlocal', label: 'Slow local', kind: 'posix', read_only: false },
+      { path: '/', label: 'File system', kind: 'posix', read_only: false },
+    ] };
+    const localDir = doc.getElementById('siteLocalDir');
+    localDir.value = '';
+    doc.getElementById('siteLocalDirPickBtn')!.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const modal = doc.getElementById('folderPickerModal');
+    const rows = Array.from(doc.querySelectorAll('.folder-picker-row'));
+    check('local dir picker button opens the folder picker on the local listing',
+      !!doc.getElementById('siteLocalDirPickBtn') && !!doc.getElementById('siteOtherLocalDirPickBtn') &&
+      !!doc.getElementById('kudLocalPickBtn') && !!doc.getElementById('siteCaCertDirPickBtn') &&
+      !!doc.getElementById('searchPathPickBtn') && !!doc.getElementById('transferPresetLocalDirPickBtn') &&
+      !!doc.getElementById('x2goShareDirsPickBtn') &&
+      modal.classList.contains('open') && rows.some(row => row.textContent === 'sub'),
+      `${modal.className} rows=${rows.map(row => row.textContent).join(',')}`);
+    rows.find(row => row.textContent === 'sub')!.click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    doc.getElementById('folderPickerChooseBtn')!.click();
+    check('choosing a folder fills the Local dir field', localDir.value === '/tmp/slowlocal', localDir.value);
+    if (savedRoots === undefined) delete responses['/api/local/roots'];
+    else responses['/api/local/roots'] = savedRoots;
+  }
   await window.openSshKeyVaultPicker();
   await new Promise(resolve => setTimeout(resolve, 20));
   const vaultKeyChoice = doc.querySelector('#sshKeyVaultList button');
