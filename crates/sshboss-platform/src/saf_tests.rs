@@ -1685,7 +1685,7 @@ fn a_uri_carrying_a_raw_character_the_parser_refuses_changes_nothing() {
     assert_eq!(bridge.child_count(OPAQUE_TREE_A), 1);
 }
 
-/// Audit 376d5f5, O10: `LocalFs::append_from_file` streams multi-chunk
+/// `LocalFs::append_from_file` streams multi-chunk
 /// appends onto an existing granted document (by name or opaque provider
 /// id) without truncating or whole-file reading, creates a missing
 /// document via `begin_write_uri` + `append_uri_chunk`, enforces the

@@ -13,5 +13,4 @@ Recommends: fprintd
 Description: graphical file transfer client
  SSHBoss is a noncommercial dual-pane file transfer client. Its native
  desktop application uses Tauri, WebKitGTK, and a Rust transfer engine.
- Protocol support varies by backend and full upstream feature parity is
- not provided.
+ It supports SSH, SFTP, SCP, FTP, FTPS, WebDAV, S3, RDP and X2Go.

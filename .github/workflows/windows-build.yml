@@ -56,14 +56,12 @@ jobs:
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct)"
           # The stamp is only pinned if that substitution produced the commit's
           # epoch; an empty value fails here, naming this step, rather than
-          # downstream in the bundle's own stamp check (audit C2). The message
-          # quotes the value with shell expansion and the group is a real brace
-          # group. Nothing in this step is a workflow expression, and none may
-          # be spelled out even in a comment: GitHub evaluates its expression
+          # downstream in the bundle's own stamp check. The message quotes the
+          # value with shell expansion and the group is a real brace group.
+          # Nothing in this step is a workflow expression, and none may be
+          # spelled out even in a comment: GitHub evaluates its expression
           # delimiter wherever it appears in the file, shell comments included,
-          # and an empty or unknown one stops the workflow from loading at all
-          # (audit f4bf01d E1; master runs 47612910819, 47612910007 and
-          # 47612909178 failed to start for exactly that reason).
+          # and an empty or unknown one stops the workflow from loading at all.
           [[ "${SOURCE_DATE_EPOCH}" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::git show did not name the commit epoch (got '${SOURCE_DATE_EPOCH}')"
             exit 1
@@ -76,9 +74,8 @@ jobs:
         run: cargo xtask run-cargo-ci cargo build --release -p sshboss-tauri --features native-shell
 
       # One announced retry: the smoke launches the just-built GUI and
-      # drives a real window, and a single-shot refusal under load is what
-      # run 51949921461 died on (exit -1073741502) while every other master
-      # run passed. A genuine defect fails both attempts and still names
+      # drives a real window, so a single-shot refusal under load gets a
+      # second attempt. A genuine defect fails both attempts and still names
       # the failure; the retry cannot turn a real break into a pass the
       # first attempt would have denied.
       - name: Smoke test native vault placement, permissions and unlock
@@ -179,11 +176,11 @@ jobs:
         shell: bash
         run: cargo build -q --locked -p sshboss-xtask
 
-      # One run holds every suite: the recovery and process-death cases, the
-      # WebDAV and proxy cases against the loopback fixtures in
-      # `sshboss-test-support`, and the repository gates, which are tests of
-      # the xtask crate. Naming single packages instead makes Cargo compile
-      # shared dependencies again with other features.
+      # One run holds every suite: the recovery and process-death cases and
+      # the WebDAV and proxy cases against the loopback fixtures in
+      # `sshboss-test-support`. The repository gates are `cargo xtask` checks
+      # run by hand. Naming single packages instead makes Cargo compile shared
+      # dependencies again with other features.
       - name: Run the Rust workspace tests
         shell: bash
         run: ./target/debug/sshboss-xtask run-cargo-ci cargo test --quiet --no-fail-fast --workspace

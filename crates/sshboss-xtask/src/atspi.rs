@@ -1,7 +1,7 @@
 //! Minimal pure-Rust D-Bus wire-protocol client and AT-SPI2 accessibility client.
 //!
-//! Replaces the `python3-pyatspi` dependency used by the Linux X11 desktop vault
-//! lifecycle and native GTK file-chooser smoke harness.
+//! Used by the Linux X11 desktop vault lifecycle and native GTK file-chooser
+//! smoke harnesses.
 
 use std::fmt;
 

@@ -65,7 +65,7 @@ async fn live_sftp_queued_delete_survives_a_server_dropping_mid_delete() {
 /// answering it: the queued delete fails having counted one removal while
 /// two files are gone, the partial tree stays, and a retry before the
 /// reconnect fails again on the dead control connection. The reconnect
-/// re-binds the job (audit ed3ed0c, J2), and the retry removes the rest
+/// re-binds the job, and the retry removes the rest
 /// and the tree - four more removals, five of the six ever acknowledged,
 /// since the one the drop landed on was executed by the server but never
 /// answered.
@@ -270,7 +270,7 @@ fn a_synchronize_acknowledgement_follows_the_guards_scheme_list() {
     }
 }
 
-/// Audit 376d5f5, O14: the GUI's synchronize could not upload over SFTP
+/// The GUI's synchronize could not upload over SFTP
 /// or FTP at all. The queue's plain upload carries the acknowledgement a
 /// guarded publish needs (exclusive creation for a new file, the
 /// approved overwrite otherwise), but a synchronize run's options never
@@ -622,7 +622,7 @@ async fn saf_session_download_stages_through_temp_files() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
-/// Audit 376d5f5, O10: granted-folder `append` downloads stage privately
+/// Granted-folder `append` downloads stage privately
 /// and append across `LocalFs::append_from_file` without truncating
 /// existing documents (in binary and ASCII modes and when creating a
 /// missing target), require `accept_saf_publication_risk`, enforce the

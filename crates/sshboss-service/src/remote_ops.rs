@@ -466,7 +466,7 @@ impl CommanderService {
             }
             // A directory moves only when the server does it in one request
             // that replaces nothing: WebDAV's conditional MOVE, or SFTP's v3
-            // rename onto a name that is not there (audit f4bf01d, E2). Every
+            // rename onto a name that is not there. Every
             // other shape would be a copy followed by a recursive delete, which
             // is the one implementation the move contract forbids.
             let sftp_dir_move = is_dir && move_item && same_tab && source_is_sftp;
@@ -1545,15 +1545,9 @@ impl CommanderService {
         }
     }
 
-    /// Renames on any protocol. A same-directory rename is a plain server
-    /// `rename`; WebDAV keeps its ETag-checked path so a concurrent change is
-    /// still detected, and a directory move that could lose children keeps
-    /// asking for the confirmation the dialogue offers.
     /// Deletes the selected entries of the remote panel.
     ///
-    /// The pane's own mutation table only reaches a local tab, so a remote
-    /// delete used to answer "not implemented" while the button stayed
-    /// visible. The session is the same one every other remote operation uses,
+    /// The session is the same one every other remote operation uses,
     /// and the tree walk is the queue's own: a directory is emptied before it
     /// is removed, a symbolic link is unlinked rather than followed, and the
     /// server's own refusal is reported per name instead of swallowed.
@@ -1693,7 +1687,7 @@ impl CommanderService {
         // SFTP has a request the server refuses on a taken name, so the check
         // above is not the only thing between the rename and a replaced entry
         // there; the other protocols' rename replaces, which is why the check
-        // stays for all of them (audit f4bf01d, E2).
+        // stays for all of them.
         let renamed = if session.scheme() == sshboss_types::ProtocolScheme::Sftp {
             session.rename_no_replace(&from, &to).await
         } else {

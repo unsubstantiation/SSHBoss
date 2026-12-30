@@ -889,7 +889,7 @@ async fn explicit_ftpes_and_implicit_ftps_enforce_spki_pinning_on_control_and_da
 }
 
 /// The TLS version window has to be the client's decision, not the server's:
-/// upstream's `MinTlsVersion`/`MaxTlsVersion` settings become the bounds of
+/// the `MinTlsVersion`/`MaxTlsVersion` settings become the bounds of
 /// the handshake, so a client capped below the server's floor is refused and a
 /// client that asks for the server's own version gets in.
 #[tokio::test]

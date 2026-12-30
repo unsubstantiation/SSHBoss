@@ -197,7 +197,7 @@ where
     // encoding, the strict decode below decides instead - it succeeds and the
     // file is text in that encoding, or it fails and the error names the
     // encoding. Every other explicit encoding keeps the heuristic, because in
-    // those a NUL is a NUL (audit 6908e41, M4).
+    // those a NUL is a NUL.
     let utf16_explicit = is_utf16_label(explicit_encoding);
     if !opts.allow_binary && !utf16_explicit && !looks_like_text(&original_wire_bytes) {
         cleanup_temp(&temp_path, &work_dir, opts.keep_temp_file);
@@ -611,7 +611,7 @@ mod tests {
     /// with CRLF line endings goes back with the ones `-eol=` names, and a
     /// file that came with LF keeps them. A file in a legacy encoding goes
     /// back in that encoding, byte for byte. Runs on Windows too, with the
-    /// platform's editor double (audit 8d1cbc6, G5).
+    /// platform's editor double.
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_normalizes_the_line_endings_before_the_upload() {
@@ -692,7 +692,7 @@ mod tests {
 
     /// `-monitor` watches the temporary copy while the editor is open and
     /// uploads every save. A save made after the editor started is uploaded,
-    /// and the upload is reported. Runs on Windows too (audit 8d1cbc6, G5).
+    /// and the upload is reported. Runs on Windows too.
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_monitor_uploads_a_save_made_while_the_editor_is_open() {
@@ -733,7 +733,7 @@ mod tests {
 
     /// A file that changed on the server while it was being edited is never
     /// overwritten: the local copy is kept and the refusal names the file.
-    /// Runs on Windows too (audit 8d1cbc6, G5).
+    /// Runs on Windows too.
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_monitor_refuses_to_overwrite_a_file_that_changed_on_the_server() {
@@ -858,9 +858,9 @@ mod tests {
     /// itself, so the raw-byte binary heuristic cannot apply to it: given an
     /// explicit UTF-16 encoding, the strict decode decides whether the file is
     /// text, and the line-ending style is read from the decoded text, where
-    /// `\r\n` is two adjacent bytes (on the wire it is `0D 00 0A 00`). Before
-    /// audit 6908e41 (M4) `-encoding=utf-16le` was refused as binary unless
-    /// `-binary` was passed as well, and a CRLF file came back with LF.
+    /// `\r\n` is two adjacent bytes (on the wire it is `0D 00 0A 00`).
+    /// `-encoding=utf-16le` was refused as binary unless `-binary` was passed
+    /// as well, and a CRLF file came back with LF.
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn edit_reads_a_utf16_file_through_its_explicit_encoding() {

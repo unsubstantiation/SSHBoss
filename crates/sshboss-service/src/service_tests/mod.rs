@@ -148,7 +148,7 @@ async fn exercise_s3_resume_cancellation(svc: &CommanderService, id: u64, local:
     assert_eq!(std::fs::read(local.join("resume-slow.bin.filepart")).unwrap(), vec![74u8; 1024]);
 }
 
-/// Portable with the live WebDAV cases (audit 23b3acc, K2): it spawns the
+/// Portable with the live WebDAV cases: it spawns the
 /// stdlib fixture itself, and its S3 branch is chosen by the destination
 /// directory at run time, not by the platform.
 async fn exercise_cross_move_destination(svc: &CommanderService, dest_id: u64, dest_dir: &str, local: &Path) {
@@ -682,9 +682,8 @@ async fn live_scp_recursive_streams_carry_trees_between_the_real_openssh_scp() {
 /// says retrying continues, the server holds the partial tree, and once
 /// the tab is reconnected the retry removes the rest and the tree itself.
 /// Nothing rolls the first removals back - the non-transactional warning
-/// stays true on a real server. The retry used to run on the session the
-/// job was queued with, long dead after a drop; the reconnect route now
-/// re-binds the tab's queued deletes first (audit a94e9f8, I3).
+/// stays true on a real server. The retry runs on the session the reconnect
+/// route re-binds to the tab's queued deletes first.
 
 /// A structurally valid granted-folder URI, the same shape the platform
 /// tests use for the mock bridge. The editor tests below register a
@@ -1033,7 +1032,7 @@ struct MockSession {
     symlinks: Mutex<Vec<(String, String)>>,
     /// Every no-replace rename the session was asked for, in order: the
     /// request a same-session SFTP directory move and the SFTP rename
-    /// dialog send (audit f4bf01d, E2).
+    /// dialog send.
     no_replace_renames: Mutex<Vec<(String, String)>>,
     locks: Mutex<HashMap<String, String>>,
     props: Mutex<HashMap<(String, String), String>>,

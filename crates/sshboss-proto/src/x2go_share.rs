@@ -45,8 +45,8 @@ const MAX_QUEUED_SAMPLES: usize = 44_100 * 2;
 /// The marker `x2gomountdirs` splits the uploaded key file on. The text
 /// after it becomes the `[127.0.0.1]:<port> <host-key>` known-hosts line
 /// `sshfs` verifies our embedded server against; the text before it is the
-/// client identity key. It must not be followed by a newline (the upstream
-/// client writes the host-key line directly after the marker).
+/// client identity key. It must not be followed by a newline (x2goclient
+/// writes the host-key line directly after the marker).
 const RSA_IDENTITY_MARKER: &str = "----BEGIN RSA IDENTITY----";
 
 type ForwardReceiver = tokio::sync::mpsc::UnboundedReceiver<ChannelStream<russh::client::Msg>>;
@@ -161,7 +161,7 @@ pub async fn start_x2go_shares(
 }
 
 /// The local login name `sshfs` will present to the embedded server (and
-/// the `x2gomountdirs` user argument, mirroring the upstream client, which
+/// the `x2gomountdirs` user argument, mirroring x2goclient, which
 /// passes its own `$USER`). The embedded server ignores the name; it only
 /// needs to be a safe shell token, so anything unusable falls back to
 /// `user`.
@@ -404,7 +404,7 @@ async fn remote_user_name(ssh: &SshConnection) -> Result<String, ProtoError> {
     }
 }
 
-/// The `x2gomountdirs` invocation, mirroring the upstream client: type
+/// The `x2gomountdirs` invocation, mirroring x2goclient: type
 /// `dir`, session id, local user, server-side key path, then the
 /// colon-joined directory list with the reverse port token appended.
 fn mount_command(
@@ -425,7 +425,7 @@ fn mount_command(
     )
 }
 
-/// The per-directory unmount invocation used by the upstream client.
+/// The per-directory unmount invocation used by x2goclient.
 fn unmount_command(session_id: &str, dir: &str) -> String {
     format!(
         "export HOSTNAME && x2goumount_session {} {}",
@@ -482,7 +482,7 @@ fn generate_ed25519_keypair() -> Result<GeneratedKeypair, ProtoError> {
 
 /// Builds the key file `x2gomountdirs` expects: the client private key,
 /// the marker with the host-key line written directly after it (no
-/// newline), exactly like the upstream client's `createRSAKey`.
+/// newline), exactly like x2goclient's `createRSAKey`.
 fn build_fs_keyfile(private_pem: &str, host_public_openssh: &str) -> String {
     let pem = private_pem.trim_end();
     let host_line = host_public_openssh.trim();
@@ -492,7 +492,7 @@ fn build_fs_keyfile(private_pem: &str, host_public_openssh: &str) -> String {
 /// The string form of a shared root as it appears in the mount dirlist and
 /// in SFTP requests from `sshfs`: slash-separated, normalized, with a
 /// Windows drive prefix rewritten to the `/cygdrive/<letter>/` form the
-/// upstream client uses (the dirlist separator ':' cannot appear).
+/// x2goclient uses (the dirlist separator ':' cannot appear).
 fn root_remote_string(path: &Path) -> String {
     let display = path.to_string_lossy().replace('\\', "/");
     let display = windows_drive_to_cygwin(&display);

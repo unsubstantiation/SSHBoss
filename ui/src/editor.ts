@@ -1,10 +1,7 @@
 /**
  * The built-in file editor.
  *
- * The Commander's editor modal used to hold a plain textarea: right for
- * size and shape, wrong for an actual editing session — no line numbers,
- * no syntax highlighting, no search panel, no bracket matching. This file
- * is the one that turns that modal into a CodeMirror 6 editor. The page
+ * A CodeMirror 6 editor for the Commander's editor modal. The page
  * (source/gui/web/index.html) owns the dialog, the save/conflict rules
  * and the localisation; this module owns only the editing surface, and it
  * is bundled into the page by `cargo xtask ui-build` along with the rest of

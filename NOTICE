@@ -61,32 +61,6 @@ licensed under the PolyForm Noncommercial License and may not be redistributed
 with another program.
 
 
-History
-
-SSHBoss began as a fork of WinSCP. The inherited code has been removed
-from this source tree; it survives only in the git history, where those old
-commits stay under the GNU General Public License version 3. The files in the
-current tree are SSHBoss's own work, apart from the components named
-above, and are licensed as described in LICENSE. The former C++ implementation is gone; the pure-Rust
-crates (crates/*) and TypeScript UI (ui/*) are authoritative.
-
-This section is the repository's acknowledgement of that history, and it is the
-only place in the tree where the upstream project is named. Everything else -
-source, tests, fixtures, packaging, workflows, tooling and documentation - uses
-SSHBoss's own identifiers rather than inherited ones. The clearest example is the
-XML action log: it is written in this program's own urn:sshboss:session:1.0
-namespace (docs/sshboss-session-1.0.xsd), not in a namespace that names another
-program.
-
-Provenance: retained ported tests use upstream case names for comparison with
-the development snapshot at
-https://github.com/winscp/winscp/tree/246bbd42342c4443bd9ff806e91dc0bca9f83869
-(commit 246bbd42342c4443bd9ff806e91dc0bca9f83869). This link is provided for
-attribution and independent review, not as an identifier this project's code
-uses. The former parity ledger is not included in this source tree; current
-behavior is defined by the shipped implementation and its tests.
-
-
 Privacy
 
 This program does not collect or transmit usage statistics, and it does not

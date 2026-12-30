@@ -334,12 +334,10 @@ impl CommanderService {
         if (saf_local_target || saf_other_target) && !flag_field(&body, "accept_saf_publication_risk") {
             return ApiReply { status: 409, payload: json!({"success": false, "error": "Granted-folder publication requires confirmation of overwrite and partial-file risks", "saf_publication_risk": true}) };
         }
-        // An upload through the guard needs the acknowledgement a put needs
-        // (audit 376d5f5, O14). The queue's plain upload asks per file; a
-        // synchronize asks once per run, as the console's option does, and
-        // the page posts again with the acceptance - the granted-folder
-        // risk's shape. Before this the run carried neither acknowledgement,
-        // so every upload over SFTP or FTP was refused by the guard.
+        // An upload through the guard needs the acknowledgement a put needs.
+        // The queue's plain upload asks per file; a synchronize asks once per
+        // run, as the console's option does, and the page posts again with the
+        // acceptance - the granted-folder risk's shape.
         // A download (`local`) never uploads, so it is not asked.
         if opts.mode != sshboss_engine::sync_planner::SyncMode::Local {
             match Self::staged_publish_acknowledgement(&body, session.scheme()) {
@@ -705,7 +703,6 @@ impl CommanderService {
             }
             if (resume || append) && is_dir { return api_error(400, RESUME_OR_APPEND_FILES_ONLY); }
             if resume && is_saf_path(&local.to_string_lossy()) { return api_error(400, VERIFIED_RESUME_UNSUPPORTED_FOR_GRANTED_FOLDERS); }
-            if move_item && !tab.is_local && is_dir { return api_error(400, "Remote directory moves are not supported."); }
             if is_dir && !move_item {
                 let scheme = session.as_ref().map(|s| s.scheme());
                 let dav = scheme.is_some_and(sshboss_types::ProtocolScheme::is_webdav);
@@ -716,6 +713,17 @@ impl CommanderService {
             }
             if move_item && exists {
                 return api_error(409, "Moves require a new destination; overwriting is not supported.");
+            }
+            if move_item && !tab.is_local && is_dir && !flag_field(&body, "accept_directory_move_risk") {
+                // A folder move is a copy followed by per-child deletion, never
+                // one transaction: a child changed concurrently is kept and the
+                // move finishes incomplete, and an interrupted run can leave a
+                // partial tree or a duplicate. Ask before starting.
+                return ApiReply { status: 409, payload: json!({
+                    "success": false,
+                    "directory_move_risk": true,
+                    "error": "Directory move requires confirmation"
+                }) };
             }
             if !upload || tab.is_local {
                 let conflict = if is_saf_path(&destination) {
@@ -825,7 +833,9 @@ impl CommanderService {
                     .and_then(Value::as_bool)
                     .or_else(|| matched_preset.as_ref().and_then(|p| p.preserve_time_dirs))
                     .unwrap_or(false);
-            if (!upload && move_item && !tab.is_local) || (resume && !upload) {
+            // A directory move captures each child's validator in the worker
+            // before copying; only a file has one source validator to pin.
+            if (!upload && move_item && !tab.is_local && !is_dir) || (resume && !upload) {
                 let sess = session.as_ref().unwrap();
                 match sess.scheme() {
                     sshboss_types::ProtocolScheme::S3 => {

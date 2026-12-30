@@ -4,13 +4,9 @@
  * The backend answers a risky request with a flag (`saf_publication_risk`,
  * `ftp_rename_risk`, ...) instead of doing it quietly; the client must ask,
  * record the approval as `accept_<flag>` and repeat the same request. The
- * page's drop/transfer loop used to hold the only description of these rules
- * and its comment asked for no second copy to grow - the synchronization,
- * S3 version download, keep-up-to-date and remote transfer dialogs each grew
- * one anyway, and their `directory_copy_risk` prompts had already diverged
- * into two catalogued strings. The flag vocabulary, the prompt strings and
- * the confirm-and-retry loop live here; callers pass which flags their
- * endpoint raises, in the order the risks must be accepted.
+ * The flag vocabulary, the prompt strings and the confirm-and-retry loop
+ * live here; callers pass which flags their endpoint raises, in the order the
+ * risks must be accepted.
  */
 
 import type { TranslateFn } from './messages.js';
@@ -57,8 +53,7 @@ export function transferRiskMessage(t: TranslateFn, risk: TransferRiskFlag): str
     case 'directory_copy_risk':
       // The backend raises this only for WebDAV-family sources, on both the
       // transfer and the server-to-server endpoints, so one WebDAV-worded
-      // prompt serves both. (The remote transfer dialog used to ask a
-      // second, protocol-less variant of the same question.)
+      // prompt serves both.
       return t('WebDAV directory copies are not snapshots: concurrent changes can affect the copied tree or redirect writes. Interruptions may leave a partial destination. Continue?');
     case 'staged_publish_risk':
       return t("Publishing over SFTP, SCP, SSH or FTP replaces existing files through the server's staged mode; another file may be overwritten. Continue?");
@@ -67,7 +62,7 @@ export function transferRiskMessage(t: TranslateFn, risk: TransferRiskFlag): str
     case 'cross_move_risk':
       return t('Cross-server moves are not transactional. An interruption can leave a duplicate or partial destination, and source deletion may be unconfirmed. Destination changes are not locked. Continue?');
     case 'directory_move_risk':
-      return t("The server's directory ETag may not cover all children. Files added or changed concurrently may be moved too. Continue?");
+      return t("A directory move is not transactional. Children added or changed concurrently are kept and reported instead of being deleted, and an interrupted move can leave a partial tree or a duplicate. Continue?");
   }
 }
 

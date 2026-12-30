@@ -1772,7 +1772,7 @@ async fn live_sftp_connection_hostkey_upload_download() {
 /// authorizes it from `ROOT/.ssh/authorized_keys` and refuses every
 /// password but its own, so a tab opened with `keyfile` set and a wrong
 /// password connects only through the key, and the same tab without
-/// `keyfile` is refused (audit b09a993, H3).
+/// `keyfile` is refused.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn live_sftp_session_connects_with_the_client_key_raw_setting_in_force() {
@@ -1835,9 +1835,7 @@ async fn live_sftp_session_connects_with_the_client_key_raw_setting_in_force() {
 /// (`/api/terminal/output`) and the rendered screen
 /// (`/api/terminal/frame`, rebuilt from its cells) show the prompts and
 /// the answers - the bridge's own `cd` to the tab's directory first, then
-/// the two the case typed - with the cursor on the row after them. The page's
-/// half - xterm.js, resize repainting - stays with the bundle's suites
-/// (audit a94e9f8, I2).
+/// the two the case typed - with the cursor on the row after them.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
@@ -1911,7 +1909,7 @@ async fn live_sftp_terminal_relays_a_real_shell_end_to_end() {
 /// stages privately and cleans up. The control: a retry *now* fails again,
 /// on the session the job was queued with, and still publishes nothing.
 /// Then the tab is reconnected, which re-binds every side of the tab's
-/// jobs (audit ed3ed0c, J2; before it only deletes were), and the retry
+/// jobs, and the retry
 /// completes with the bytes the server holds - a fresh download, since
 /// nothing of the first attempt was kept to resume from.
 #[cfg(target_os = "linux")]
@@ -1976,7 +1974,7 @@ async fn live_sftp_queued_download_retries_on_the_reconnected_session() {
 /// a cancel before the request leaves the tree untouched; the job is one
 /// no-replace rename that carries the children; and every other shape
 /// keeps its refusal - cross-server, and every protocol but WebDAV and
-/// SFTP. The SFTP rename dialog sends the same request (audit f4bf01d, E2).
+/// SFTP. The SFTP rename dialog sends the same request.
 #[tokio::test]
 async fn an_sftp_directory_moves_within_its_session_by_a_no_replace_server_rename() {
     let tmp = tempfile::tempdir().unwrap();

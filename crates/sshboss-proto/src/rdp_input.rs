@@ -1,7 +1,7 @@
 //! Translate focused WebView desktop events into bounded RDP fast-path input.
 //!
 //! Keyboard mappings are adapted from IronRDP's web-client scancodes.ts
-//! (MIT OR Apache-2.0); see NOTICE for the upstream attribution and license.
+//! (MIT OR Apache-2.0); see NOTICE for its attribution and license.
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::input::mouse_x::PointerXFlags;

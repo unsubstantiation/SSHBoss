@@ -3,7 +3,7 @@
 SSHBoss ships in English, Spanish, German, French, Japanese, Simplified Chinese, Ukrainian, Korean,
 Thai and Hindi. Every interface message in `locales/*.json` is translated in each language. A few words
 are spelled the same in a language (protocol names such as Telnet, or cognates such as French `Mode`).
-Those stay identical on purpose, and the xtask translation checks keep that set explicit.
+Those stay identical on purpose.
 
 **Not translated:** server prompts, protocol data, logs, system error details, file contents, names,
 paths, fingerprints and command names.
@@ -21,7 +21,7 @@ paths, fingerprints and command names.
 2. Keep placeholders such as `{path}` exactly as they are. You may reorder them.
 3. In code, use `t`/`tn` for the interface and the `sshboss-i18n` helpers for the engine. Static text in
    `ui/web/index.html` must come before the page script.
-4. Run `cargo xtask update-translations` (CI runs it with `--check`), then `npm --prefix ui test`.
+4. Run `cargo xtask update-translations --check` to verify key parity and placeholders, then `npm --prefix ui test`.
 
 The checks find missing keys and broken placeholders. They do not judge the translation, and they do not
 find every message built at run time.

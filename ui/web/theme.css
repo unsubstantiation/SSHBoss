@@ -1596,13 +1596,8 @@ body.pane-drag-active * {
  * editor fills the body edge to edge. */
 .modal-body-flush { flex: 1; padding: 0; gap: 0; }
 
-/* The vault gate. This is the first screen the app shows and it used to be
- * styled by a <style> block in the page head - the one screen that never
- * learned about the palette, with its own 14px radius, four hardcoded colours
- * (one of them a near-invisible 96% black) and a var(--panel) that no
- * stylesheet defines, so the card fell back to a fixed dark grey in the light
- * theme too. It is a full-screen dialog like any other, so it is built from
- * the same tokens as the rest. */
+/* The vault gate is a full-screen dialog like any other, so it is built from
+ * the same palette tokens as the rest. */
 #vaultGate {
   position: fixed;
   inset: 0;
@@ -1968,14 +1963,9 @@ textarea.script-block {
   .toolbar-divider { display: none; }
 }
 
-/* The menu bar must never become a scroll container.
- *
- * It used to carry `overflow-x: auto` here to fit nine groups into one row. A
- * scroll container clips its own overflow, and an absolutely-positioned
- * dropdown lives in exactly that overflow, so every menu opened into a box one
- * pixel tall - unreachable on the desktop window and on the phone alike. The
- * bar wraps (see `.menu-bar`) instead, and this note is here because the scroll
- * was added deliberately once and would look reasonable to add again. */
+/* The menu bar must never become a scroll container: a scroll container clips
+ * its own overflow, and an absolutely-positioned dropdown lives in exactly
+ * that overflow. The bar wraps (see `.menu-bar`) instead. */
 
 /* Remote desktop prompt: Not available card — Cancel / Install are both visible */
 #remoteDesktopPrompt { animation: fadeIn var(--duration-base) var(--ease); }
@@ -2503,7 +2493,8 @@ body.terminal-transfer-visible .terminal-window-screen { inset: 0 0 66px; }
 }
 .x2go-viewer-body { overflow: hidden; }
 #rdpLoginFields { flex: 0 1 auto; min-height: 0; overflow: auto; }
-#rdpLoginFields[hidden], #rdpConnectBtn[hidden], #rdpKeyboardBtn[hidden] { display: none; }
+#rdpLoginFields[hidden], #rdpConnectBtn[hidden], #rdpKeyboardBtn[hidden], #rdpSavePasswordRow[hidden] { display: none; }
+#rdpPasswordHint:empty { display: none; }
 #rdpSurface { position: relative; }
 #rdpSurface, #x2goSurface { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; background: var(--terminal-bg); }
 

@@ -41,6 +41,7 @@ export interface RemoteDesktopElementLike {
   open?: boolean;
   textContent: string | null;
   innerHTML: string;
+  placeholder?: string;
   clientWidth?: number;
   clientHeight?: number;
   style: { display: string };
@@ -49,15 +50,28 @@ export interface RemoteDesktopElementLike {
   appendChild(child: Node): Node;
 }
 
+/** The saved-site fields the RDP viewer reads for stored-password reuse. */
+export interface RemoteDesktopSiteLike {
+  name?: string;
+  protocol?: string;
+  host?: string;
+  port?: number | string;
+  username?: string;
+  has_password?: boolean;
+  has_unreadable_credential?: boolean;
+}
+
 export interface RemoteDesktopTabLike {
   id: number | string;
   name?: string;
   connected?: boolean;
+  site?: string | null;
   session?: {
     protocol?: string;
     host?: string;
     port?: number | string;
     username?: string;
+    has_password?: boolean;
     rdp_domain?: string;
     rdp_security?: string;
     rdp_app?: string;
@@ -84,7 +98,7 @@ export interface RemoteDesktopCoreGlobals {
     options?: { canvasAriaLabel?: string; inputAriaLabel?: string },
     onWarning?: (message: string) => void,
   ) => {
-    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean; save_password?: boolean }): Promise<void>;
+    open(options: { tab: number; host: string; port: number; username: string; password: string; domain?: string; width: number; height: number; via_ssh: boolean; tls_only?: boolean; ca_pem?: string; color_depth?: number; compression?: boolean; fullscreen?: boolean; save_password?: boolean }): Promise<{ passwordSaved?: boolean; passwordSaveError?: string | null }>;
     close(): void;
     readonly supportsKeyboard: boolean;
     showKeyboard(): void;
@@ -146,7 +160,7 @@ export interface RemoteDesktopCoreGlobals {
 export interface RemoteDesktopDeps {
   $(id: string): RemoteDesktopElementLike | null;
   t(key: string, params?: Record<string, unknown>): string;
-  state: { tabs?: RemoteDesktopTabLike[]; activeTab?: number | string | null };
+  state: { tabs?: RemoteDesktopTabLike[]; activeTab?: number | string | null; sessions?: RemoteDesktopSiteLike[] };
   hostCaps(): { platform?: string; desktopLaunchers?: boolean; nx3?: boolean; nxViewer?: boolean } | null | undefined;
   setScriptEditorValue(id: string, value: string): void;
   getScriptEditorValue(id: string): string;
@@ -292,7 +306,7 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
   let x2goViewerRun: X2GoViewerRun | null = null;
   let rdpTouchScrollMode = false;
   let rdpTouchRightClickMode = false;
-  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; colorDepth?: number; compression?: boolean; fullscreen?: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
+  let rdpViewerRun: { tab: number; host: string; port: number; viaSsh: boolean; colorDepth?: number; compression?: boolean; fullscreen?: boolean; siteName?: string; siteUsername?: string; storedPassword?: boolean; viewer: { close(): void; readonly supportsKeyboard: boolean; showKeyboard(): void; setTouchScrollMode(enabled: boolean): void; setTouchRightClickMode(enabled: boolean): void } | null } | null = null;
 
   function openRemoteDesktop(requestedTab: number | string | null = null): void {
     const d = getDoc();
@@ -924,6 +938,44 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       if (savedTruthy(saved.rdp_compression)) rdpViewerRun.compression = true;
       if (savedTruthy(saved.rdp_fullscreen)) rdpViewerRun.fullscreen = true;
     }
+    // The stored RDP password belongs to the saved site at this exact target
+    // and user name. Only such a connection can reuse it or store a new one.
+    const siteName = typeof selected.site === 'string' ? selected.site.trim() : '';
+    const siteRecord = siteName ? (state.sessions || []).find(site => site.name === siteName) : undefined;
+    const savedPasswordSite = !!selected.site
+      && !!saved
+      && saved.protocol?.toLowerCase() === 'rdp'
+      && saved.host?.trim().toLowerCase() === host.toLowerCase()
+      && Number(saved.port || 3389) === port
+      && !!siteRecord
+      && String(siteRecord.protocol || '').toLowerCase() === 'rdp'
+      && String(siteRecord.host || '').trim().toLowerCase() === host.toLowerCase()
+      && Number(siteRecord.port || 3389) === port
+      && (siteRecord.username || '') === (saved.username || '');
+    if (savedPasswordSite && siteRecord) {
+      rdpViewerRun.siteName = siteName;
+      rdpViewerRun.siteUsername = String(siteRecord.username || '');
+      rdpViewerRun.storedPassword = siteRecord.has_password === true && siteRecord.has_unreadable_credential !== true;
+      const savesPassword = $('rdpSavePassword');
+      if (savesPassword) savesPassword.checked = !!rdpViewerRun.storedPassword;
+    }
+    const savedPasswordUnreadable = savedPasswordSite && siteRecord?.has_unreadable_credential === true;
+    const passwordInput = $('rdpPassword');
+    if (passwordInput) {
+      passwordInput.placeholder = !savedPasswordSite ? ''
+        : savedPasswordUnreadable ? t('(unreadable stored secret - enter a new one)')
+          : rdpViewerRun.storedPassword ? t('(stored - leave empty to use the saved one)')
+            : t('(not stored by default)');
+    }
+    const passwordHint = $('rdpPasswordHint');
+    if (passwordHint) {
+      passwordHint.textContent = !savedPasswordSite ? ''
+        : savedPasswordUnreadable ? t('Stored credentials cannot be read with the current vault key; re-enter them to update.')
+          : rdpViewerRun.storedPassword ? t('A password is stored for this site in the vault; leave the field empty to use it.')
+            : t('Check the box to store the password you type for this site.');
+    }
+    const savePasswordRow = $('rdpSavePasswordRow');
+    if (savePasswordRow) savePasswordRow.hidden = !savedPasswordSite;
     const target = $('rdpViewerTarget');
     if (target) target.textContent = `${host}:${port}` + (rdpViewerRun.viaSsh ? ' · SSH' : ' · ' + t('Direct'));
     const form = $('rdpLoginFields'); if (form) form.hidden = false;
@@ -1020,7 +1072,10 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
     const password = passwordField?.value || '';
     const domain = ($('rdpDomain')?.value || '').trim();
     const caPem = ($('rdpCaPem')?.value || '').trim();
-    if (!username || !password) { toast(t('Enter an RDP username and password.'), true); return; }
+    // An empty field reuses the site's stored password, but only for the
+    // identity that password belongs to; anything else must be typed.
+    const reusesStoredPassword = password === '' && run.storedPassword === true && username === (run.siteUsername || '');
+    if (!username || (!password && !reusesStoredPassword)) { toast(t('Enter an RDP username and password.'), true); return; }
     const rawWidth = $('rdpWidth')?.value || '';
     const rawHeight = $('rdpHeight')?.value || '';
     const width = Number(rawWidth), height = Number(rawHeight);
@@ -1057,10 +1112,22 @@ export function createRemoteDesktopController(deps: RemoteDesktopDeps) {
       const form = $('rdpLoginFields'); if (form) form.hidden = true;
       const connect = $('rdpConnectBtn'); if (connect) connect.hidden = true;
       const status = $('rdpViewerStatus'); if (status) status.textContent = t('Connecting to RDP…');
-      await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
+      const outcome = await viewer.open({ tab: run.tab, host: run.host, port: run.port, username, password, domain: domain || undefined,
         width, height, via_ssh: run.viaSsh, tls_only: !!$('rdpTlsOnly')?.checked, ca_pem: caPem || undefined,
         color_depth: run.colorDepth, compression: run.compression, fullscreen: run.fullscreen,
-        save_password: !!$('rdpSavePassword')?.checked });
+        save_password: !!$('rdpSavePassword')?.checked && password !== '' });
+      if (rdpViewerRun === run && outcome && outcome.passwordSaveError) {
+        toastError(outcome.passwordSaveError, t('Saving the RDP password failed.'));
+      }
+      if (rdpViewerRun === run && outcome && outcome.passwordSaved === true && run.siteName) {
+        toast(t('RDP password saved for "{name}".', { name: run.siteName }));
+        // Refresh the shared site list so the stored-password hint is right
+        // the next time a dialog opens.
+        try {
+          const data = await apiGet<{ sessions?: RemoteDesktopSiteLike[] }>('/api/sessions');
+          if (data && Array.isArray(data.sessions)) state.sessions = data.sessions;
+        } catch { /* the password was saved; the list reloads on its own schedule */ }
+      }
       if (rdpViewerRun === run && status && status.textContent === t('Connecting to RDP…')) status.textContent = t('Connected. Waiting for the remote desktop…');
     } catch (error) {
       if (rdpViewerRun !== run) return;

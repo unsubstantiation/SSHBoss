@@ -1100,7 +1100,7 @@ fn side_directory(side: CommandSide, pane: &str, tab: &TabRuntime) -> String {
 /// Expands one saved template for one selected entry.
 ///
 /// The placeholders are the documented ones (`{file}` and `{files}`, plus
-/// upstream's `!`/`!/`/`!@`/`!#`/`!U`/`!S` forms). Every substituted value is
+/// the `!`/`!/`/`!@`/`!#`/`!U`/`!S` forms). Every substituted value is
 /// quoted for the command line's tokenizer, so a name with a space, a quote or a
 /// backslash stays one operand and never starts a second command.
 ///

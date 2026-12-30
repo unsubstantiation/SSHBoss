@@ -514,8 +514,7 @@ impl CommanderService {
         if reply.status == 200 {
             // The tab has a new session. A queued job that stopped on the
             // connection that died retries on this one; its job still holds
-            // the old session (audit a94e9f8, I3, for deletes; ed3ed0c, J2,
-            // for every side of the tab's jobs). The automatic reconnect
+            // the old session for every side of the tab's jobs. The automatic reconnect
             // path comes through here too, so it needs no hook of its own.
             // The state lock is released before the queue's own is taken.
             let session = self.state.lock().expect("state mutex").tabs.get(&id).and_then(|tab| tab.remote.clone());

@@ -232,7 +232,7 @@ impl CommanderService {
         let Some(id) = tabs::parse_tab_id_value(body.get("tab")) else { return api_error(400, "No active tab"); };
         let resume_session_id = body.get("resume_session_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let allow_clipboard = x2go_clipboard_opt_in(&body);
-        // Sound defaults on (upstream-client parity) when the agent reports
+        // Sound defaults on when the agent reports
         // a sound port; an explicit false turns it off. Folder sharing is
         // opt-in per open via absolute local paths.
         let want_sound = body.get("sound").and_then(Value::as_bool).unwrap_or(true);

@@ -1498,7 +1498,7 @@ async fn s3_sigv4_resumable_multipart_and_object_versioning_succeed() {
 /// The S3 raw settings are not decoration: they are the headers the object
 /// write has to carry, and a header that is sent but not signed is not
 /// covered by the signature. This drives a client configured with the
-/// upstream header set and reads back what the server actually received.
+/// configured header set and reads back what the server actually received.
 #[tokio::test]
 async fn s3_object_write_headers_are_signed_and_sent_on_uploads_and_copies() {
     let pki = common::generate_test_tls_pki(4);

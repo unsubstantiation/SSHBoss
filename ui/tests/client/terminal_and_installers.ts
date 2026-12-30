@@ -740,7 +740,7 @@ export default async function runSuite(ctx: ClientHarness) {
      *
      * The window is the only thing that knows the session exists, and the
      * remote PTY lives on the server until something tells it to stop. Every
-     * close used to leave that shell running on the far side, holding its
+     * close must not leave that shell running on the far side, holding its
      * channel and a process, for as long as the app was open. */
     {
       // The checks above deliberately left a refusing frame in place; a

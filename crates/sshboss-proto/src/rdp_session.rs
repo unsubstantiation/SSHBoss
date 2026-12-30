@@ -1279,7 +1279,7 @@ mod bitmap_recovery_tests {
         let valid_pixels = [0x11u8; 16]; // 2x2 at 32 bpp
         let valid = fastpath_bitmap_frame(&bitmap_update_data((0, 0, 1, 1), 2, 2, &valid_pixels));
 
-        // Upstream's recovery flag is one-shot per processor: once a malformed
+        // The recovery flag is one-shot per processor: once a malformed
         // bitmap has requested recovery, later ones do not re-flag it. Each
         // malformed case therefore starts from a fresh stage that has just
         // applied a well-formed bitmap without requesting recovery.
@@ -1303,8 +1303,7 @@ mod bitmap_recovery_tests {
 
         // A truncated Fast-Path bitmap PDU (the update length field promises
         // far more bytes than the frame carries) is discarded and flags
-        // recovery — the same construction upstream's own regression test
-        // uses against this stage.
+        // recovery.
         let (mut stage, mut image) = applied_stage(&valid);
         let mut truncated = encode_pdu(&FastPathHeader::new(EncryptionFlags::empty(), 1 + 2 + 3200));
         truncated.push(UpdateCode::Bitmap.as_u8());

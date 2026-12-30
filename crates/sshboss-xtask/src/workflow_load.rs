@@ -1,11 +1,10 @@
 //! Pure-Rust GitHub Actions workflow loader and `${{ ... }}` expression grammar
 //! validator (`check-workflow-load`).
 //!
-//! Replaces `tools/check_workflow_load.js` and the separate `tools/workflow-lint`
-//! npm/WASM subproject so the pull-request lane validates workflow YAML structure,
-//! job/step schema, `needs:` references/cycles, bare `if:` expressions, and all
-//! `${{ ... }}` expressions (including inside `run: |` shell comments) with zero
-//! Node.js dependency.
+//! Validates workflow YAML structure, job/step schema, `needs:`
+//! references/cycles, bare `if:` expressions, and all `${{ ... }}` expressions
+//! (including inside `run: |` shell comments) with zero Node.js dependency.
+//! Nothing runs it automatically: CI does not invoke `check-workflow-load`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

@@ -27,6 +27,12 @@ export interface RdpOpenOptions {
 }
 const CHUNK_BYTES = 512 * 1024;
 
+/** What the open reply says about storing the typed password for the site. */
+export interface RdpOpenResult {
+  passwordSaved: boolean;
+  passwordSaveError: string | null;
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid RDP service response.');
   return value as Record<string, unknown>;
@@ -68,7 +74,7 @@ export class RdpServiceViewer implements RdpViewerTransport {
 
   public get element(): HTMLCanvasElement { return this.viewer.element; }
 
-  public async open(options: RdpOpenOptions): Promise<void> {
+  public async open(options: RdpOpenOptions): Promise<RdpOpenResult> {
     if (this.closed || this.generation || options.tab !== this.tab || this.opening) throw new Error('Invalid RDP open state.');
     const random = new Uint8Array(16);
     if (!globalThis.crypto?.getRandomValues) throw new Error('Secure randomness is required for RDP.');
@@ -79,6 +85,12 @@ export class RdpServiceViewer implements RdpViewerTransport {
     try {
       const opened = reply(await this.api.post('/api/rdp/open', { ...options, request_id: requestId }));
       if (typeof opened.generation !== 'string' || !/^[1-9][0-9]*$/.test(opened.generation)) throw new Error('Invalid RDP generation.');
+      const outcome: RdpOpenResult = {
+        passwordSaved: opened.password_saved === true,
+        passwordSaveError: typeof opened.password_save_error === 'string' && opened.password_save_error
+          ? opened.password_save_error
+          : null,
+      };
       this.generation = opened.generation;
       this.unicodeInput = opened.unicode_input === true;
       for (const warningKey of ['security_warning', 'route_warning'] as const) {
@@ -87,10 +99,11 @@ export class RdpServiceViewer implements RdpViewerTransport {
           try { this.onWarning?.(warning); } catch { /* UI callbacks cannot stop connection setup */ }
         }
       }
-      if (this.closed) { this.closeRemote(); return; }
+      if (this.closed) { this.closeRemote(); return outcome; }
       void this.poll();
+      return outcome;
     } catch (error) {
-      if (this.closed) return;
+      if (this.closed) return { passwordSaved: false, passwordSaveError: null };
       this.fail(error);
       throw error;
     } finally {

@@ -1,10 +1,10 @@
 //! KDrive TCP wire framing and the client-side handshake state machine.
 //!
 //! This implementation was independently written from observed protocol field
-//! layouts; see `docs/remote-desktop.md` for provenance. It parses messages and
-//! returns compressed image/selection bytes, but does not decode the images,
-//! render a desktop, negotiate UDP, or implement clipboard or cursor behavior.
-//! No remote session is started by this module.
+//! layouts. It parses messages and returns compressed image/selection bytes,
+//! but does not decode the images, render a desktop, negotiate UDP, or
+//! implement clipboard or cursor behavior. No remote session is started by
+//! this module.
 
 use std::fmt;
 

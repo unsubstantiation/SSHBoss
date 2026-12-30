@@ -181,9 +181,7 @@ async fn ordinary_ftp_resume_checks_prefix_and_keeps_control_connection_usable()
     assert!(download_single_file(&ftp, "/dest.txt", None, &destination, &flags, &mut logger, None).await.unwrap());
     assert_eq!(std::fs::read(&destination).unwrap(), payload);
     // The consumed checkpoint goes once the destination holds the whole
-    // file (audit 376d5f5, O3) - the same fact the SFTP interrupted-resume
-    // case asserts. It used to be asserted to remain, which was the copy
-    // semantics, not a want for the leftover.
+    // file - the same fact the SFTP interrupted-resume case asserts.
     assert!(!stage.exists(), "the consumed checkpoint goes once the destination holds the whole file");
     ftp.close().await.unwrap();
     server.await.unwrap();
@@ -207,7 +205,7 @@ async fn ftp_resume_verification_rate_limits_the_full_retr() {
     server.await.unwrap();
 }
 
-/// The console twin of the staged publish (audit 376d5f5, O7): a `put` over
+/// The console twin of the staged publish: a `put` over
 /// FTP is refused by the upload guard until it is acknowledged, and before
 /// this the console had no acknowledgement to give one - `option
 /// sftpriskypublish on` is the SFTP switch and the engine refuses it by name

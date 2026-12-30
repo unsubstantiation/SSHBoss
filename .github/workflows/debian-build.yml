@@ -62,10 +62,11 @@ jobs:
       # dependencies from the selected packages, so naming one package compiles
       # many of them a second time.
       #
-      # This one run holds every suite: the recovery and process-death cases,
-      # the live protocol cases against in-process fixtures, and the repository
-      # gates (hygiene, page routes, translations, workflow files), which are
-      # tests of the xtask crate. The UI suite runs in the Android workflow.
+      # This one run holds every suite: the recovery and process-death cases
+      # and the live protocol cases against in-process fixtures. The UI suite
+      # runs in the Android workflow. The repository gates (hygiene, page
+      # routes, translations, workflow files) are `cargo xtask` checks run by
+      # hand; only the XML schema check runs in this workflow, in its own step.
       - name: Exercise the workspace tests
         env:
           SSHBOSS_LIVE_SFTP: "1"
@@ -282,8 +283,7 @@ jobs:
     steps:
       # cmake is not a GUI package either: libopus_sys (via opus2, for the
       # RDP audio backends) builds its bundled Opus with CMake, and a bare
-      # Debian container has none — hosted Ubuntu runners preinstall it,
-      # which is why only this job failed at 1012d46.
+      # Debian container has none — hosted Ubuntu runners preinstall it.
       - name: Install Debian build and GUI test dependencies
         run: |
           apt-get update -qq

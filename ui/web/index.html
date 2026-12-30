@@ -508,7 +508,7 @@
     </div>
   </div>
 
-  <!-- Local folder picker for the directory fields that used to be type-only. -->
+  <!-- Local folder picker for the plain directory fields. -->
   <div class="modal-overlay" id="folderPickerModal" role="dialog" aria-modal="true" aria-label="Choose a local folder">
     <div class="modal-box" style="width:540px;">
       <div class="modal-header">
@@ -533,7 +533,7 @@
     </div>
   </div>
 
-  <!-- Session URL (upstream's Generate URL dialog). -->
+  <!-- Session URL. -->
   <div class="modal-overlay" id="sessionUrlModal" role="dialog" aria-modal="true" aria-label="Session URL">
     <div class="modal-box" style="width:580px;">
       <div class="modal-header">
@@ -573,7 +573,7 @@
     </div>
   </div>
 
-  <!-- Import sessions from another client (upstream's Import Sessions). -->
+  <!-- Import sessions from another client. -->
   <div class="modal-overlay" id="importSessionsModal" role="dialog" aria-modal="true" aria-label="Import sessions">
     <div class="modal-box" style="width:620px;">
       <div class="modal-header">
@@ -739,7 +739,7 @@
     </div>
   </div>
 
-  <!-- Cleanup (upstream's Cleanup dialog): the data this client stores,
+  <!-- Cleanup: the data this client stores,
        one named location at a time, removed only when ticked. -->
   <div class="modal-overlay" id="cleanupModal" role="dialog" aria-modal="true" aria-label="Cleanup stored data">
     <div class="modal-box" style="width:620px;">
@@ -880,7 +880,7 @@
         <div class="hint" id="rdpViewerTarget"></div>
         <div class="hint" id="rdpViewerStatus" role="status"></div>
         <div id="rdpLoginFields">
-          <p class="hint">NLA is the default. A verified server certificate is required. Check Save password to store it for this site in the vault. The Android keyboard requires server support for Unicode input.</p>
+          <p class="hint">NLA is the default. A verified server certificate is required. For a saved site, check Save password to store the password you type in the vault. The Android keyboard requires server support for Unicode input.</p>
           <div class="form-grid-2">
             <div class="field-stack"><label for="rdpUsername">Username:</label><input id="rdpUsername" class="input-field" type="text" autocomplete="off"></div>
             <div class="field-stack"><label for="rdpDomain">Domain (optional):</label><input id="rdpDomain" class="input-field" type="text" autocomplete="off"></div>
@@ -888,7 +888,8 @@
             <div class="field-stack"><label for="rdpWidth">Desktop width:</label><input id="rdpWidth" class="input-field" type="number" step="1" value="1024" inputmode="numeric"></div>
             <div class="field-stack"><label for="rdpHeight">Desktop height:</label><input id="rdpHeight" class="input-field" type="number" step="1" value="768" inputmode="numeric"></div>
           </div>
-          <label><input id="rdpSavePassword" type="checkbox"> Save password</label>
+          <div class="hint" id="rdpPasswordHint"></div>
+          <label id="rdpSavePasswordRow" hidden><input id="rdpSavePassword" type="checkbox"> Save password</label>
           <label><input id="rdpTlsOnly" type="checkbox"> Use TLS-only compatibility mode (for xrdp)</label>
           <p class="hint">TLS-only disables NLA and authenticates after the connection starts. Use it only with a server you trust. Certificate and hostname verification remain required; there is no automatic downgrade.</p>
           <details><summary>Additional CA certificate (optional)</summary>
@@ -1095,7 +1096,7 @@
     </div>
   </div>
 
-  <!-- Remote-to-remote transfer (upstream's Transfer between two servers):
+  <!-- Remote-to-remote transfer:
        a target session, a directory and a file mask. -->
   <div class="modal-overlay" id="remoteTransferModal" role="dialog" aria-modal="true" aria-label="Copy or move to another server">
     <div class="modal-box" style="width:580px;">
@@ -1312,7 +1313,7 @@
               </div>
               <div class="field-stack stack-top"><label for="siteTunnelPriorHops">Additional preceding SSH jumps (JSON):</label><textarea id="siteTunnelPriorHops" class="input-field" rows="3" spellcheck="false" autocomplete="off"></textarea></div>
               <div class="hint">Enter a JSON array ordered from the first jump to the one before the tunnel above. Each object needs host, port, username and hostkey (SHA256 fingerprint). Additional jumps use the SSH agent; verify each fingerprint independently.</div>
-              <div class="hint">Optional keyfile selects a private key for that jump instead of the SSH agent. Password-protected keys are not supported for preceding jumps.</div>
+              <div class="hint">Optional keyfile selects a private key for that jump instead of the SSH agent. Preceding jumps can use their own password or key passphrase.</div>
               <label class="checkbox-row stack-top"><input type="checkbox" id="siteTunnelRemember"><span>Store tunnel credentials</span></label>
             </fieldset>
             <div class="hint stack-top">SFTP and SCP only. The tunnel and destination host keys are verified separately.</div>
@@ -2430,10 +2431,10 @@
         opens a local or remote text file in the built-in editor. Saving checks that
         the file has not changed since it was opened; remote edits upload to the server.</p>
         <p><b>Commander keys:</b> F1 help, F2 rename, F3 view, F4 edit, F5 copy to the
-        other panel, F6 move files to the other panel, F7 new directory, F8 delete,
+        other panel, F6 move to the other panel, F7 new directory, F8 delete,
         F9 properties/rights, F10 close session. Ctrl+A selects all; Enter opens a
-        directory; Backspace goes up one level. Move is available for files; folders
-        can still be copied, but are not moved by the cross-panel move action.</p>
+        directory; Backspace goes up one level. F6 moves files and folders; a folder
+        move copies the tree first and removes only the entries that still match it.</p>
         <p><b>Terminal:</b> Open an interactive SSH or Mosh shell from Commands or the toolbar; all keys go directly to the shell while the terminal is active, and its Help button lists terminal shortcuts.</p>
         <p>The SSHBoss command console runs commands in the live session of the current tab.</p>
         <p><b>Website:</b> <a href="https://fairuniversal.com" data-click-action="dialog-help-open-website">https://fairuniversal.com</a></p>

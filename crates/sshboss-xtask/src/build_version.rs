@@ -1,6 +1,6 @@
-//! Date-derived version scheme checks across `Cargo.toml`, `tauri.conf.json`,
-//! `ui/package.json`, `ui/package-lock.json`, `debian/changelog`,
-//! and `.github/workflows/*.yml` `SOURCE_DATE_EPOCH` guards.
+//! Date-derived version scheme checks across `Cargo.toml`,
+//! `crates/sshboss-tauri/tauri.conf.json`, `ui/package.json`,
+//! `ui/package-lock.json` and `debian/changelog`.
 
 use std::path::Path;
 

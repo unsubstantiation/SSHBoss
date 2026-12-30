@@ -110,7 +110,7 @@ pub enum QueueJob {
         is_dir: bool,
     },
     // A server-side rename within one session that replaces nothing: SFTP's
-    // directory move (audit f4bf01d, E2). One request, no copy, no delete -
+    // directory move. One request, no copy, no delete -
     // a refusal leaves the source where it was, and a lost answer is "not
     // confirmed", never "rolled back".
     SessionMove {
@@ -557,6 +557,271 @@ async fn upload_new_remote_tree(
             if ext.mtime_secs > 0 {
                 let _ = session.set_mtime(remote, ext.mtime_secs).await;
             }
+        }
+    }
+    Ok(())
+}
+
+/// One child of a moved remote or local directory, captured before the
+/// copy starts. Remote children carry the strong ETag their deletion is
+/// conditional on where the protocol has one; every entry also carries the
+/// stat identity the deletion compares against where it does not.
+struct TreeChildSnapshot {
+    /// Slash-separated path relative to the moved directory's root.
+    rel: String,
+    is_dir: bool,
+    size: u64,
+    mtime: i64,
+    etag: Option<String>,
+}
+
+/// Walks a remote directory and records each child (relative path, entry,
+/// ETag) so a folder move can verify every deletion against what it copied.
+/// Refuses symlinks and server-supplied names that could escape the tree.
+async fn snapshot_remote_tree(
+    session: &dyn RemoteSession,
+    remote: &str,
+    rel: &str,
+    depth: usize,
+) -> Result<Vec<TreeChildSnapshot>, String> {
+    if depth > 64 {
+        return Err("Directory nesting limit exceeded.".to_string());
+    }
+    let entries = session
+        .list_dir(remote)
+        .await
+        .map_err(|e| format!("Move incomplete: cannot list the remote directory '{remote}' before copying it: {e}"))?;
+    if entries.len() > 100_000 {
+        return Err("Directory entry limit exceeded.".to_string());
+    }
+    // A server controls listing names. Reject the entire listing before
+    // copying any child if a name could escape this directory.
+    for entry in &entries {
+        if entry.name == "." || entry.name == ".." {
+            continue;
+        }
+        if !crate::ops::is_remote_listing_component(&entry.name) {
+            return Err(format!("Invalid entry name in directory '{remote}'."));
+        }
+        safe_tree_name(&entry.name)?;
+    }
+    let mut out = Vec::new();
+    for entry in entries {
+        if entry.name == "." || entry.name == ".." {
+            continue;
+        }
+        let child = join_remote_path(remote, &entry.name);
+        let child_rel = if rel.is_empty() { entry.name.clone() } else { format!("{rel}/{}", entry.name) };
+        let (current, etag) = if session.scheme().is_webdav() {
+            let (current, etag) = session
+                .dav_stat_with_etag(&child)
+                .await
+                .map_err(|e| format!("Move incomplete: cannot inspect remote source '{child}': {e}"))?;
+            (current.ok_or_else(|| format!("Move incomplete: remote source '{child}' disappeared before it could be copied."))?, etag)
+        } else if session.scheme() == ProtocolScheme::S3 && !entry.is_dir {
+            let current = session
+                .stat(&child)
+                .await
+                .map_err(|e| format!("Move incomplete: cannot inspect remote source '{child}': {e}"))?
+                .ok_or_else(|| format!("Move incomplete: remote source '{child}' disappeared before it could be copied."))?;
+            let etag = session
+                .s3_get_etag(&child)
+                .await
+                .map_err(|e| format!("Move incomplete: cannot read the remote ETag of '{child}': {e}"))?;
+            (current, etag)
+        } else {
+            let current = session
+                .stat(&child)
+                .await
+                .map_err(|e| format!("Move incomplete: cannot inspect remote source '{child}': {e}"))?
+                .ok_or_else(|| format!("Move incomplete: remote source '{child}' disappeared before it could be copied."))?;
+            (current, None)
+        };
+        if current.is_symlink {
+            return Err(crate::REMOTE_SYMLINK_TRANSFER_REFUSED.to_string());
+        }
+        out.push(TreeChildSnapshot {
+            rel: child_rel.clone(),
+            is_dir: entry.is_dir,
+            size: current.size,
+            mtime: current.mtime,
+            // A weak ETag cannot pin a conditional delete; the stat
+            // comparison stands in for it, as it does on protocols without
+            // ETags at all.
+            etag: etag.filter(|tag| sshboss_proto::valid_strong_etag(tag)),
+        });
+        if entry.is_dir {
+            let children = Box::pin(snapshot_remote_tree(session, &child, &child_rel, depth + 1)).await?;
+            out.extend(children);
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes the remote children captured by `snapshot_remote_tree`. Every
+/// entry is verified first, against the same snapshot the copy was made
+/// from, and only then removed deepest-first: files conditional on the strong
+/// ETag where the protocol has one (`remove_if_match`), otherwise on the size
+/// and modification time the transfer compared; directories after their
+/// children. A mismatch or failure leaves the rest in place and reports the
+/// move incomplete.
+async fn delete_snapshotted_remote_tree(
+    session: &dyn RemoteSession,
+    remote: &str,
+    children: &[TreeChildSnapshot],
+) -> Result<(), String> {
+    let mut ordered: Vec<&TreeChildSnapshot> = children.iter().collect();
+    // Deepest first: longer relative paths before their parent directories.
+    ordered.sort_by(|a, b| b.rel.len().cmp(&a.rel.len()).then_with(|| b.rel.cmp(&a.rel)));
+    let supports_if_match = super::keeps_etags(session.scheme());
+    let mut verified: Vec<(&TreeChildSnapshot, Option<String>, bool)> = Vec::with_capacity(ordered.len());
+    for child in &ordered {
+        let path = join_remote_path(remote, &child.rel);
+        if child.is_dir {
+            let after = session
+                .stat(&path)
+                .await
+                .map_err(|e| format!("Move incomplete: the destination copy is complete, but remote directory '{path}' could not be verified before deletion: {e}"))?;
+            let still_there = match after {
+                None => false,
+                Some(after) if after.is_dir && !after.is_symlink => true,
+                Some(_) => {
+                    return Err(format!("Move incomplete: the destination copy is complete, but remote directory '{path}' changed during transfer and was kept intact."));
+                }
+            };
+            verified.push((*child, None, still_there));
+        } else if let Some(etag) = child.etag.as_deref().filter(|_| supports_if_match) {
+            verified.push((*child, Some(etag.to_string()), true));
+        } else {
+            let after = session
+                .stat(&path)
+                .await
+                .map_err(|e| format!("Move incomplete: the destination copy is complete, but remote source '{path}' could not be verified before deletion: {e}"))?
+                .ok_or_else(|| format!("Move incomplete: the destination copy is complete, and remote source '{path}' disappeared before deletion."))?;
+            if after.is_dir || after.is_symlink || after.size != child.size || after.mtime != child.mtime {
+                return Err(format!("Move incomplete: the destination copy is complete, but remote source '{path}' changed during transfer and was kept intact."));
+            }
+            verified.push((*child, None, true));
+        }
+    }
+    for (child, etag, present) in verified {
+        if !present {
+            continue;
+        }
+        let path = join_remote_path(remote, &child.rel);
+        if child.is_dir {
+            // A WebDAV DELETE removes the collection whether or not it gained
+            // children while the copy ran; listing it here, after its own
+            // snapshot children are gone, is that protocol's only guard
+            // against taking an entry the snapshot does not cover with it.
+            if session.scheme().is_webdav() {
+                let remaining = session
+                    .list_dir(&path)
+                    .await
+                    .map_err(|e| format!("Move incomplete: the destination copy is complete, but remote directory '{path}' could not be checked before deletion: {e}"))?;
+                if !remaining.iter().all(|item| item.name == "." || item.name == "..") {
+                    return Err(format!("Move incomplete: the destination copy is complete, but remote directory '{path}' gained an entry during transfer and was kept intact."));
+                }
+            }
+            session.remove_dir(&path).await.map_err(|e| {
+                format!("Move incomplete: the destination copy is complete, but remote directory '{path}' could not be removed: {e}")
+            })?;
+        } else if let Some(etag) = etag {
+            session.remove_if_match(&path, &etag).await.map_err(|e| {
+                format!("Move incomplete: the destination copy is complete, but remote source deletion could not be confirmed; '{path}' may or may not exist: {e}")
+            })?;
+        } else {
+            session.remove_file(&path).await.map_err(|e| {
+                format!("Move incomplete: the destination copy is complete, but remote source '{path}' could not be removed: {e}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// One entry of a local directory tree, captured before an upload move reads
+/// it: the metadata snapshot the deletion afterwards is verified against.
+struct LocalTreeChildSnapshot {
+    /// Slash-separated path relative to the moved directory's root.
+    rel: String,
+    is_dir: bool,
+    meta: std::fs::Metadata,
+}
+
+/// Records a local directory tree before an upload move reads it, so the
+/// deletion afterwards can verify every entry against what was uploaded.
+fn snapshot_local_tree(local: &Path, rel: &str, depth: usize) -> Result<Vec<LocalTreeChildSnapshot>, String> {
+    if depth > 64 {
+        return Err("Directory nesting limit exceeded.".to_string());
+    }
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(local)
+        .map_err(|e| format!("Move incomplete: cannot read the local directory '{}' before uploading it: {e}", local.display()))?;
+    let mut count = 0usize;
+    for entry in entries {
+        count += 1;
+        if count > 100_000 {
+            return Err("Directory entry limit exceeded.".to_string());
+        }
+        let entry = entry.map_err(|e| format!("Move incomplete: cannot read a local entry: {e}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "Non-UTF-8 file name is not supported.".to_string())?;
+        safe_tree_name(&name)?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Move incomplete: cannot inspect local source '{}': {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to transfer a local symlink.".to_string());
+        }
+        let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let is_dir = meta.is_dir();
+        out.push(LocalTreeChildSnapshot { rel: child_rel.clone(), is_dir, meta });
+        if is_dir {
+            let children = snapshot_local_tree(&path, &child_rel, depth + 1)?;
+            out.extend(children);
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes the local children captured by `snapshot_local_tree` after their
+/// upload. Every entry is verified against its snapshot first and only then
+/// removed deepest-first, so a file or directory changed during the upload is
+/// kept and the move reports incomplete instead of deleting it.
+fn delete_snapshotted_local_tree(
+    local: &Path,
+    children: &[LocalTreeChildSnapshot],
+) -> Result<(), String> {
+    let mut ordered: Vec<&LocalTreeChildSnapshot> = children.iter().collect();
+    ordered.sort_by(|a, b| b.rel.len().cmp(&a.rel.len()).then_with(|| b.rel.cmp(&a.rel)));
+    for child in &ordered {
+        let path = local.join(&child.rel);
+        let after = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Move incomplete: destination was uploaded, but local source '{}' could not be verified before deletion: {e}", path.display()))?;
+        let unchanged = if child.is_dir {
+            sshboss_platform::gui_os::same_directory_snapshot(&child.meta, &after)
+                .map_err(|e| format!("Move incomplete: cannot verify local directory metadata: {e}"))?
+        } else {
+            sshboss_platform::gui_os::same_file_snapshot(&child.meta, &after)
+                .map_err(|e| format!("Move incomplete: cannot verify local source metadata: {e}"))?
+        };
+        if !unchanged {
+            let kind = if child.is_dir { "directory" } else { "source" };
+            return Err(format!("Move incomplete: destination was uploaded, but the local {kind} '{}' changed or was replaced and was not deleted. Inspect both copies before retrying.", path.display()));
+        }
+    }
+    for child in ordered {
+        let path = local.join(&child.rel);
+        if child.is_dir {
+            std::fs::remove_dir(&path).map_err(|e| {
+                format!("Move incomplete: destination was uploaded, but local directory '{}' could not be removed: {e}", path.display())
+            })?;
+        } else {
+            std::fs::remove_file(&path).map_err(|e| {
+                format!("Move incomplete: destination was uploaded, but local source '{}' could not be removed: {e}", path.display())
+            })?;
         }
     }
     Ok(())
@@ -1444,10 +1709,17 @@ impl QueueManager {
                 f.no_clobber = !*allow_overwrite && !f.append;
                 f.cleanup_download_stage = !f.append && !f.resume;
                 if entry.is_dir {
-                    if *delete_source { return Err("Directory downloads cannot delete the remote source.".to_string()); }
                     f.no_clobber = true;
                     f.cleanup_download_stage = true;
                     let mut stage_flags = f.clone(); stage_flags.merge_directories = false;
+                    // For a move, snapshot the remote tree before any of its
+                    // bytes are fetched: that snapshot is what the deletion
+                    // below verifies each child against after publication.
+                    let move_children = if *delete_source && !saf_dest {
+                        Some(snapshot_remote_tree(session.as_ref(), remote_path, "", 0).await?)
+                    } else {
+                        None
+                    };
                     if saf_dest {
                         let stage = sshboss_engine::transfer::stage_dir("sshboss-saf-download-")
                             .map_err(|e| format!("Cannot create download staging directory: {e}"))?;
@@ -1483,6 +1755,12 @@ impl QueueManager {
                             sshboss_platform::gui_os::rename_no_replace(&staged_tree, local_dest)
                                 .map_err(|e| format!("Cannot publish downloaded directory '{}': {e}", local_dest.display()))?;
                         }
+                    }
+                    if let Some(children) = move_children {
+                        if task.cancel_flag.load(Ordering::SeqCst) {
+                            return Err("Move incomplete: local tree was published, but cancellation left the remote source intact.".to_string());
+                        }
+                        delete_snapshotted_remote_tree(session.as_ref(), remote_path, &children).await?;
                     }
                 } else {
                     if entry.is_symlink { return Err(crate::REMOTE_SYMLINK_TRANSFER_REFUSED.to_string()); }
@@ -1682,11 +1960,24 @@ impl QueueManager {
                     f.no_clobber = false;
                 }
                 if meta.is_dir() {
-                    if *delete_source { return Err("Directory uploads cannot delete the local source.".to_string()); }
                     f.no_clobber = !f.ftp_risky_publish;
                     f.sftp_risky_publish = false;
+                    // For a move, snapshot the local tree before the upload
+                    // reads it: the deletion below verifies each entry against
+                    // that snapshot, so anything changed meanwhile is kept.
+                    let move_children = if *delete_source {
+                        Some(snapshot_local_tree(&orig_local_src, "", 0)?)
+                    } else {
+                        None
+                    };
                     upload_new_remote_tree(session.as_ref(), local_src, remote_dest, &f, &mut logger, Some(&*progress), 0).await
                         .map_err(|e| format!("Upload failed; a partial remote tree may remain: {e}"))?;
+                    if let Some(children) = move_children {
+                        if task.cancel_flag.load(Ordering::SeqCst) {
+                            return Err("Move incomplete: destination tree was uploaded, but cancellation left the local source intact.".to_string());
+                        }
+                        delete_snapshotted_local_tree(&orig_local_src, &children)?;
+                    }
                 } else {
                     if meta.file_type().is_symlink() || !meta.is_file() { return Err("Refusing to transfer a symlink or non-file.".to_string()); }
                     let transferred = upload_staged_or_binary_file(

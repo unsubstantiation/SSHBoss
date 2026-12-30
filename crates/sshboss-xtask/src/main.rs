@@ -90,7 +90,7 @@ fn result_to_code(res: Result<(), String>) -> i32 {
 }
 
 /// The value after a `--flag` that takes one, or exit code 2 with the
-/// message the hand-rolled flag loops used to repeat at every site.
+/// message when a required flag value is missing.
 macro_rules! flag_value {
     ($rest:expr, $i:expr, $flag:literal, $what:literal) => {
         match $rest.get($i) {

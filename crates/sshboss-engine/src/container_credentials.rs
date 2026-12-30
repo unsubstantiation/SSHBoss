@@ -1056,8 +1056,8 @@ mod tests {
 
     /// The sidecar lock is released the moment its guard drops, so the next
     /// acquire never waits. One Debian run found an unlock/lock sequence's
-    /// last re-acquire blocked with no holder anywhere in the tree (audit
-    /// 49700ea, L6); this measures instead of guessing. Every thread runs
+    /// last re-acquire blocked with no holder anywhere in the tree; this
+    /// measures instead of guessing. Every thread runs
     /// that sequence once and then cycles the guard two thousand
     /// times, each vault in its own directory, and a release that needed a
     /// second attempt is reported with the attempts and the delay it took.

@@ -55,12 +55,8 @@ extendedKeyUsage=serverAuth
 /// viewer waits for `ready` the same way.
 ///
 /// The focus step retries and then keeps re-asserting focus for the whole
-/// session: the one-shot `timeout 20s xdotool search --sync ...
-/// windowfocus --sync` left `ready` untouched whenever the window or its
-/// focus lagged the single attempt (run 51985718373), and a frame can
-/// arrive before the window is focused at all, which sends a client's
-/// first keys nowhere (run 51996997999, service viewer). Each attempt
-/// logs to `focus.log`.
+/// session: a frame can arrive before the window is focused at all, which
+/// would send a client's first keys nowhere. Each attempt logs to `focus.log`.
 ///
 /// State is per-session: the script clears `ready` and removes `result`
 /// first, and the fixture sets sesman's KillDisconnected so every

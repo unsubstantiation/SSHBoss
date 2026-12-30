@@ -3,29 +3,43 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { createRemoteDesktopController, RdpServiceViewer } from '#core';
-import type { RdpServiceApi, RemoteDesktopTabLike } from '#core';
+import type { RdpServiceApi, RemoteDesktopSiteLike, RemoteDesktopTabLike } from '#core';
 import { fakeContext, pageDocument } from './support/page.ts';
 
 /** A request the controller made: its path, and the body of a POST. */
 type ApiCall = [path: string, body?: any];
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 15));
-function setup(api: RdpServiceApi, session: RemoteDesktopTabLike['session'] = {protocol: 'ssh', host: 'desktop.example'}) {
+function setup(
+  api: RdpServiceApi,
+  session: RemoteDesktopTabLike['session'] = {protocol: 'ssh', host: 'desktop.example'},
+  extra: {site?: string | null; sessions?: RemoteDesktopSiteLike[]} = {},
+) {
   const dom = new JSDOM(readFileSync(new URL('../web/index.html', import.meta.url), 'utf8'));
   const doc = pageDocument(dom);
   const $ = (id: string) => doc.getElementById(id);
   const errors: string[] = [], painted: number[][] = [];
+  const toasts: Array<{message: string; isError: boolean}> = [];
   dom.window.HTMLCanvasElement.prototype.getContext = fakeContext(() => ({
     createImageData: (w: number, h: number) => ({data: new Uint8ClampedArray(w * h * 4)}),
     putImageData: (image: ImageData) => painted.push([...image.data]),
   }));
   dom.window.SSHBossCore = {RdpServiceViewer};
+  const tab: RemoteDesktopTabLike = {id: 7, name: 'test', session};
+  if (extra.site !== undefined) tab.site = extra.site;
   const controller = createRemoteDesktopController({
-    $, t: key => key, state: {tabs: [{id: 7, name: 'test', session}]},
+    $,
+    t: (key, params) => {
+      if (!params) return key;
+      const values = params;
+      return key.replace(/\{([a-z]+)\}/g, (whole, name: string) => (values[name] !== undefined ? String(values[name]) : whole));
+    },
+    state: {tabs: [tab], ...(extra.sessions ? {sessions: extra.sessions} : {})},
     hostCaps: () => ({platform: 'android'}), setScriptEditorValue() {}, getScriptEditorValue: () => '',
     normalizeScriptText: text => text, utf8ToBase64: text => text, openTerminal: async () => true,
     openModal: id => $(id).classList.add('open'), closeModal: id => $(id).classList.remove('open'),
-    toast: (message, isError) => { if (isError) errors.push(message); }, errorMessage: (message, fallback) => `${fallback}: ${message}`,
+    toast: (message, isError) => { toasts.push({message, isError: !!isError}); if (isError) errors.push(message); },
+    errorMessage: (message, fallback) => `${fallback}: ${message}`,
     apiGet: api.get as (path: string) => Promise<any>,
     apiPost: api.post as (path: string, body?: Record<string, unknown>) => Promise<any>,
     win: dom.window as unknown as Window, doc,
@@ -34,7 +48,16 @@ function setup(api: RdpServiceApi, session: RemoteDesktopTabLike['session'] = {p
   $('remoteDesktopKind').value = 'rdp';
   $('remoteDesktopHost').value = '';
   $('remoteDesktopPort').value = '3389';
-  return {dom, $, controller, errors, painted};
+  return {dom, $, controller, errors, painted, toasts};
+}
+
+/** A saved RDP site and its tab: the only target a typed password can be stored for. */
+function savedRdpSite(site: Partial<RemoteDesktopSiteLike> = {}) {
+  const session = {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice'};
+  const saved: RemoteDesktopSiteLike = {
+    name: 'win', protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice', ...site,
+  };
+  return {session, extra: {site: 'win', sessions: [saved]}};
 }
 
 test('RDP opens from the primary desktop action, renders a frame and closes its own session', async () => {
@@ -234,5 +257,125 @@ test('TLS-only RDP is an explicit per-connection choice and resets to NLA', asyn
   s.controller.closeBuiltinRdp();
   s.controller.openBuiltinRdp();
   assert.equal(s.$('rdpTlsOnly').checked, false);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('a saved RDP site with a stored password reuses it when the field is left empty', async () => {
+  const calls: ApiCall[] = [];
+  const api: RdpServiceApi = {
+    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3', unicode_input: true} : {success: true}; },
+    async get() { return {success: true, frame: null}; },
+  };
+  const {session, extra} = savedRdpSite({has_password: true});
+  const s = setup(api, session, extra);
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpUsername').value, 'alice');
+  assert.equal(s.$('rdpSavePasswordRow').hidden, false);
+  assert.equal(s.$('rdpSavePassword').checked, true);
+  assert.equal(s.$('rdpPassword').placeholder, '(stored - leave empty to use the saved one)');
+  assert.equal(s.$('rdpPasswordHint').textContent,
+    'A password is stored for this site in the vault; leave the field empty to use it.');
+  // The empty field is accepted: the service reuses the stored password, and
+  // nothing new is stored.
+  await s.controller.connectBuiltinRdp();
+  const body = calls.find(([path]) => path === '/api/rdp/open')?.[1];
+  assert.ok(body, 'open was requested');
+  assert.equal(body.username, 'alice');
+  assert.equal(body.password, '');
+  assert.equal(body.save_password, false);
+  assert.deepEqual(s.errors, []);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('a saved RDP site without a stored password demands one and can store it', async () => {
+  const calls: ApiCall[] = [];
+  const api: RdpServiceApi = {
+    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3', unicode_input: true} : {success: true}; },
+    async get() { return {success: true, frame: null}; },
+  };
+  const {session, extra} = savedRdpSite({has_password: false});
+  const s = setup(api, session, extra);
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpSavePasswordRow').hidden, false);
+  assert.equal(s.$('rdpSavePassword').checked, false);
+  assert.equal(s.$('rdpPassword').placeholder, '(not stored by default)');
+  assert.equal(s.$('rdpPasswordHint').textContent, 'Check the box to store the password you type for this site.');
+  await s.controller.connectBuiltinRdp();
+  assert.ok(s.errors.includes('Enter an RDP username and password.'));
+  assert.equal(calls.some(([path]) => path === '/api/rdp/open'), false);
+  s.$('rdpPassword').value = 'private';
+  s.$('rdpSavePassword').checked = true;
+  await s.controller.connectBuiltinRdp();
+  const body = calls.find(([path]) => path === '/api/rdp/open')?.[1];
+  assert.equal(body.password, 'private');
+  assert.equal(body.save_password, true);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('an unsaved RDP target never offers to store its password', async () => {
+  const s = setup({async post() { throw new Error('unexpected'); }, async get() { throw new Error('unexpected'); }},
+    {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice'});
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpSavePasswordRow').hidden, true);
+  assert.equal(s.$('rdpSavePassword').checked, false);
+  assert.equal(s.$('rdpPasswordHint').textContent, '');
+  assert.equal(s.$('rdpPassword').placeholder, '');
+  await s.controller.connectBuiltinRdp();
+  assert.ok(s.errors.includes('Enter an RDP username and password.'));
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('a stored RDP password is not offered for a different user name', async () => {
+  const s = setup({async post() { throw new Error('unexpected'); }, async get() { throw new Error('unexpected'); }},
+    {protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'bob'},
+    savedRdpSite({has_password: true}).extra);
+  s.controller.openBuiltinRdp();
+  assert.equal(s.$('rdpUsername').value, 'bob');
+  assert.equal(s.$('rdpSavePasswordRow').hidden, true);
+  assert.equal(s.$('rdpPasswordHint').textContent, '');
+  await s.controller.connectBuiltinRdp();
+  assert.ok(s.errors.includes('Enter an RDP username and password.'));
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('a stored RDP password is confirmed and refreshes the stored-password hint', async () => {
+  const calls: ApiCall[] = [];
+  const api: RdpServiceApi = {
+    async post(path, body) { calls.push([path, body]); return path === '/api/rdp/open' ? {success: true, generation: '3', unicode_input: true, password_saved: true} : {success: true}; },
+    async get(path) {
+      calls.push([path]);
+      if (path === '/api/sessions') return {success: true, sessions: [{name: 'win', protocol: 'rdp', host: 'desktop.example', port: 3389, username: 'alice', has_password: true}]};
+      return {success: true, frame: null};
+    },
+  };
+  const {session, extra} = savedRdpSite({has_password: false});
+  const s = setup(api, session, extra);
+  s.controller.openBuiltinRdp();
+  s.$('rdpPassword').value = 'private';
+  s.$('rdpSavePassword').checked = true;
+  await s.controller.connectBuiltinRdp();
+  await tick();
+  assert.ok(s.toasts.some(entry => entry.message === 'RDP password saved for "win".' && !entry.isError), JSON.stringify(s.toasts));
+  assert.equal(calls.some(([path]) => path === '/api/sessions'), true);
+  assert.deepEqual(s.errors, []);
+  s.controller.closeBuiltinRdp(); s.dom.window.close();
+});
+
+test('a password save failure is reported without discarding the RDP viewer', async () => {
+  const refusal = 'Unlock the local vault before saving the RDP password.';
+  const api: RdpServiceApi = {
+    async post(path) { return path === '/api/rdp/open' ? {success: true, generation: '3', unicode_input: true, password_saved: false, password_save_error: refusal} : {success: true}; },
+    async get() { return {success: true, frame: null}; },
+  };
+  const {session, extra} = savedRdpSite({has_password: false});
+  const s = setup(api, session, extra);
+  s.controller.openBuiltinRdp();
+  s.$('rdpPassword').value = 'private';
+  s.$('rdpSavePassword').checked = true;
+  await s.controller.connectBuiltinRdp();
+  await tick();
+  assert.ok(s.errors.some(message => message.startsWith('Saving the RDP password failed.') && message.includes(refusal)), JSON.stringify(s.errors));
+  assert.equal(s.$('rdpViewerModal').classList.contains('open'), true);
+  assert.equal(s.toasts.some(entry => entry.message.startsWith('RDP password saved')), false);
   s.controller.closeBuiltinRdp(); s.dom.window.close();
 });

@@ -449,7 +449,7 @@ fn parse_criterion_value(value: &str, op: MaskOp) -> Result<MaskCriterion, Strin
                 .ok_or_else(|| format!("The size '{value}' in a file mask is too large."))?;
             return Ok(MaskCriterion::Size { op, bytes: scaled });
         }
-        // Relative age (`>1D` means modified within the last 1 day / after `now - 1D`, matching upstream)
+        // Relative age (`>1D` means modified within the last 1 day / after `now - 1D`)
         let secs_per_unit = match unit {
             b'S' => Some(1u64),
             b'N' => Some(60u64),

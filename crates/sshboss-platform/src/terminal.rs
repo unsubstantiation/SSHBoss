@@ -602,7 +602,7 @@ pub fn apply_local_file_times(path: &Path, atime: i64, mtime: i64) {
 /// Sets only the modification timestamp on a local path, for a protocol that
 /// carries no access time (`scp -p` sends one). The path is opened the way
 /// `set_local_file_times` opens it, so a directory takes its time on Windows
-/// too, where a read-only open of a directory is refused (audit 6908e41, M2).
+/// too, where a read-only open of a directory is refused.
 pub fn set_local_file_mtime(path: &Path, mtime: i64) -> Result<(), PlatformError> {
     let target = crate::resolve_os_path(path);
     let mt = system_time_from_unix_secs(mtime);

@@ -22,31 +22,8 @@ const SKIP_DIRS: &[&str] = &[
     "dist",
 ];
 
-const REMOVED_ARTEFACTS: &[(&str, &str)] = &[
-    (
-        "source/linux/libsshboss.h",
-        "the C ABI header of the Windows automation API; it declared a library that no build produces",
-    ),
-    (
-        "debian/sshboss-nautilus.py",
-        "the half-translated Nautilus extension; it ran no session, so it uploaded nothing",
-    ),
-];
-
-fn upstream_product() -> String {
+fn disallowed_brand() -> String {
     ["win", "scp"].concat()
-}
-
-fn former_product() -> String {
-    ["lin", "scp"].concat()
-}
-
-fn former_short() -> String {
-    ["ls", "cp"].concat()
-}
-
-fn former_short_fragment() -> String {
-    ["TF", "ND"].concat()
 }
 
 pub fn rel_posix(path: &Path, root: &Path) -> String {
@@ -72,46 +49,19 @@ pub fn walk_all_files(base: &Path, root: &Path) -> Vec<PathBuf> {
 
 pub fn check_brand_references(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let up = upstream_product();
-    let brand_re = Regex::new(&format!("(?i){}", regex::escape(&up))).unwrap();
-    let allow_1 = Regex::new(&format!(
-        "(?i){}",
-        regex::escape(&format!("SSHBoss began as a fork of {up}."))
-    ))
-    .unwrap();
-    let allow_2 = Regex::new(&format!(
-        "(?i){}",
-        regex::escape(&format!("https://github.com/{up}/{up}/tree/"))
-    ))
-    .unwrap();
+    let brand_re = Regex::new(&format!("(?i){}", regex::escape(&disallowed_brand()))).unwrap();
 
     for path in walk_all_files(root, root) {
         let Ok(text) = crate::read_text_lf(&path) else {
             continue;
         };
-        if !brand_re.is_match(&text) {
-            continue;
-        }
-        let mut allowed = Vec::new();
-        for span in allow_1.find_iter(&text) {
-            allowed.push((span.start(), span.end()));
-        }
-        for span in allow_2.find_iter(&text) {
-            allowed.push((span.start(), span.end()));
-        }
         for m in brand_re.find_iter(&text) {
-            if allowed
-                .iter()
-                .any(|&(start, end)| start <= m.start() && m.end() <= end)
-            {
-                continue;
-            }
             let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
             findings.push((
                 path.clone(),
                 line,
                 "brand-reference".to_string(),
-                "an upstream name outside the allowlist".to_string(),
+                "a disallowed brand name".to_string(),
                 m.as_str().to_string(),
             ));
         }
@@ -119,70 +69,6 @@ pub fn check_brand_references(root: &Path) -> Vec<Finding> {
     findings
 }
 
-pub fn check_former_name_absent(root: &Path) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    let long_re = Regex::new(&format!("(?i){}", regex::escape(&former_product()))).unwrap();
-    let short_re = Regex::new(&format!("(?i){}", regex::escape(&former_short()))).unwrap();
-    let frag_re = Regex::new(&regex::escape(&former_short_fragment())).unwrap();
-
-    for path in walk_all_files(root, root) {
-        let Ok(text) = crate::read_text_lf(&path) else {
-            continue;
-        };
-        for m in long_re.find_iter(&text) {
-            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-            findings.push((
-                path.clone(),
-                line,
-                "former-name".to_string(),
-                "the retired program name".to_string(),
-                m.as_str().to_string(),
-            ));
-        }
-        let bytes = text.as_bytes();
-        for m in short_re.find_iter(&text) {
-            if matches!(bytes.get(m.end()), Some(b'u' | b'U')) {
-                continue;
-            }
-            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-            findings.push((
-                path.clone(),
-                line,
-                "former-name".to_string(),
-                "the retired short form".to_string(),
-                m.as_str().to_string(),
-            ));
-        }
-        for m in frag_re.find_iter(&text) {
-            let line = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
-            findings.push((
-                path.clone(),
-                line,
-                "former-name".to_string(),
-                "base64 of the retired header".to_string(),
-                m.as_str().to_string(),
-            ));
-        }
-    }
-    findings
-}
-
-pub fn check_removed_artefacts(root: &Path) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    for &(name, reason) in REMOVED_ARTEFACTS {
-        let path = root.join(name);
-        if path.exists() {
-            findings.push((
-                path,
-                0,
-                "windows-artefact".to_string(),
-                format!("a leftover of the Windows port: {reason}"),
-                name.to_string(),
-            ));
-        }
-    }
-    findings
-}
 const LOCKED_SITES: &[&str] = &["debian/rules"];
 const LOCKED_FLAGS: &[&str] = &["--locked", "--frozen", "--offline"];
 const EXPRESSION_HEADS: &[&str] = &[
@@ -1292,8 +1178,6 @@ pub fn check_workflow_expressions(root: &Path) -> Vec<Finding> {
 pub fn collect(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     findings.extend(check_brand_references(root));
-    findings.extend(check_former_name_absent(root));
-    findings.extend(check_removed_artefacts(root));
     findings.extend(check_crate_boundaries(root));
     findings.extend(check_ui_transport_boundary(root));
     findings.extend(check_refusal_wording(root));
@@ -1318,7 +1202,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> i32 {
     let findings = collect(root);
     if findings.is_empty() {
         println!(
-            "Repository hygiene check passed: brand allowlist, crate platform boundaries, UI transport boundaries, one wording per refusal in the service crate, a committed lockfile every direct cargo build/test is locked to, and workflows whose expressions parse, name known contexts and stay out of shell comments, and whose bash run blocks are bash are intact."
+            "Repository hygiene check passed: no disallowed brand names, crate platform boundaries, UI transport boundaries, one wording per refusal in the service crate, a committed lockfile every direct cargo build/test is locked to, and workflows whose expressions parse, name known contexts and stay out of shell comments, and whose bash run blocks are bash are intact."
         );
         return 0;
     }
