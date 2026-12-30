@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
 const appBundle = readFileSync(new URL('../dist/sshboss-app.iife.js', import.meta.url), 'utf8');
-const css = readFileSync(new URL('../web/theme.css', import.meta.url), 'utf8');
+// Windows may check out the stylesheet with CRLF; structural checks use LF.
+const css = readFileSync(new URL('../web/theme.css', import.meta.url), 'utf8')
+  .replace(/\r\n?/g, '\n');
 const plumbing = appBundle.slice(appBundle.indexOf('  function positionOpenMenu()'), appBundle.indexOf('  function menuAction'));
 
 interface FakeRect {
