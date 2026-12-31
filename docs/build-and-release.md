@@ -27,7 +27,7 @@ A vault that already exists beside the executable always wins.
 ## Windows links
 
 `sshboss-gui.exe --install-url-handlers` offers SSHBoss for the `sftp`, `ssh`, `scp`,
-`ftp`, `ftps`, `ftpes`, `dav`, `davs`, `webdav`, `webdavs` and `s3` schemes, for the
+`ftp`, `ftps`, `ftpes`, `dav`, `davs`, `webdav`, `webdavs`, `s3` and `telnet` schemes, for the
 current user. Choose the defaults in Windows Settings. You review each link before it
 connects. `--uninstall-url-handlers` removes the registration. A default you chose may
 need changing in Settings.

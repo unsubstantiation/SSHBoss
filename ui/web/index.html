@@ -316,12 +316,16 @@
           <span id="remoteEmptyStateText" class="hint">Empty directory</span>
           <button type="button" id="remoteClearFilterBtn" class="btn tiny" hidden data-click-action="remote-clear-filter">Clear filter</button>
         </div>
+        <div id="remoteTelnetNotice" class="pane-dir-empty" hidden>
+          <span class="hint">A Telnet session has no directories to list. Use the remote terminal to talk to the server.</span>
+          <button type="button" id="remoteTelnetTerminalBtn" class="btn tiny" data-click-action="remote-open-telnet-terminal"><span>Open remote terminal</span></button>
+        </div>
         <div id="remoteEmptyHub" class="remote-empty-hub" hidden>
           <div class="remote-hub-card">
             <div class="remote-hub-header">
               <div>
                 <div class="remote-hub-title">Connect Remote Session</div>
-                <div class="hint">Enter a host or session URL below, or pick a saved site.</div>
+                <div class="hint">Enter a host or session URL below, pick a saved site, or open Site Manager.</div>
               </div>
             </div>
             <div class="quick-connect-grid" data-enter-action="quick-connect">
@@ -332,6 +336,7 @@
                 <option value="ftpes">FTPS</option>
                 <option value="webdav">WebDAV</option>
                 <option value="s3">S3</option>
+                <option value="telnet">Telnet</option>
               </select>
               <input type="text" id="quickHost" class="input-field" placeholder="host or sftp://user@host/path" aria-label="Host name" autocomplete="off">
               <input type="number" id="quickPort" class="input-field" value="22" aria-label="Port number">
@@ -1195,6 +1200,7 @@
                     <option value="s3">Amazon S3</option>
                     <option value="rdp">RDP — Remote Desktop (:3389)</option>
                     <option value="x2go">X2Go / KDrive (experimental viewer)</option>
+                    <option value="telnet">Telnet (terminal only, unencrypted)</option>
                     <option value="local">Local (two local directories)</option>
                   </select>
                 </div>

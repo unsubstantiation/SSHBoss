@@ -467,6 +467,19 @@ function tabId(): any {
   const tab = activeTab();
   return tab ? tab.id : null;
 }
+/* The protocol token of a tab (its session first, then the summary's, all
+   lowercase), or '' when it has none yet. Every protocol branch in this page
+   asks this one question, so a tab cannot be one protocol here and another
+   there. */
+function tabProtocolOf(tab: any): string {
+  if (!tab) return '';
+  return String((tab.session && tab.session.protocol) || tab.protocol || '').toLowerCase();
+}
+/* A Telnet tab is an interactive terminal and nothing else: its remote pane
+   has no directory to list. */
+function isTelnetTab(tab: any): boolean {
+  return tabProtocolOf(tab) === 'telnet';
+}
 
 /* ------------------------------------------------------------------ *
  * Status, tabs and panes                                             *
@@ -732,7 +745,7 @@ async function acceptHostKey() {
     state.activeTab = result.tab.id;
     await refreshStatus();
     await loadLocal(state.local.path);
-    if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+    if (['rdp', 'x2go'].includes(tabProtocolOf(result.tab))) openRemoteDesktop(result.tab.id);
     else await loadRemote(state.remote.path);
     addClientLog(t('Connection established.'), 'success');
     toast(t("Connected, with that host key pinned."));
@@ -775,7 +788,7 @@ async function reconnectTab() {
   if (result.success) {
     toast(t("Reconnected."));
     await refreshStatus();
-    if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+    if (['rdp', 'x2go'].includes(tabProtocolOf(result.tab))) openRemoteDesktop(result.tab.id);
     else await loadRemote(state.remote.path);
   } else {
     toast(errorMessage(result.error, t("Cannot reconnect.")), true);
@@ -822,6 +835,15 @@ async function loadPaneListing(side: PaneSide, path: any, options: Record<string
   }
   if (side === 'remote' && (!tab || !tab.connected)) {
     pane.entries = [];
+    renderPane(side);
+    return false;
+  }
+  // A Telnet session has no directory service and no file pane: asking the
+  // server for a listing would only come back refused, so the pane says
+  // what a Telnet tab is and offers its terminal instead.
+  if (side === 'remote' && isTelnetTab(tab)) {
+    pane.entries = [];
+    pane.path = '';
     renderPane(side);
     return false;
   }
@@ -1377,12 +1399,18 @@ function renderPane(side: string): void {
   if (isDisconnectedRemote) {
     $('remoteSummary').textContent = t("Not connected");
   }
+  const isTelnetRemote = side === 'remote' && Boolean(activeTab()) && isTelnetTab(activeTab());
+  if (side === 'remote' && isTelnetRemote) {
+    $('remoteSummary').textContent = t('No files');
+  }
   if (side === 'remote') renderRemoteEmptyHub();
+  const telnetNotice = $('remoteTelnetNotice');
+  if (telnetNotice) telnetNotice.hidden = !isTelnetRemote;
   const emptyBox = $(side === 'local' ? 'localEmptyState' : 'remoteDirEmptyState');
   const emptyText = $(side + 'EmptyStateText');
   const clearBtn = $(side + 'ClearFilterBtn');
   if (emptyBox) {
-    const showDirEmpty = !isDisconnectedRemote && entries.length === 0;
+    const showDirEmpty = !isDisconnectedRemote && !isTelnetRemote && entries.length === 0;
     emptyBox.hidden = !showDirEmpty;
     if (showDirEmpty) {
       const hasFilter = Boolean(String(pane.filter || '').trim());
@@ -2367,6 +2395,7 @@ function bindCommanderShellActions() {
     'remote-copy-to-server': () => openRemoteTransfer(),
     'remote-s3-versions': () => openS3Versions(),
     'remote-webdav-tools': () => openDavTools(),
+    'remote-open-telnet-terminal': () => openTerminal(),
     'remote-clear-filter': () => clearPaneFilter('remote'),
     'remote-quick-connect': () => quickConnectFromPane(),
     'remote-open-session-url': () => openPasteSessionUrl(),
@@ -2885,6 +2914,7 @@ const {
   loadRemote,
   loadTransferPresets: () => window.loadTransferPresets(),
   openRemoteDesktop: (id: any) => window.openRemoteDesktop(id),
+  openTerminal: () => openTerminal(),
   showHostKeyChallenge, apiGet, apiPost,
 }));
 
@@ -3007,11 +3037,11 @@ function syncForegroundService() {
     foregroundController = new Controller({
       getBridge: foregroundService,
       transferTitle: count => t("Transfer Queue ({count})", {count}),
-      terminalTitle: kind => kind === 'mosh' ? t('Mosh Terminal') : t('Terminal'),
+      terminalTitle: kind => kind === 'mosh' ? t('Mosh Terminal') : (kind === 'telnet' ? t('Telnet Terminal') : t('Terminal')),
     });
   }
   const terminal = embeddedTerminal && embeddedTerminal.view
-    ? (embeddedTerminal.isMosh ? 'mosh' : 'terminal')
+    ? (embeddedTerminal.transport === 'mosh' ? 'mosh' : (embeddedTerminal.transport === 'telnet' ? 'telnet' : 'terminal'))
     : null;
   foregroundController.sync(state.queue, terminal);
 }
@@ -3817,9 +3847,13 @@ async function resetCustomMoshScript() {
   }
 }
 
-function terminalTitleOf(tab: any, isMosh: any = false) {
-  if (isMosh) {
+function terminalTitleOf(tab: any, transport: any = 'ssh') {
+  const kind = typeof transport === 'string' ? transport : (transport ? 'mosh' : 'ssh');
+  if (kind === 'mosh') {
     return tab && tab.name ? `${tab.name} — Mosh` : t('Mosh Terminal');
+  }
+  if (kind === 'telnet') {
+    return tab && tab.name ? `${tab.name} — Telnet` : t('Telnet Terminal');
   }
   return tab && tab.name ? `${tab.name} — Terminal` : 'Terminal';
 }
@@ -4006,7 +4040,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
     toastError(result.error, t("Cannot open a terminal."));
     return false;
   }
-  const isMosh = result.transport === 'mosh';
+  const transport = result.transport || 'ssh';
   closeTerminal();
   const sendInitialCommand = async () => {
     if (!initialCommand) return true;
@@ -4015,7 +4049,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
     return !!sent.success;
   };
   if (terminalTouchExtras()) {
-    if (!openTerminalInPage(result.terminal, tab, returnToMonitor, isMosh)) {
+    if (!openTerminalInPage(result.terminal, tab, returnToMonitor, transport)) {
       await apiPost('/api/terminal/close', { terminal: result.terminal });
       toast(t("Cannot open a terminal."), true);
       return false;
@@ -4031,7 +4065,7 @@ async function openTerminal(targetTab: any = null, returnToMonitor: any = false,
     if (!invoker) throw new Error(t('The native window bridge is unavailable.'));
     const opened = await invoker.invoke('sshboss_open_terminal_window', {
       terminal: result.terminal,
-      title: terminalTitleOf(tab, isMosh),
+      title: terminalTitleOf(tab, transport),
       cols: result.cols || 100,
       rows: result.rows || 30
     });
@@ -4076,14 +4110,15 @@ function saveTerminalFontSize(size: any) {
   SSHBossCore.saveTerminalFontSize(terminalFontStore, size, terminalFontStorage());
 }
 
-function openTerminalInPage(terminal: any, _tab: any, returnToMonitor: any, isMosh: any = false) {
+function openTerminalInPage(terminal: any, _tab: any, returnToMonitor: any, transport: any = 'ssh') {
   const screen = $('terminalScreen');
   const modal = $('terminalModal');
   if (!screen || !modal || !window.SSHBossCore || !window.SSHBossCore.TerminalWindow) return false;
+  const kind = typeof transport === 'string' ? transport : (transport ? 'mosh' : 'ssh');
   const touchExtras = terminalTouchExtras();
   modal.classList.toggle('terminal-fullscreen', touchExtras);
   screen.innerHTML = '';
-  const defaultHeader = isMosh ? t('Mosh Terminal') : t('Terminal');
+  const defaultHeader = kind === 'mosh' ? t('Mosh Terminal') : (kind === 'telnet' ? t('Telnet Terminal') : t('Terminal'));
   const modalHeader = modal.querySelector('.modal-header span');
   if (modalHeader) modalHeader.textContent = defaultHeader;
   // The modal and extra-keys bar have to be in their final layout before the
@@ -4125,7 +4160,7 @@ function openTerminalInPage(terminal: any, _tab: any, returnToMonitor: any, isMo
       if (returnToMonitor && serverMonitor && serverMonitor.isOpen) serverMonitor.resume();
     }
   });
-  embeddedTerminal = { view, returnToMonitor, extras: touchExtras, isMosh };
+  embeddedTerminal = { view, returnToMonitor, extras: touchExtras, transport: kind, isMosh: kind === 'mosh' };
   syncForegroundService();
   if (appShell) appShell.setTerminalFocused(true);
   // A new terminal has no selection, and the row it needs is the one a
@@ -4165,7 +4200,7 @@ async function restoreOpenInPageTerminal() {
     const tab = state.tabs.find(candidate => candidate.id === chosen.tab)
       || activeTab()
       || { id: chosen.tab, name: chosen.title || '' };
-    const attached = openTerminalInPage(chosen.terminal, tab, false, chosen.transport === 'mosh');
+    const attached = openTerminalInPage(chosen.terminal, tab, false, chosen.transport || 'ssh');
     if (attached && typeof chosen.title === 'string' && chosen.title.trim()) {
       const header = $('terminalModal') && $('terminalModal').querySelector('.modal-header span');
       if (header) header.textContent = chosen.title.trim();
@@ -5208,7 +5243,7 @@ async function pollAutoReconnect() {
     } else if (result.success) {
       await refreshStatus();
       if (result.tab && result.tab.id === state.activeTab) {
-        if (['rdp', 'x2go'].includes(((result.tab.session && result.tab.session.protocol) || result.tab.protocol || '').toLowerCase())) openRemoteDesktop(result.tab.id);
+        if (['rdp', 'x2go'].includes(tabProtocolOf(result.tab))) openRemoteDesktop(result.tab.id);
         else await loadRemote(state.remote.path);
       }
     } else {

@@ -9,7 +9,7 @@ use regex::Regex;
 /// Session-URL schemes registered for Android `ACTION_VIEW` deep links, kept in
 /// lockstep with `sshboss_platform::url_registration::SCHEMES` (never `http`/`https`).
 pub const SESSION_URL_SCHEMES: &[&str] = &[
-    "sftp", "ssh", "scp", "ftp", "ftps", "ftpes", "dav", "davs", "webdav", "webdavs", "s3",
+    "sftp", "ssh", "scp", "ftp", "ftps", "ftpes", "dav", "davs", "webdav", "webdavs", "s3", "telnet",
 ];
 
 pub const REQUIRED_ACTIVITY_CONFIG_CHANGES: &[&str] = &[

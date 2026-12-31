@@ -2391,3 +2391,94 @@ async fn dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip
     assert_eq!(restore_res.status, 200, "{}", restore_res.payload);
     assert_eq!(s3_session.bytes_of("/bucket/config.json").as_deref(), Some(b"{\"v\":1}".as_slice()));
 }
+
+/// A Telnet endpoint, end to end through the service: opening the tab dials
+/// the server and keeps the stream; the terminal route attaches to that same
+/// stream (no second login), relays typed bytes to the server, shows what the
+/// server writes, and Telnet's absent directory service is refused rather
+/// than answered with an empty listing.
+#[tokio::test]
+async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.write_all(b"welcome\r\nlogin: ").await.unwrap();
+        let mut buf = [0u8; 64];
+        loop {
+            let n = match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let seen = String::from_utf8_lossy(&buf[..n]).to_string();
+            let reply = format!("echo:{seen}");
+            if socket.write_all(reply.as_bytes()).await.is_err() { break; }
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = unlocked_service(tmp.path().to_path_buf(), Arc::new(NativeLocalFs::new()));
+    let opened = svc.dispatch_async(post("/api/tabs/open", json!({
+        "name": "telnet box",
+        "session": {"protocol": "telnet", "host": "127.0.0.1", "port": port, "username": "alice", "password": "secret"}
+    }))).await;
+    assert_eq!(opened.status, 200, "{}", opened.payload);
+    let tab = opened.payload["tab"]["id"].as_u64().unwrap();
+    assert_eq!(opened.payload["tab"]["session"]["protocol"], "telnet");
+
+    // The tab's stored credentials are written when the stream opens, and the
+    // terminal shown is the same stream the tab dialled.
+    let terminal = svc.dispatch_async(post("/api/session/terminal", json!({"tab": tab, "cols": 80, "rows": 24}))).await;
+    assert_eq!(terminal.status, 200, "{}", terminal.payload);
+    assert_eq!(terminal.payload["transport"], "telnet");
+    let terminal_id = terminal.payload["terminal"].as_str().unwrap().to_string();
+
+    let mut output = String::new();
+    for _ in 0..100 {
+        let read = svc.dispatch_async(ApiEnvelope {
+            method: "GET".into(),
+            path: format!("/api/terminal/output?terminal={terminal_id}&after=0"),
+            body: json!({}),
+        }).await;
+        assert_eq!(read.status, 200, "{}", read.payload);
+        let data = BASE64_STD.decode(read.payload["data"].as_str().unwrap_or("")).unwrap();
+        output = String::from_utf8_lossy(&data).to_string();
+        if output.contains("echo:alice\r\nsecret\r\n") && output.contains("welcome") { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(output.contains("welcome"), "the server's first bytes reach the terminal: {output:?}");
+    assert!(output.contains("echo:alice\r\nsecret\r\n"), "the site's login is written to the stream once: {output:?}");
+
+    let typed = svc.dispatch_async(post("/api/terminal/input", json!({
+        "terminal": terminal_id, "data": BASE64_STD.encode("typed\r\n")
+    }))).await;
+    assert_eq!(typed.status, 200, "{}", typed.payload);
+    let mut echoed = String::new();
+    for _ in 0..100 {
+        let read = svc.dispatch_async(ApiEnvelope {
+            method: "GET".into(),
+            path: format!("/api/terminal/output?terminal={terminal_id}&after=0"),
+            body: json!({}),
+        }).await;
+        let data = BASE64_STD.decode(read.payload["data"].as_str().unwrap_or("")).unwrap();
+        echoed = String::from_utf8_lossy(&data).to_string();
+        if echoed.contains("echo:typed\r\n") { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(echoed.contains("echo:typed\r\n"), "typed bytes travel to the server and its answer comes back: {echoed:?}");
+
+    // Telnet has no directory service: the listing is refused, not faked.
+    let listed = svc.dispatch_async(ApiEnvelope {
+        method: "GET".into(),
+        path: format!("/api/remote/list?tab={tab}&path=%2F"),
+        body: json!({}),
+    }).await;
+    assert_eq!(listed.status, 501, "{}", listed.payload);
+    assert_ne!(listed.payload["success"], true);
+    let error = listed.payload["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("list_dir") && error.contains("Telnet"),
+        "the refusal names the unsupported capability and the protocol: {error}"
+    );
+    server.abort();
+}

@@ -105,6 +105,7 @@ const responses: JsonBody = {
     protocol_default_ports: {
       sftp: 22, scp: 22, ssh: 22, ftp: 21, ftpes: 21, ftps: 990,
       dav: 80, davs: 443, webdav: 443, webdavs: 443, s3: 443, local: 0, rdp: 3389, x2go: 22,
+      telnet: 23,
     }
   },
   '/api/local/list': { success: true, path: '/tmp/slowlocal', entries: LOCAL_ENTRIES },

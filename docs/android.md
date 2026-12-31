@@ -30,7 +30,7 @@ and [vault recovery](vault-and-backup.md#biometric-unlock-and-recovery).
 ## Links and sharing
 
 SSHBoss offers to open `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`, `davs`,
-`webdav`, `webdavs` and `s3` links, after you review the connection.
+`webdav`, `webdavs`, `s3` and `telnet` links, after you review the connection.
 
 Shared files are staged until you confirm the upload: at most 100 items and 512 MiB.
 If one item fails, the whole selection is refused. Android or the provider can withdraw

@@ -19,6 +19,7 @@ use sshboss_proto::mosh::{
     start_mosh_session, HostOp, MoshPortSpec, MoshSessionEvent, MoshSessionHandle,
 };
 use sshboss_proto::ssh::{PtyShellEvent, PtyShellHandle, SshConnection};
+use sshboss_proto::telnet::{TelnetEvent, TelnetSession, TelnetSessionHandle};
 use sshboss_terminal::{Size, TerminalScreen};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -95,6 +96,8 @@ struct TerminalRingState {
 enum TerminalTransportHandle {
     Ssh(PtyShellHandle),
     Mosh(MoshSessionHandle),
+    /// A plain Telnet stream: bytes only, with no pseudo-terminal to size.
+    Telnet(TelnetSessionHandle),
 }
 
 impl TerminalTransportHandle {
@@ -102,12 +105,13 @@ impl TerminalTransportHandle {
         match self {
             Self::Ssh(_) => "ssh",
             Self::Mosh(_) => "mosh",
+            Self::Telnet(_) => "telnet",
         }
     }
 
     fn mosh_udp_port(&self) -> Option<u16> {
         match self {
-            Self::Ssh(_) => None,
+            Self::Ssh(_) | Self::Telnet(_) => None,
             Self::Mosh(h) => Some(h.server_addr.port()),
         }
     }
@@ -116,6 +120,7 @@ impl TerminalTransportHandle {
         match self {
             Self::Ssh(h) => h.write_bytes(data).is_ok(),
             Self::Mosh(h) => h.write_bytes(data).is_ok(),
+            Self::Telnet(h) => h.write_bytes(data).is_ok(),
         }
     }
 
@@ -123,6 +128,9 @@ impl TerminalTransportHandle {
         match self {
             Self::Ssh(h) => h.resize(cols, rows).is_ok(),
             Self::Mosh(h) => h.resize(cols, rows).is_ok(),
+            // A Telnet stream has no PTY; the size is remembered for the
+            // window-size subnegotiation when the server asks for one.
+            Self::Telnet(h) => h.resize(cols, rows).is_ok(),
         }
     }
 
@@ -130,6 +138,7 @@ impl TerminalTransportHandle {
         match self {
             Self::Ssh(h) => h.close(),
             Self::Mosh(h) => h.close(),
+            Self::Telnet(h) => h.close(),
         }
     }
 }
@@ -288,6 +297,60 @@ impl EmbeddedTerminal {
                     }
                     PtyShellEvent::Closed => {
                         reader.mark_closed(None);
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(terminal)
+    }
+
+    /// A terminal over a Telnet stream. There is no remote PTY to run the
+    /// initial-directory command in, so that argument is unused here.
+    pub async fn open_over_telnet(
+        id: String,
+        tab_id: u64,
+        session: &TelnetSession,
+        cols: u32,
+        rows: u32,
+    ) -> Result<Self, String> {
+        let size = Self::initial_size(cols, rows);
+        let (handle, mut rx) = session
+            .open_stream(size.0 as u16, size.1 as u16)
+            .await
+            .map_err(|e| e.to_string())?;
+        let terminal = Self::new(
+            id,
+            tab_id,
+            TerminalTransportHandle::Telnet(handle),
+            size,
+            None,
+            None,
+        );
+
+        // The replies a screen owes its program go back down the same stream
+        // the output came up, so the reader task needs the terminal too.
+        let reader = terminal.clone();
+        tokio::spawn(async move {
+            while let Some(evt) = rx.recv().await {
+                match evt {
+                    TelnetEvent::Data(bytes) => {
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        if let Ok(mut slot) = reader.screen.lock() {
+                            if let Some(screen) = slot.as_mut() {
+                                screen.advance(&bytes);
+                                let replies = screen.take_replies();
+                                if !replies.is_empty() {
+                                    reader.handle.write_bytes(replies);
+                                }
+                            }
+                        }
+                        reader.keep_output(&bytes);
+                    }
+                    TelnetEvent::Closed(reason) => {
+                        reader.mark_closed(reason);
                         break;
                     }
                 }

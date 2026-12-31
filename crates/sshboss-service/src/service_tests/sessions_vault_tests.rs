@@ -1812,6 +1812,7 @@ async fn presets_encodings_xml_logs_and_openssh_proxy_import_round_trip() {
     assert_eq!(st.payload["protocol_default_ports"]["dav"], 80);
     assert_eq!(st.payload["protocol_default_ports"]["webdav"], 443);
     assert_eq!(st.payload["protocol_default_ports"]["rdp"], 3389);
+    assert_eq!(st.payload["protocol_default_ports"]["telnet"], 23);
 
     // 2. /api/presets CRUD round-trips through the vault.
     let save_p = svc.dispatch(ApiEnvelope {

@@ -882,7 +882,8 @@ fn direct_connect_failure(spec: &sshboss_engine::url_and_raw::ParsedSiteSpec, er
         .is_some_and(|p| !p.is_empty() && p != "0" && !p.eq_ignore_ascii_case("none")) { return false; }
     if !matches!(spec.session.protocol, sshboss_types::ProtocolScheme::Sftp | sshboss_types::ProtocolScheme::Scp
         | sshboss_types::ProtocolScheme::Ssh | sshboss_types::ProtocolScheme::Ftp
-        | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes) { return false; }
+        | sshboss_types::ProtocolScheme::Ftps | sshboss_types::ProtocolScheme::Ftpes
+        | sshboss_types::ProtocolScheme::Telnet) { return false; }
     let endpoint = format!("{}:{}", spec.session.host, spec.session.port);
     error.starts_with(&format!("Could not connect to {endpoint}: "))
         || error == format!("Timed out connecting to {endpoint}.")

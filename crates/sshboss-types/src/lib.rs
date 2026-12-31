@@ -30,13 +30,17 @@ pub enum ProtocolScheme {
     Rdp,
     /// X2Go over SSH; the built-in KDrive viewer is experimental and requires a KDrive server.
     X2Go,
+    /// Plain Telnet (RFC 854): an interactive terminal only, with no file operations.
+    /// Telnet sends its credentials and data in cleartext, so it is offered only
+    /// where the user chooses it explicitly.
+    Telnet,
 }
 
 impl ProtocolScheme {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Sftp, Self::Scp, Self::Ssh, Self::Ftp, Self::Ftps, Self::Ftpes,
         Self::Dav, Self::Davs, Self::Webdav, Self::Webdavs, Self::S3, Self::Local,
-        Self::Rdp, Self::X2Go,
+        Self::Rdp, Self::X2Go, Self::Telnet,
     ];
 
     /// Canonical lowercase protocol token used on the TypeScript/API boundary.
@@ -56,6 +60,7 @@ impl ProtocolScheme {
             Self::Local => "local",
             Self::Rdp => "rdp",
             Self::X2Go => "x2go",
+            Self::Telnet => "telnet",
         }
     }
 
@@ -70,6 +75,7 @@ impl ProtocolScheme {
             Self::Local => 0,
             Self::Rdp => 3389,
             Self::X2Go => 22,
+            Self::Telnet => 23,
         }
     }
 
@@ -90,6 +96,7 @@ impl ProtocolScheme {
             "local" => Some(Self::Local),
             "rdp" => Some(Self::Rdp),
             "x2go" => Some(Self::X2Go),
+            "telnet" => Some(Self::Telnet),
             _ => None,
         }
     }
@@ -536,6 +543,7 @@ mod tests {
         assert_eq!(ProtocolScheme::Ftpes.default_port(), 21);
         assert_eq!(ProtocolScheme::Ftps.default_port(), 990);
         assert_eq!(ProtocolScheme::Local.default_port(), 0);
+        assert_eq!(ProtocolScheme::Telnet.default_port(), 23);
         for scheme in ProtocolScheme::ALL {
             assert_eq!(ProtocolScheme::parse(scheme.as_str()), Some(scheme));
         }
@@ -552,6 +560,13 @@ mod tests {
         assert!(!ProtocolScheme::S3.is_webdav());
         assert!(ProtocolScheme::Rdp.is_remote_desktop() && ProtocolScheme::X2Go.is_remote_desktop());
         assert!(!ProtocolScheme::Local.is_remote_desktop());
+        // Telnet is an interactive terminal, not a desktop and not a file protocol.
+        assert!(!ProtocolScheme::Telnet.is_remote_desktop());
+        assert!(!ProtocolScheme::Telnet.is_ssh());
+        assert!(!ProtocolScheme::Telnet.is_ftp());
+        assert!(!ProtocolScheme::Telnet.is_webdav());
+        assert!(!ProtocolScheme::Telnet.transfers_files());
+        assert_eq!(ProtocolScheme::Telnet.as_str(), "telnet");
     }
 
     #[test]

@@ -41,6 +41,8 @@ fn alt_probe_applies(spec: &sshboss_engine::url_and_raw::ParsedSiteSpec) -> bool
         .is_some_and(|p| !p.is_empty() && p != "0" && !p.eq_ignore_ascii_case("none")) {
         return false;
     }
+    // Telnet connects eagerly, like the SSH and FTP families, so a refused
+    // primary is already definite evidence by the time the dial returns.
     let scheme = spec.session.protocol;
     scheme.is_webdav() || scheme == sshboss_types::ProtocolScheme::S3
 }

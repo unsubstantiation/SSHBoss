@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-pub const SCHEMES: &[&str] = &["sftp", "ssh", "scp", "ftp", "ftps", "ftpes", "dav", "davs", "webdav", "webdavs", "s3"];
+pub const SCHEMES: &[&str] = &["sftp", "ssh", "scp", "ftp", "ftps", "ftpes", "dav", "davs", "webdav", "webdavs", "s3", "telnet"];
 
 /// Registers SSHBoss as an available URL handler for the current Windows user.
 pub fn install(launcher: &Path) -> Result<String, String> {

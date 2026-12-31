@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn startup_session_url_is_reviewed_not_executed() {
-        for url in ["sftp://example.com/path%20name", "ftp://example.com/", "ftps://example.com/", "ftpes://example.com/"] {
+        for url in ["sftp://example.com/path%20name", "ftp://example.com/", "ftps://example.com/", "ftpes://example.com/", "telnet://example.com/"] {
             assert_eq!(parse(&[url]), Action::OpenSessionUrl(url.to_string()));
         }
         for url in ["javascript://example.com", "https://example.com", "sftp://", "sftp://host/\nsecret"] {

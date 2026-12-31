@@ -78,6 +78,16 @@ malware. Android uses its Keystore and a private `no_backup` directory
 - **Security-key SSH logins:** an `sk-` security-key credential offered by your SSH agent
   authenticates to servers like any other agent key, including on jump hops. That protects
   the server login; it does not unlock the local vault.
+- **Telnet is unencrypted.** A Telnet session sends the login name, the password and everything
+  typed in cleartext, and nothing authenticates the server. SSHBoss offers it only as a terminal
+  (no file operations) and refuses TLS settings on it; use SSH wherever the server supports it.
+  An SSH jump host still carries the stream, but the Telnet leg from the jump host to the server
+  (or the direct leg, when there is no jump) is plain TCP.
+- **Telnet is unencrypted.** A Telnet session sends the login name, the password and everything
+  typed in cleartext, and nothing authenticates the server. SSHBoss offers it only as a terminal
+  (no file operations) and refuses TLS settings on it; use SSH wherever the server supports it.
+  An SSH jump host still carries the stream, but the Telnet leg from the jump host to the server
+  (or the direct leg, when there is no jump) is plain TCP.
 - **TLS** is verified for FTPS, WebDAV, S3 and RDP. The exception is RDP's standard security mode
   (`rdp`), selectable per site: it is unencrypted by design (legacy no-encryption variant only) and
   every such connection is logged and warned about in the viewer. NLA and TLS modes never fall back

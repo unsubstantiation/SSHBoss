@@ -284,7 +284,16 @@ impl CommanderService {
                 if let Some(current) = self.state.lock().expect("state mutex").tabs.get_mut(&tab.id) { current.remote_dir = resolved.clone(); }
                 ApiReply { status: 200, payload: json!({"success": true, "path": resolved, "entries": entries}) }
             }
-            Err(error) => api_error(400, error.to_string()),
+            Err(error) => {
+                // A session that has no directory service (Telnet) answers
+                // with UnsupportedCapability; that is a missing capability,
+                // not a bad request.
+                let status = match &error {
+                    sshboss_proto::ProtoError::UnsupportedCapability(..) => 501,
+                    _ => 400,
+                };
+                api_error(status, error.to_string())
+            }
         }
     }
 

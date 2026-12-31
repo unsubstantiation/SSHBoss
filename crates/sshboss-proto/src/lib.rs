@@ -8,6 +8,7 @@
 //!   AWS SigV4 S3 (resumable multipart upload + object versioning)
 //! - `listing`, `ftp`: hardened `MLSD`/`MLST` + Unix/DOS/VMS `LIST` parser and
 //!   async FTP / Explicit FTPS (`ftpes://`) / Implicit FTPS (`ftps://`) engine
+//! - `telnet`: plain RFC 854 interactive terminal stream (no file operations)
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -37,6 +38,7 @@ pub mod s3;
 pub mod scp;
 pub mod sftp;
 pub mod ssh;
+pub mod telnet;
 pub mod tls;
 pub mod tunnel;
 mod uri;
@@ -619,6 +621,12 @@ pub trait RemoteSession: Send + Sync {
     /// configured jump without exposing that jump as its destination SSH shell.
     fn rdp_ssh_connection(&self) -> Option<std::sync::Arc<ssh::SshConnection>> {
         self.ssh_connection().cloned()
+    }
+    /// The Telnet stream session behind this connection, when the scheme is
+    /// Telnet. An SSH terminal asks for `ssh_connection` the same way; a Telnet
+    /// terminal has no SSH connection to ask for and asks for this instead.
+    fn telnet_session(&self) -> Option<&telnet::TelnetSession> {
+        None
     }
     /// Whether the connection this session runs on is gone.
     ///

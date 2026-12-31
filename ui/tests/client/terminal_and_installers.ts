@@ -608,6 +608,58 @@ export default async function runSuite(ctx: ClientHarness) {
     }
 
     internals.invoke = originalInvoke;
+
+    // ---- Telnet: a terminal-only tab over the Telnet stream ----
+    {
+      const savedTelnetStatus = responses['/api/status'];
+      const savedTelnetResp = responses['/api/session/terminal'];
+      const telnetWindows: InvokeArgs[] = [];
+      internals.invoke = async (command: string, args: InvokeArgs) => {
+        if (command === 'sshboss_open_terminal_window') {
+          telnetWindows.push(args);
+          return { label: 'terminal-telnet-test' };
+        }
+        return originalInvoke(command, args);
+      };
+      // The page's own transport receives the service's telnet transport tag.
+      const realTelnetTransport = window.SSHBossTransport.request;
+      window.SSHBossTransport.request = async (method: string, path: string, body: JsonBody) => {
+        if (path === '/api/session/terminal') {
+          calls.push({ path, url: path, options: { method, body: JSON.stringify(body) } });
+          return { success: true, terminal: 'term-telnet-1', transport: 'telnet', cols: 100, rows: 30 };
+        }
+        return realTelnetTransport.call(window.SSHBossTransport, method, path, body);
+      };
+      responses['/api/status'] = {
+        ...savedTelnetStatus,
+        tabs: [{
+          id: 1, name: 'telnet box', connected: true,
+          session: { protocol: 'telnet', host: '127.0.0.1', port: 23, username: 'user' },
+          remote_dir: '', local_dir: '/tmp/slowlocal', observed_hostkey: '', error: ''
+        }],
+        active_tab: 1,
+      };
+      const telnetListBefore = calls.filter(call => call.path === '/api/remote/list').length;
+      await window.refreshStatus();
+      await window.loadRemote('/tmp/slowremote');
+      check('a Telnet tab has no directory listing, and its pane offers the terminal instead',
+        calls.filter(call => call.path === '/api/remote/list').length === telnetListBefore &&
+        doc.getElementById('remoteTelnetNotice').hidden === false &&
+        doc.getElementById('remoteDirEmptyState').hidden === true &&
+        doc.getElementById('remoteEmptyHub').hidden === true);
+
+      const openedTelnet = await window.openTerminal();
+      check('a Telnet terminal opens a Telnet-titled window over the telnet transport',
+        openedTelnet === true &&
+        telnetWindows.some(w => w.terminal === 'term-telnet-1' && String(w.title).includes('Telnet')));
+
+      window.SSHBossTransport.request = realTelnetTransport;
+      internals.invoke = originalInvoke;
+      responses['/api/status'] = savedTelnetStatus;
+      responses['/api/session/terminal'] = savedTelnetResp;
+      await window.refreshStatus();
+    }
+
     /* The Android path starts here: a touch host, no OS windows. */
     window.SSHBossCore = asPlatform('android');
 

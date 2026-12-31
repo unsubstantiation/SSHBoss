@@ -18,6 +18,7 @@ use sshboss_proto::s3::{
 };
 use sshboss_proto::scp::ScpSession;
 use sshboss_proto::sftp::SftpClientSession;
+use sshboss_proto::telnet::{TelnetConnectConfig, TelnetSession};
 use sshboss_proto::ssh::{
     HostKeyDecisionCallback, ObservedServerHostKey, SshConnectConfig, SshConnection, SshEventLogger,
 };
@@ -186,7 +187,8 @@ pub(super) fn build_proxy_config(spec: &ParsedSiteSpec) -> Result<Option<ProxyCo
 pub(super) fn build_tls_settings(spec: &ParsedSiteSpec) -> Result<TlsSettings, String> {
     let mut tls = TlsSettings::default();
     if is_ssh_scheme(spec.session.protocol)
-        || matches!(spec.session.protocol, ProtocolScheme::X2Go) {
+        || matches!(spec.session.protocol, ProtocolScheme::X2Go | ProtocolScheme::Telnet) {
+        // SSH-family, X2Go and Telnet establish no TLS of their own here.
         return Ok(tls);
     }
     let hk = spec.session.hostkey.trim();
@@ -718,6 +720,28 @@ async fn connect_site_spec_inner(
             .await
             .map_err(|e| e.to_string())?;
             Box::new(sess)
+        }
+        ProtocolScheme::Telnet => {
+            // A Telnet tab needs no destination SSH connection of its own, but
+            // an enabled SSH jump still carries it: the stream is an in-memory
+            // `direct-tcpip` channel on the bastion (`tunnel_ssh_cfg` is `Some`
+            // exactly when the tunnel is enabled and valid).
+            let telnet_cfg = TelnetConnectConfig {
+                host: spec.session.host.clone(),
+                port,
+                username: if spec.session.username.is_empty() {
+                    None
+                } else {
+                    Some(spec.session.username.clone())
+                },
+                password: spec.session.password.clone().map(Zeroizing::new),
+                proxy: proxy.clone(),
+                timeout,
+            };
+            let telnet = TelnetSession::connect(telnet_cfg, tunnel_ssh_cfg.as_ref())
+                .await
+                .map_err(|e| e.to_string())?;
+            Box::new(telnet)
         }
         ProtocolScheme::Local => {
             return Err("Local sessions cannot be opened as remote network sessions.".to_string());
