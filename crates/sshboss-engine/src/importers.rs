@@ -1098,10 +1098,14 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("ssh");
-    if !proto.eq_ignore_ascii_case("ssh") {
+    // PuTTY's own Telnet sessions import as Telnet sessions: the protocol
+    // exists here, so only the ones this build cannot drive are skipped.
+    let is_telnet = proto.eq_ignore_ascii_case("telnet");
+    if !proto.eq_ignore_ascii_case("ssh") && !is_telnet {
         report.skip(name, format!("Unsupported PuTTY protocol '{proto}'"));
         return;
     }
+    let default_port: u32 = if is_telnet { 23 } else { 22 };
     let raw_host = blk.host_name.unwrap_or_default().trim().to_string();
     if raw_host.is_empty() {
         report.skip(name, "Missing HostName".to_string());
@@ -1123,9 +1127,9 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         );
         return;
     }
-    let port_u32 = blk.port_number.unwrap_or(22);
+    let port_u32 = blk.port_number.unwrap_or(default_port);
     let port = if port_u32 == 0 {
-        22u16
+        default_port as u16
     } else if let Ok(p) = u16::try_from(port_u32) {
         p
     } else {
@@ -1144,10 +1148,17 @@ fn flush_putty_block(blk: Option<PuttyBlock>, report: &mut ImportReport) {
         None
     };
 
+    // A Telnet session has no key and no private-key login: the fields that
+    // only mean something for SSH are not carried into it.
+    let (scheme, private_key) = if is_telnet {
+        (ProtocolScheme::Telnet, None)
+    } else {
+        (ProtocolScheme::Sftp, private_key)
+    };
     report.imported.push(ImportedSite {
-        private_key: private_key,
-        proxy_command: proxy_command,
-        ..ImportedSite::new("putty", name, ProtocolScheme::Sftp, host, port, username)
+        private_key,
+        proxy_command,
+        ..ImportedSite::new("putty", name, scheme, host, port, username)
     });
 }
 
@@ -2191,6 +2202,42 @@ Windows Registry Editor Version 5.00\r\n\
         assert_eq!(dir_report.imported[0].name, "Staging App");
         assert_eq!(dir_report.imported[0].port, 2200);
         assert_eq!(dir_report.imported[0].username, "deploy");
+    }
+
+    #[test]
+    fn putty_telnet_sessions_import_as_telnet_on_port_23_and_keep_their_own_settings() {
+        // PuTTY's Telnet sessions are Telnet sessions here too: the protocol
+        // exists in this build, so they are imported rather than skipped, on
+        // Telnet's own default port, with no SSH-only field carried over.
+        let text = concat!(
+            "Protocol=telnet\n",
+            "HostName=old.example.com\n",
+            "UserName=alice\n",
+            "PublicKeyFile=/home/alice/.ssh/id_rsa.ppk\n",
+        );
+        let report = parse_putty_sessions(text, Some("Old%20BBS")).expect("parse PuTTY session");
+        assert_eq!(report.skipped.len(), 0, "{:?}", report.skipped);
+        assert_eq!(report.imported.len(), 1);
+        let site = &report.imported[0];
+        assert_eq!(site.name, "Old BBS");
+        assert_eq!(site.protocol, ProtocolScheme::Telnet);
+        assert_eq!(site.host, "old.example.com");
+        assert_eq!(site.port, 23, "Telnet's own default port, not SSH's");
+        assert_eq!(site.username, "alice");
+        assert_eq!(site.private_key, None, "a Telnet session has no key");
+        assert_eq!(site.proxy_command, None);
+
+        // An explicit port is kept, and a protocol this build cannot drive is
+        // still reported as skipped rather than imported as something else.
+        let text = "Protocol=telnet\nHostName=old.example.com\nPortNumber=2323\n";
+        let report = parse_putty_sessions(text, Some("Alt")).expect("parse PuTTY session");
+        assert_eq!(report.imported.len(), 1);
+        assert_eq!(report.imported[0].port, 2323);
+
+        let serial = "Protocol=serial\nHostName=ttyS0\n";
+        let report = parse_putty_sessions(serial, Some("Console")).expect("parse PuTTY session");
+        assert!(report.imported.is_empty());
+        assert_eq!(report.skipped.len(), 1);
     }
 
     #[test]

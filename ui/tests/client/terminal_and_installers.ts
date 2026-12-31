@@ -653,6 +653,31 @@ export default async function runSuite(ctx: ClientHarness) {
         openedTelnet === true &&
         telnetWindows.some(w => w.terminal === 'term-telnet-1' && String(w.title).includes('Telnet')));
 
+      // The remote pane of a Telnet tab is a terminal: its file toolbar (the
+      // navigation, path and create groups), the cross-server copy button and
+      // the Mosh item - which needs SSH - are not offered where they could
+      // only fail.
+      const telnetPane = doc.getElementById('remotePane')!;
+      const fxpBtn = doc.getElementById('remoteFxpBtn') as HTMLElement;
+      const moshItem = doc.getElementById('openMoshTerminalMenuItem') as HTMLElement;
+      check('a Telnet tab hides its remote file toolbar and the cross-server copy button',
+        telnetPane.getAttribute('data-files-hidden') === 'true' && fxpBtn.hidden === true);
+      // The stylesheet is what actually hides the toolbar, so the shipped CSS
+      // is checked for the rule that does it.
+      check('the remote pane stylesheet hides the toolbar of a tab with no files',
+        /\.pane\[data-files-hidden="true"\] \.pane-nav-group[\s\S]*\.pane\[data-files-hidden="true"\] \.path-input-group[\s\S]*\.pane\[data-files-hidden="true"\] \.pane-create-group\s*\{\s*display:\s*none;?\s*\}/
+          .test(themeCss));
+      check('the Mosh command is not offered on a Telnet tab',
+        Boolean(moshItem) && moshItem.hidden === true);
+
+      // Leaving the Telnet tab puts the file toolbar and the Mosh command
+      // back: the pane is only file-less while a Telnet tab is active.
+      responses['/api/status'] = savedTelnetStatus;
+      await window.refreshStatus();
+      check('a non-Telnet tab gets its remote file toolbar back',
+        telnetPane.getAttribute('data-files-hidden') === null &&
+        fxpBtn.hidden === false &&
+        moshItem.hidden === false);
       window.SSHBossTransport.request = realTelnetTransport;
       internals.invoke = originalInvoke;
       responses['/api/status'] = savedTelnetStatus;

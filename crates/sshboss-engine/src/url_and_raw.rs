@@ -553,6 +553,49 @@ mod tests {
     }
 
     #[test]
+    fn a_telnet_url_is_telnet_on_port_23_and_refuses_tls_only_settings() {
+        let spec = parse_site_url("telnet://alice@old.example.com").expect("telnet URL");
+        assert_eq!(spec.session.protocol, ProtocolScheme::Telnet);
+        assert_eq!(spec.session.port, 23);
+        assert_eq!(spec.session.host, "old.example.com");
+        assert_eq!(spec.session.username, "alice");
+
+        // An explicit port and a path are kept, and the URL must name a host.
+        let spec = parse_site_url("telnet://old.example.com:2323").expect("telnet URL with port");
+        assert_eq!(spec.session.port, 2323);
+        assert!(parse_site_url("telnet://").is_err());
+
+        // Telnet has no TLS: a TLS-only setting is refused exactly as it is for
+        // SSH rather than accepted and ignored.
+        let mut spec = parse_site_url("telnet://old.example.com").expect("telnet URL");
+        for setting in [
+            "MinTlsVersion=TLS1.2",
+            "CaCertificateFile=/etc/ssl/certs/ca.pem",
+            "PinnedPublicKey=sha256//AAAA",
+        ] {
+            let refused = apply_raw_settings(&mut spec, &[setting.to_string()]);
+            assert!(
+                refused.is_err(),
+                "a Telnet session refuses the TLS setting {setting}: {refused:?}"
+            );
+        }
+
+        // It drives its own TCP transport, so the proxy methods that need one
+        // (a telnet proxy, a local command) are accepted for it.
+        let mut spec = parse_site_url("telnet://old.example.com").expect("telnet URL");
+        apply_raw_settings(
+            &mut spec,
+            &[
+                "ProxyMethod=Telnet".to_string(),
+                "ProxyHost=proxy.example".to_string(),
+                "ProxyPort=1080".to_string(),
+            ],
+        )
+        .expect("a Telnet session can use a telnet proxy");
+        assert_eq!(spec.raw_fields.get("proxy_method").map(String::as_str), Some("Telnet"));
+    }
+
+    #[test]
     fn ssh_desktop_host_keys_are_not_treated_as_tls_pins() {
         for protocol in [ProtocolScheme::X2Go] {
             let mut spec = ParsedSiteSpec::default();

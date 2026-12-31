@@ -1145,6 +1145,7 @@
     "Mosh (mosh-server)": "Mosh（mosh-server）",
     "Mosh Terminal": "Mosh 终端",
     "Mosh UDP port or range:": "Mosh UDP 端口或范围：",
+    "Mosh needs an SSH session.": "Mosh 需要 SSH 会话。",
     "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead.": "Mosh 需要与服务器的直接 UDP 连接，无法穿越 SSH 跳板隧道。请改用标准 SSH 终端。",
     "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead.": "Mosh 需要与服务器的直接 UDP 连接，无法穿越 TCP 代理。请改用标准 SSH 终端。",
     "Mosh server (mosh-server) is installed on {host} — ready to open.": "Mosh 服务器（mosh-server）已安装在 {host} 上 — 可打开。",

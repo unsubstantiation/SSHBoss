@@ -477,6 +477,57 @@ async fn test_a_stored_session_keeps_its_proxy() {
     );
 }
 
+/// A Telnet site saves and reads back as a Telnet site on port 23; the proxy
+/// methods that need a transport of the client's own are accepted for it,
+/// while TLS settings are refused.
+#[tokio::test]
+async fn test_a_stored_telnet_session_round_trips() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let config_dir = tmp.path().to_path_buf();
+    let mut interp = ScriptInterpreter::new(test_config(&config_dir), in_memory_logger(), Arc::new(UnlockedVault));
+
+    let (ok, out) = run_line(
+        &mut interp,
+        "savesession old-bbs -protocol=telnet -host=old.example.com -username=alice",
+    )
+    .await;
+    assert!(ok, "the Telnet site is stored: {out}");
+
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
+        .expect("the store loads");
+    let site = store.find("old-bbs").expect("the stored site is found").clone();
+    let spec = site_spec_from_stored(&site).expect("the stored site becomes a specification");
+    assert_eq!(spec.session.protocol, ProtocolScheme::Telnet);
+    assert_eq!(spec.session.port, 23, "Telnet's own default port");
+    assert_eq!(spec.session.host, "old.example.com");
+    assert_eq!(spec.session.username, "alice");
+
+    // Telnet has no TLS, so a TLS-only setting is refused rather than stored.
+    let (ok, out) = run_line(
+        &mut interp,
+        "savesession tls-bbs -protocol=telnet -host=old.example.com \\
+         -rawsettings MinTlsVersion=TLS1.2",
+    )
+    .await;
+    assert!(!ok, "a Telnet session refuses TLS settings: {out}");
+    let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
+        .expect("the store loads");
+    assert!(
+        store.find("tls-bbs").is_none(),
+        "the refused site is not stored"
+    );
+
+    // Telnet dials its own TCP connection, so a proxy method that needs one
+    // (a telnet proxy) is accepted for it, unlike a curl-backed protocol.
+    let (ok, out) = run_line(
+        &mut interp,
+        "savesession proxied-bbs -protocol=telnet -host=old.example.com \\
+         -rawsettings ProxyMethod=Telnet ProxyHost=proxy.example ProxyPort=1080",
+    )
+    .await;
+    assert!(ok, "a Telnet session accepts a telnet proxy: {out}");
+}
+
 /// A jump host that is not named, or a name that cannot be a host, is refused before any
 /// connection is attempted.
 #[tokio::test]

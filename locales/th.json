@@ -1145,6 +1145,7 @@
     "Mosh (mosh-server)": "Mosh เซิร์ฟเวอร์ (mosh-server)",
     "Mosh Terminal": "เทอร์มินัล Mosh",
     "Mosh UDP port or range:": "พอร์ตหรือช่วง UDP ของ Mosh:",
+    "Mosh needs an SSH session.": "Mosh ต้องใช้เซสชัน SSH",
     "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead.": "Mosh ต้องมีการเชื่อมต่อ UDP โดยตรงไปยังเซิร์ฟเวอร์และไม่สามารถผ่านอุโมงค์กระโดด SSH ได้ เปิดเทอร์มินัล SSH มาตรฐานแทน",
     "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead.": "Mosh ต้องมีการเชื่อมต่อ UDP โดยตรงไปยังเซิร์ฟเวอร์และไม่สามารถผ่านพร็อกซี TCP ได้ เปิดเทอร์มินัล SSH มาตรฐานแทน",
     "Mosh server (mosh-server) is installed on {host} — ready to open.": "เซิร์ฟเวอร์ Mosh (mosh-server) ติดตั้งอยู่บน {host} — พร้อมเปิด",

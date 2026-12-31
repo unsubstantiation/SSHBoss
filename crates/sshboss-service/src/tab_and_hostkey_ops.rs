@@ -26,7 +26,12 @@ fn read_known_hosts(path: &Path) -> Result<Option<String>, String> {
         .map_err(|_| "~/.ssh/known_hosts is not UTF-8 text.".to_string())
 }
 
+/// The cleartext warning for a Telnet connection: the protocol has no
+/// transport security, so the login and the session are readable on the path.
+const TELNET_CLEARTEXT_WARNING: &str = "Telnet is unencrypted: the login name, the password and every byte of this session cross the network in clear text.";
+
 /// Whether an alternate-address probe may decide fallback for this spec.
+///
 /// WebDAV and S3 sessions are lazy clients - connecting them performs no
 /// network I/O, so the dial-failure fallback below can never learn that
 /// the primary endpoint is down. A short TCP probe can, but only on a
@@ -385,17 +390,31 @@ impl CommanderService {
                     state.auto_suspended.remove(name);
                     Self::touch_saved_site_last_used_locked(&config_root, self.secret_vault.as_ref(), name);
                 }
-                let warning = restore_identity.and_then(|identity| {
+                let mut warnings: Vec<String> = Vec::new();
+                if let Some(error) = restore_identity.and_then(|identity| {
                     if let Some((name, identity)) = identity {
                         let mut intentions = auto_reconnect::load(&config_root, self.secret_vault.as_ref())?;
                         intentions.insert(name, identity);
                         auto_reconnect::save(&config_root, self.secret_vault.as_ref(), &intentions)?;
                     }
                     Ok(())
-                }).err();
-                if let Some(ref error) = warning {
+                }).err() {
                     push_log(&mut state.logs, &format!("Auto reconnect: {error}"), "error");
+                    warnings.push(error);
                 }
+                // Telnet has no transport security of any kind: everything,
+                // the login included, crosses the network in clear text. Say
+                // so in the log every time, and hand the page a warning so the
+                // person sees it once per connection.
+                if tab.spec.as_ref().is_some_and(|spec| spec.session.protocol == sshboss_types::ProtocolScheme::Telnet) {
+                    let notice = TELNET_CLEARTEXT_WARNING.to_string();
+                    push_log(&mut state.logs, &format!("[Connection {tab_id}] {notice}"), "error");
+                    warnings.push(notice);
+                }
+                let warning = match warnings.len() {
+                    0 => None,
+                    _ => Some(warnings.join(" ")),
+                };
                 ApiReply { status: 200, payload: json!({"success": true, "tab": tab.describe(), "warning": warning}) }
             }
             Err(GuiConnectError::HostKeyChallenge(challenge)) => {
