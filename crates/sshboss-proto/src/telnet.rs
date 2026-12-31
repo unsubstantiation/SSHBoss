@@ -24,7 +24,7 @@
 //! server's prompts and replies travel through the same stream.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -382,7 +382,7 @@ fn start_telnet_stream(
             login.push_back(Zeroizing::new(format!("{user}\r\n").into_bytes()));
         }
         if let Some(pass) = password.as_ref().filter(|p| !p.is_empty()) {
-            login.push_back(Zeroizing::new(format!("{pass}\r\n").into_bytes()));
+            login.push_back(Zeroizing::new(format!("{}\r\n", pass.as_str()).into_bytes()));
         }
 
         // A login name and password are sent once, as soon as the stream is up,
