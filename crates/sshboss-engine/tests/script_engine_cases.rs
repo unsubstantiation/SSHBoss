@@ -479,7 +479,7 @@ async fn test_a_stored_session_keeps_its_proxy() {
 
 /// A Telnet site saves and reads back as a Telnet site on port 23; the proxy
 /// methods that need a transport of the client's own are accepted for it,
-/// while TLS settings are refused.
+/// while settings a Telnet session cannot use are refused.
 #[tokio::test]
 async fn test_a_stored_telnet_session_round_trips() {
     let tmp = tempfile::tempdir().expect("temp dir");
@@ -505,11 +505,15 @@ async fn test_a_stored_telnet_session_round_trips() {
     // Telnet has no TLS, so a TLS-only setting is refused rather than stored.
     let (ok, out) = run_line(
         &mut interp,
-        "savesession tls-bbs -protocol=telnet -host=old.example.com \\
+        "savesession tls-bbs -protocol=telnet -host=old.example.com \
          -rawsettings MinTlsVersion=TLS1.2",
     )
     .await;
     assert!(!ok, "a Telnet session refuses TLS settings: {out}");
+    assert!(
+        out.contains("MinTlsVersion"),
+        "the refusal names the refused setting: {out}"
+    );
     let store = SessionStore::load_from_dir(&config_dir, &UnlockedVault)
         .expect("the store loads");
     assert!(
@@ -521,11 +525,30 @@ async fn test_a_stored_telnet_session_round_trips() {
     // (a telnet proxy) is accepted for it, unlike a curl-backed protocol.
     let (ok, out) = run_line(
         &mut interp,
-        "savesession proxied-bbs -protocol=telnet -host=old.example.com \\
+        "savesession proxied-bbs -protocol=telnet -host=old.example.com \
          -rawsettings ProxyMethod=Telnet ProxyHost=proxy.example ProxyPort=1080",
     )
     .await;
     assert!(ok, "a Telnet session accepts a telnet proxy: {out}");
+
+    // Mosh runs over SSH: a Telnet site cannot be saved with it.
+    let (ok, out) = run_line(
+        &mut interp,
+        "savesession mosh-bbs -protocol=telnet -host=old.example.com \
+         -rawsettings Mosh=1",
+    )
+    .await;
+    assert!(!ok, "a Telnet session refuses Mosh: {out}");
+
+    // A proxy method without a host is refused for it as for any other
+    // protocol that runs the method itself.
+    let (ok, out) = run_line(
+        &mut interp,
+        "savesession nohost-proxy -protocol=telnet -host=old.example.com \
+         -rawsettings ProxyMethod=Telnet",
+    )
+    .await;
+    assert!(!ok, "a proxy method without a host is refused: {out}");
 }
 
 /// A jump host that is not named, or a name that cannot be a host, is refused before any
