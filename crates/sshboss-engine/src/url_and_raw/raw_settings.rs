@@ -129,10 +129,10 @@ pub fn apply_raw_settings(spec: &mut ParsedSiteSpec, pairs: &[String]) -> Result
     let is_ssh = is_ssh_scheme(proto);
     let is_ftp = is_ftp_scheme(proto);
     let is_s3 = proto == ProtocolScheme::S3;
-    // ProxyKind::Telnet / LocalCommand are driven by this build's own transport
-    // for the SSH family, the FTP family, the WebDAV family and Telnet; only S3
-    // goes through curl, which cannot run either of those two proxy methods.
-    let runs_own_tcp_transport = is_ssh || is_ftp || is_webdav_scheme(proto) || proto == ProtocolScheme::Telnet;
+    // ProxyKind::Telnet / LocalCommand need a transport this build drives
+    // itself: the SSH family runs its own TCP dial and Telnet dials directly,
+    // while FTP, WebDAV and S3 go through curl and cannot run either method.
+    let runs_own_tcp_transport = is_ssh || proto == ProtocolScheme::Telnet;
     // A Telnet session speaks no TLS at all, so a TLS-only setting is refused
     // for it just as it is for an SSH session.
     let refuses_tls_settings = is_ssh || proto == ProtocolScheme::Telnet;

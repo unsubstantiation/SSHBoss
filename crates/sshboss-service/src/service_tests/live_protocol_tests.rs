@@ -2475,5 +2475,10 @@ async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
     }).await;
     assert_eq!(listed.status, 501, "{}", listed.payload);
     assert_ne!(listed.payload["success"], true);
+    let error = listed.payload["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("list_dir") && error.contains("Telnet"),
+        "the refusal names the unsupported capability and the protocol: {error}"
+    );
     server.abort();
 }
