@@ -86,6 +86,29 @@ no transfer and no remote editing for such a tab. The terminal button opens the 
 in the embedded terminal, and the session reads as unencrypted (see [security](security.md)).
 Credentials stored on the site are written to the server once when the stream opens.
 
+The client follows the Telnet rules the server can rely on:
+
+- **Option negotiation (RFC 1143).** Every option request is queued and answered once, so
+  neither side can loop. The client asks for character-at-a-time mode and echo control
+  (`WILL SGA`, `DO SGA`, `DO ECHO`), and for binary transmission in both directions
+  (`WILL BINARY`, `DO BINARY`); a server that refuses an option leaves that direction in
+  NVT ASCII. `WILL`/`DO` for an option SSHBoss does not implement is refused with
+  `WONT`/`DONT`, and a negotiation that changes nothing is never answered.
+- **NAWS (RFC 1073).** The client offers `WILL NAWS` and sends the window size after the
+  server's `DO NAWS`, and again on every resize. Window sizes travel as a subnegotiation with
+  `255` doubled, like any byte that is not a command.
+- **Terminal type (RFC 1091).** The client offers `WILL TERMINAL-TYPE` and answers the
+  server's `SB TERMINAL-TYPE SEND` with `SB TERMINAL-TYPE IS xterm-256color`. It never
+  volunteers a terminal type unprompted.
+- **Line endings.** In NVT mode a Carriage Return is sent as `CR NUL`, a line feed as `CR LF`,
+  and an inbound `NUL` after a `CR` is dropped. In binary mode the bytes pass through as typed.
+  An `IAC` (`0xFF`) in either direction is sent twice.
+- **`AYT`** is answered with visible text (`[Yes]`) so a server that probes the client gets an
+  answer it can read, and `DM` alone is a no-op.
+
+The client offers these options when the stream opens; the server decides which of them are
+used. There is no Telnet over TLS: TLS settings are refused for a Telnet site.
+
 ## Automatic reconnect
 
 Off by default. Each saved site can turn it on with an interval of 1–3600 seconds (default 30).

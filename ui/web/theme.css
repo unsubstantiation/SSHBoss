@@ -694,6 +694,12 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   gap: 2px;
 }
 .path-input-group { display: flex; align-items: center; flex: 1; min-width: 0; gap: 2px; }
+/* A Telnet session is a terminal and nothing else: the remote pane has no
+   directory to navigate, so its navigation, path and create controls are not
+   offered - they could only fail. */
+.pane[data-files-hidden="true"] .pane-nav-group,
+.pane[data-files-hidden="true"] .path-input-group,
+.pane[data-files-hidden="true"] .pane-create-group { display: none; }
 .pane-tool-btn {
   min-width: var(--control-xs);
   min-height: var(--control-xs);

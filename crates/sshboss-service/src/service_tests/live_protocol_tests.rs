@@ -2400,20 +2400,87 @@ async fn dual_local_sync_s3_restore_dav_property_remove_and_last_used_round_trip
 #[tokio::test]
 async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
     use tokio::io::AsyncWriteExt;
+
+    /// A Telnet server's reading of a chunk: the data bytes with every command
+    /// sequence dropped, and any incomplete sequence at the end of the chunk
+    /// held for the next one. A real server consumes `IAC` commands and never
+    /// echoes them back as text.
+    #[derive(Default)]
+    struct DataOnly {
+        pending: Vec<u8>,
+    }
+
+    impl DataOnly {
+        fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+            const IAC: u8 = 255;
+            self.pending.extend_from_slice(chunk);
+            let bytes = std::mem::take(&mut self.pending);
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] != IAC {
+                    out.push(bytes[i]);
+                    i += 1;
+                    continue;
+                }
+                // A command needs at least the byte after IAC.
+                let Some(&code) = bytes.get(i + 1) else { break };
+                match code {
+                    // Subnegotiation runs to IAC SE.
+                    250 => {
+                        let mut end = None;
+                        let mut j = i + 2;
+                        while j + 1 < bytes.len() {
+                            if bytes[j] == IAC && bytes[j + 1] == 240 {
+                                end = Some(j);
+                                break;
+                            }
+                            j += 1;
+                        }
+                        match end {
+                            Some(j) => i = j + 2,
+                            None => break,
+                        }
+                    }
+                    251..=254 => {
+                        if i + 2 >= bytes.len() {
+                            break;
+                        }
+                        i += 3;
+                    }
+                    240..=249 => i += 2,
+                    _ => i += 2,
+                }
+            }
+            self.pending = bytes[i..].to_vec();
+            out
+        }
+    }
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let heard_by_server = Arc::clone(&heard);
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         socket.write_all(b"welcome\r\nlogin: ").await.unwrap();
+        let mut reader = DataOnly::default();
         let mut buf = [0u8; 64];
         loop {
             let n = match socket.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let seen = String::from_utf8_lossy(&buf[..n]).to_string();
-            let reply = format!("echo:{seen}");
-            if socket.write_all(reply.as_bytes()).await.is_err() { break; }
+            if let Ok(mut seen) = heard_by_server.lock() {
+                seen.extend_from_slice(&buf[..n]);
+            }
+            // A Telnet server reads commands and shows the data: echoing the
+            // negotiation back would be a protocol error, not a reply.
+            let data = reader.push(&buf[..n]);
+            if data.is_empty() { continue; }
+            let mut reply = b"echo:".to_vec();
+            reply.extend_from_slice(&data);
+            if socket.write_all(&reply).await.is_err() { break; }
         }
     });
     let tmp = tempfile::tempdir().unwrap();
@@ -2425,6 +2492,23 @@ async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
     assert_eq!(opened.status, 200, "{}", opened.payload);
     let tab = opened.payload["tab"]["id"].as_u64().unwrap();
     assert_eq!(opened.payload["tab"]["session"]["protocol"], "telnet");
+    // Telnet has no transport security: the reply that opens the tab says so
+    // before the session is used, in the reply and once in the log.
+    let warning = opened.payload["warning"].as_str().unwrap_or("");
+    assert!(
+        warning.contains("Telnet is unencrypted"),
+        "the connect reply carries the cleartext warning: {}",
+        opened.payload
+    );
+    assert!(
+        svc.state
+            .lock()
+            .unwrap()
+            .logs
+            .iter()
+            .any(|entry| entry["text"].as_str().unwrap_or("").contains("Telnet is unencrypted")),
+        "the cleartext warning reaches the log too"
+    );
 
     // The tab's stored credentials are written when the stream opens, and the
     // terminal shown is the same stream the tab dialled.
@@ -2448,6 +2532,19 @@ async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
     }
     assert!(output.contains("welcome"), "the server's first bytes reach the terminal: {output:?}");
     assert!(output.contains("echo:alice\r\nsecret\r\n"), "the site's login is written to the stream once: {output:?}");
+    // The stream opens with the client's option offer (RFC 1143: the offers
+    // name every option the client will use, and the server answers them).
+    let offered = heard.lock().unwrap().clone();
+    assert!(
+        offered.starts_with(&[255, 251, 3, 255, 251, 0, 255, 251, 31, 255, 251, 24]),
+        "the client offers SGA, binary, NAWS and terminal type before any text: {offered:?}"
+    );
+    assert!(
+        offered
+            .windows(5)
+            .any(|w| w == [255u8, 253, 1, b'a', b'l'].as_slice()),
+        "the login follows the offer on the same stream: {offered:?}"
+    );
 
     let typed = svc.dispatch_async(post("/api/terminal/input", json!({
         "terminal": terminal_id, "data": BASE64_STD.encode("typed\r\n")
@@ -2466,6 +2563,12 @@ async fn telnet_tab_relays_its_stream_and_has_no_file_listing() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(echoed.contains("echo:typed\r\n"), "typed bytes travel to the server and its answer comes back: {echoed:?}");
+    // What the operator typed reached the server as NVT data, not as commands.
+    let heard_after_typing = heard.lock().unwrap().clone();
+    assert!(
+        heard_after_typing.ends_with(b"typed\r\n"),
+        "typed input arrives as plain NVT bytes: {heard_after_typing:?}"
+    );
 
     // Telnet has no directory service: the listing is refused, not faked.
     let listed = svc.dispatch_async(ApiEnvelope {

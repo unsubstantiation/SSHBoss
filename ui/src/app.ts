@@ -531,6 +531,14 @@ async function refreshStatus() {
   // directories of this machine. The title says which one this is.
   const remoteTitle = $('remotePaneTitle');
   if (remoteTitle) remoteTitle.textContent = tab && tab.is_local ? t('Local') : t('Remote');
+  /* A Telnet tab has no directory: its pane offers the terminal instead of
+     the file toolbar, which would have nothing to act on. */
+  const remotePane = $('remotePane');
+  if (remotePane) {
+    const filesHidden = Boolean(tab) && isTelnetTab(tab);
+    if (filesHidden) remotePane.setAttribute('data-files-hidden', 'true');
+    else remotePane.removeAttribute('data-files-hidden');
+  }
   $('pauseBtn').textContent = state.paused ? t("Resume") : t("Pause");
   $('statusBadge').className = tab && tab.connected ? 'badge-connected' : 'badge-disconnected';
   $('statusBadge').textContent = tab ? (tab.connected ? t("Connected: {name}", {name: tab.name}) : t("Disconnected: {name}", {name: tab.name}))
@@ -538,6 +546,7 @@ async function refreshStatus() {
   renderTabs();
   try { updateRemoteDesktopButton(); } catch (_: any) {}
   try { updateVaultKeyInstallButton(); } catch (_: any) {}
+  try { updateMoshMenuItem(); } catch (_: any) {}
 }
 
 /* The interpreter's `copyid` is the one implementation of installing a public
@@ -558,6 +567,12 @@ function updateVaultKeyInstallButton() {
     if (button) button.hidden = !available;
   }
 }
+/* Mosh runs `mosh-server` over SSH: a Telnet tab has no SSH connection to run
+   it on, so the Mosh item is offered only where it could work. */
+function updateMoshMenuItem() {
+  const item = $('openMoshTerminalMenuItem');
+  if (item) item.hidden = isTelnetTab(activeTab());
+}
 function updateRemoteDesktopButton() {
   const active = activeTab();
   const rawProto = active && active.connected
@@ -566,7 +581,7 @@ function updateRemoteDesktopButton() {
   const activeProto = String(rawProto).toLowerCase();
   if ($('remoteS3Btn')) $('remoteS3Btn').hidden = activeProto !== 's3';
   if ($('remoteDavBtn')) $('remoteDavBtn').hidden = activeProto !== 'dav' && activeProto !== 'webdav';
-  if ($('remoteFxpBtn')) $('remoteFxpBtn').hidden = !(active && active.connected && !active.is_local);
+  if ($('remoteFxpBtn')) $('remoteFxpBtn').hidden = !(active && active.connected && !active.is_local && !isTelnetTab(active));
   const protoBadge = $('remoteProtoBadge');
   if (protoBadge) {
     if (active && active.connected && !active.is_local && activeProto) {
@@ -2047,7 +2062,10 @@ function bindMenuItemActions() {
     'find-files': () => menuAction(openSearch),
     'custom-commands': () => menuAction(openCustomCommands),
     'open-terminal': () => menuAction(openTerminal),
-    'open-mosh-terminal': () => menuAction(() => openTerminal(null, false, null, {mosh: true})),
+    'open-mosh-terminal': () => menuAction(() => {
+      if (isTelnetTab(activeTab())) { toast(t('Mosh needs an SSH session.'), true); return; }
+      openTerminal(null, false, null, {mosh: true});
+    }),
     'open-command-console': () => menuAction(() => switchTab('cli')),
     'open-server-monitor': () => menuAction(openServerMonitor),
     'open-remote-desktop': () => menuAction(openRemoteDesktop),

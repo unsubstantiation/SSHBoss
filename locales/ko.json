@@ -1145,6 +1145,7 @@
     "Mosh (mosh-server)": "Mosh 서버 (mosh-server)",
     "Mosh Terminal": "Mosh 터미널",
     "Mosh UDP port or range:": "Mosh UDP 포트 또는 범위:",
+    "Mosh needs an SSH session.": "Mosh는 SSH 세션이 필요합니다.",
     "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead.": "Mosh는 서버에 대한 직접 UDP 연결이 필요하며 SSH 점프 터널을 통과할 수 없습니다. 대신 표준 SSH 터미널을 여세요.",
     "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead.": "Mosh는 서버에 대한 직접 UDP 연결이 필요하며 TCP 프록시를 통과할 수 없습니다. 대신 표준 SSH 터미널을 여세요.",
     "Mosh server (mosh-server) is installed on {host} — ready to open.": "Mosh 서버(mosh-server)가 {host}에 설치되었습니다 — 열 준비 완료.",

@@ -1145,6 +1145,7 @@
     "Mosh (mosh-server)": "Mosh-Server (mosh-server)",
     "Mosh Terminal": "Mosh-Terminal",
     "Mosh UDP port or range:": "Mosh-UDP-Port oder -Bereich:",
+    "Mosh needs an SSH session.": "Mosh benötigt eine SSH-Sitzung.",
     "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead.": "Mosh erfordert eine direkte UDP-Verbindung zum Server und kann keine SSH-Sprungtunnel nutzen. Öffnen Sie stattdessen ein reguläres SSH-Terminal.",
     "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead.": "Mosh erfordert eine direkte UDP-Verbindung zum Server und kann keine TCP-Proxys nutzen. Öffnen Sie stattdessen ein reguläres SSH-Terminal.",
     "Mosh server (mosh-server) is installed on {host} — ready to open.": "Mosh-Server (mosh-server) ist auf {host} installiert — bereit zum Öffnen.",

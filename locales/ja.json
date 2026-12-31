@@ -1145,6 +1145,7 @@
     "Mosh (mosh-server)": "Mosh（mosh-server）",
     "Mosh Terminal": "Mosh ターミナル",
     "Mosh UDP port or range:": "Mosh UDP ポートまたは範囲:",
+    "Mosh needs an SSH session.": "Mosh には SSH セッションが必要です。",
     "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead.": "Mosh にはサーバーへの直接の UDP 接続が必要であり、SSH ジャンプトンネルを経由することはできません。代わりに標準の SSH ターミナルを開いてください。",
     "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead.": "Mosh にはサーバーへの直接の UDP 接続が必要であり、TCP プロキシを経由することはできません。代わりに標準の SSH ターミナルを開いてください。",
     "Mosh server (mosh-server) is installed on {host} — ready to open.": "Mosh サーバー（mosh-server）は {host} にインストールされています。開く準備ができました。",
