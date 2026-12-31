@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason} ({source} เทียบ {target} ไบต์)",
     "{size} ({files} files, {dirs} folders)": "{size} (ไฟล์ {files} รายการ, โฟลเดอร์ {dirs} รายการ)",
     "{size} bytes, modified {date}{readonly}": "{size} ไบต์ แก้ไขเมื่อ {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "อัปโหลด {upload} รายการ, ดาวน์โหลด {download} รายการ, ลบในเครื่อง {local} รายการ, ลบระยะไกล {remote} รายการ, ข้อขัดแย้ง {conflicts} รายการ, ไม่เปลี่ยนแปลง {unchanged} รายการ"
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "อัปโหลด {upload} รายการ, ดาวน์โหลด {download} รายการ, ลบในเครื่อง {local} รายการ, ลบระยะไกล {remote} รายการ, ข้อขัดแย้ง {conflicts} รายการ, ไม่เปลี่ยนแปลง {unchanged} รายการ",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

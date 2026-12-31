@@ -2046,9 +2046,14 @@ impl QueueManager {
                 download_flags.source_etag = etag.clone();
                 download_flags.cancel_flag = Some(Arc::clone(&task.cancel_flag));
                 if source_entry.is_dir {
-                    if *move_item {
-                        return Err("Cross-server directory moves are unsupported.".to_string());
-                    }
+                    // For a move, snapshot the remote tree before any of its
+                    // bytes are fetched: that snapshot is what the deletion
+                    // below verifies each child against after publication.
+                    let move_children = if *move_item {
+                        Some(snapshot_remote_tree(source_session.as_ref(), source, "", 0).await?)
+                    } else {
+                        None
+                    };
                     download_staged_remote_tree(source_session.as_ref(), source, &payload, &download_flags, &mut logger, Some(&*progress), 0).await?;
                     if task.cancel_flag.load(Ordering::SeqCst) { return Err("Cancelled before upload; source remains.".to_string()); }
                     let mut flags = TransferFlags::default();
@@ -2057,7 +2062,19 @@ impl QueueManager {
                     flags.preserve_time = false;
                     flags.cancel_flag = Some(Arc::clone(&task.cancel_flag));
                     upload_new_remote_tree(target_session.as_ref(), &payload, target, &flags, &mut logger, Some(&*progress), 0).await
-                        .map_err(|e| format!("Copy failed; source remains and a partial remote tree may remain: {e}"))?;
+                        .map_err(|e| if *move_item {
+                            format!("Move incomplete: upload failed; source remains and a partial remote tree may remain: {e}")
+                        } else {
+                            format!("Copy failed; source remains and a partial remote tree may remain: {e}")
+                        })?;
+                    // For a move, delete the source tree after successful upload.
+                    if let Some(children) = move_children {
+                        if task.cancel_flag.load(Ordering::SeqCst) {
+                            return Err("Move incomplete: destination tree was uploaded, but cancellation left the source intact.".to_string());
+                        }
+                        delete_snapshotted_remote_tree(source_session.as_ref(), source, &children).await
+                            .map_err(|e| format!("Move incomplete: destination tree was uploaded, but source deletion failed: {e}"))?;
+                    }
                     return Ok(());
                 }
                 download_single_file(source_session.as_ref(), source, Some(source_entry), &payload, &download_flags, &mut logger, Some(&*progress)).await?;

@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason} ({target} बाइट के मुकाबले {source} बाइट)",
     "{size} ({files} files, {dirs} folders)": "{size} ({files} फ़ाइलें, {dirs} फ़ोल्डर)",
     "{size} bytes, modified {date}{readonly}": "{size} बाइट, {date} को संशोधित{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "{upload} अपलोड के लिए, {download} डाउनलोड के लिए, {local} स्थानीय और {remote} रिमोट हटाने, {conflicts} टकराव, {unchanged} अपरिवर्तित।"
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "{upload} अपलोड के लिए, {download} डाउनलोड के लिए, {local} स्थानीय और {remote} रिमोट हटाने, {conflicts} टकराव, {unchanged} अपरिवर्तित।",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

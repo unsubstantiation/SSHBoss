@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sshboss_proto::mosh::{
-    start_mosh_session, HostOp, MoshPortSpec, MoshSessionEvent, MoshSessionHandle,
+    start_mosh_session_with_mode, HostOp, MoshPortSpec, MoshSessionEvent,
+    MoshSessionHandle, MoshUdpMode,
 };
 use sshboss_proto::ssh::{PtyShellEvent, PtyShellHandle, SshConnection};
 use sshboss_proto::telnet::{TelnetEvent, TelnetSession, TelnetSessionHandle};
@@ -370,15 +371,18 @@ impl EmbeddedTerminal {
         rows: u32,
         initial_dir: Option<&str>,
         sudo_credentials: Option<(String, String)>,
+        needs_relay: bool,
     ) -> Result<Self, String> {
         let size = Self::initial_size(cols, rows);
-        let (handle, mut rx) = start_mosh_session(
+        let mode = if needs_relay { MoshUdpMode::Relay } else { MoshUdpMode::Direct };
+        let (handle, mut rx) = start_mosh_session_with_mode(
             ssh,
             host,
             port_spec,
             size.0 as u16,
             size.1 as u16,
             Duration::from_secs(4),
+            mode,
         )
         .await
         .map_err(|e| e.to_string())?;

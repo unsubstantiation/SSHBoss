@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason}（{source} バイトに対する {target} バイト）",
     "{size} ({files} files, {dirs} folders)": "{size}（{files} ファイル、{dirs} フォルダ）",
     "{size} bytes, modified {date}{readonly}": "{size} バイト、更新日時 {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "アップロード {upload} 件、ダウンロード {download} 件、ローカル削除 {local} 件、リモート削除 {remote} 件、競合 {conflicts} 件、変更なし {unchanged} 件。"
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "アップロード {upload} 件、ダウンロード {download} 件、ローカル削除 {local} 件、リモート削除 {remote} 件、競合 {conflicts} 件、変更なし {unchanged} 件。",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

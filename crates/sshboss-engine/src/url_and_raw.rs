@@ -834,15 +834,17 @@ mod tests {
         );
         assert!(validate_session_settings(&spec).is_ok());
         assert!(mosh_direct_udp_incompatibility(&spec).is_none());
+        assert!(!mosh_needs_relay(&spec));
 
-        // Jump tunnels and proxies block direct Mosh UDP.
+        // Jump tunnels and proxies no longer block Mosh: the relay handles them.
         let mut tunneled = spec.clone();
         tunneled.session.tunnel = Some(TunnelConfig {
             enabled: true,
             host: "bastion.example.com".into(),
             ..TunnelConfig::default()
         });
-        assert!(mosh_direct_udp_incompatibility(&tunneled).is_some());
+        assert!(mosh_direct_udp_incompatibility(&tunneled).is_none());
+        assert!(mosh_needs_relay(&tunneled));
 
         // Non-SSH protocols reject Mosh raw setting.
         let mut ftp = parse_site_url("ftp://alice@example.com/").unwrap();

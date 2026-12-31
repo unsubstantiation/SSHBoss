@@ -28,6 +28,7 @@ const DROP_RISKS: TransferRiskFlag[] = [
   'best_effort_resume_risk',
   'directory_copy_risk',
   'directory_move_risk',
+  'cross_server_dir_move_risk',
 ];
 
 /**

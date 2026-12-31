@@ -475,13 +475,10 @@ impl CommanderService {
             }
             // A directory moves only when the server does it in one request
             // that replaces nothing: WebDAV's conditional MOVE, or SFTP's v3
-            // rename onto a name that is not there. Every
-            // other shape would be a copy followed by a recursive delete, which
-            // is the one implementation the move contract forbids.
+            // rename onto a name that is not there. Cross-server directory moves
+            // are supported via a staged transfer (download, upload, then delete).
             let sftp_dir_move = is_dir && move_item && same_tab && source_is_sftp;
-            if is_dir && move_item && !source_is_dav && !sftp_dir_move {
-                return api_error(501, "Directory moves are server-side within one session, for WebDAV and SFTP only; cross-server and other-protocol directory moves are unsupported.");
-            }
+            let cross_server_dir_move = is_dir && move_item && !same_tab && !sftp_dir_move;
             if sftp_dir_move {
                 // The destination is asked for before anything is queued, so a
                 // taken name is a refusal and not a failed row - and a check
@@ -501,6 +498,11 @@ impl CommanderService {
             if is_dir && same_tab && target.starts_with(&format!("{source}/")) { return api_error(400, "Cannot move or copy a directory into itself."); }
             if is_dir && move_item && source_is_dav && !flag_field(&body, "accept_directory_move_risk") {
                 return ApiReply { status: 409, payload: json!({"success": false, "error": "Directory move requires confirmation", "directory_move_risk": true}) };
+            }
+            // Cross-server directory moves require confirmation since they involve
+            // downloading, uploading, then deleting the source tree.
+            if cross_server_dir_move && !flag_field(&body, "accept_cross_server_dir_move_risk") {
+                return ApiReply { status: 409, payload: json!({"success": false, "error": "Cross-server directory move requires confirmation", "cross_server_dir_move_risk": true}) };
             }
             // Everything else SFTP does here is a copy through this process,
             // which cannot pin the source: that needs the confirmation the page

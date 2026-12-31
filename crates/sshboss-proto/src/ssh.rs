@@ -928,6 +928,21 @@ impl SshConnection {
         Ok(channel.into_stream())
     }
 
+    /// Opens an exec channel running `command` and returns its bidirectional
+    /// stream (stdin/stdout of the remote process). Unlike `exec_command`, this
+    /// does not collect output — it is meant for persistent relay processes.
+    pub async fn open_exec_stream(
+        &self,
+        command: &str,
+    ) -> Result<ChannelStream<client::Msg>, ProtoError> {
+        let mut channel = self.open_session_channel().await?;
+        tokio::time::timeout(self.timeout, channel.exec(true, command))
+            .await
+            .map_err(|_| ProtoError::Transport(format!("Timed out starting '{command}'.")))?
+            .map_err(|e| ProtoError::Transport(format!("SSH exec '{command}' failed: {e}")))?;
+        Ok(channel.into_stream())
+    }
+
     /// Executes a non-interactive remote command on an `exec` channel and
     /// collects stdout, stderr, and exit status.
     pub async fn exec_command(&self, command: &str) -> Result<ExecOutput, ProtoError> {

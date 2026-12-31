@@ -1538,6 +1538,44 @@ fn decode_esd_samples(format: &EsdFormat, chunk: &[u8], carry: &mut Vec<u8>, swa
     out
 }
 
+/// Encodes interleaved i16 samples into ESD format bytes.
+///
+/// Handles channel count and bit depth conversion. Returns the encoded bytes
+/// ready to be written to the ESD stream.
+fn encode_esd_samples(format: &EsdFormat, samples: &[i16], swap: bool) -> Vec<u8> {
+    let channels = usize::from(format.channels);
+    if channels == 0 || samples.is_empty() {
+        return Vec::new();
+    }
+
+    let frames = samples.len() / channels;
+    let mut out = Vec::with_capacity(frames * format.frame_bytes());
+
+    if format.bits16 {
+        for chunk in samples.chunks(channels) {
+            for &sample in chunk {
+                let bytes = if swap {
+                    sample.to_be_bytes()
+                } else {
+                    sample.to_le_bytes()
+                };
+                out.extend_from_slice(&bytes);
+            }
+        }
+    } else {
+        // 8-bit unsigned: convert i16 to u8
+        for chunk in samples.chunks(channels) {
+            for &sample in chunk {
+                // Convert i16 (-32768..32767) to u8 (0..255)
+                let unsigned = ((sample >> 8) + 128).clamp(0, 255) as u8;
+                out.push(unsigned);
+            }
+        }
+    }
+
+    out
+}
+
 /// Shared playback state for one X2Go session's sound: every ESD stream
 /// appends converted samples to the same queue a single device thread
 /// drains (the server's sink opens one stream at a time in practice).
@@ -1607,6 +1645,26 @@ fn spawn_playback_sink(
     _format: EsdFormat,
 ) -> sshboss_platform::audio_sink::AudioSinkGuard {
     sshboss_platform::audio_sink::AudioSinkGuard::noop()
+}
+
+/// Starts the microphone capture source for record/monitor streams.
+/// Under test there is no device thread, so the queue stays deterministic.
+#[cfg(not(test))]
+fn spawn_microphone_source(
+    queue: Arc<Mutex<VecDeque<i16>>>,
+    channels: u16,
+    sample_rate: u32,
+) -> sshboss_platform::audio_sink::MicrophoneSource {
+    sshboss_platform::audio_sink::spawn_microphone_source(queue, channels, sample_rate)
+}
+
+#[cfg(test)]
+fn spawn_microphone_source(
+    _queue: Arc<Mutex<VecDeque<i16>>>,
+    _channels: u16,
+    _sample_rate: u32,
+) -> sshboss_platform::audio_sink::MicrophoneSource {
+    sshboss_platform::audio_sink::MicrophoneSource::noop()
 }
 
 /// Serves one ESD connection: connect handshake, then either a playback
@@ -1686,17 +1744,55 @@ where
                 let Some(format) = read_esd_stream_header(&mut stream, swap).await else {
                     return;
                 };
-                // No microphone path in this build: answer with silence at
-                // the requested format until the peer goes away.
-                let silence = vec![0u8; 4096 * format.frame_bytes()];
+
+                // Start microphone capture with the requested format.
+                let mic_queue: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::new()));
+                let _mic_guard = spawn_microphone_source(Arc::clone(&mic_queue), format.channels, format.rate);
+
+                // Stream microphone audio to the client, falling back to silence when unavailable.
+                let mut buffer = [0u8; 4096];
+                let samples_per_chunk = 4096 / format.frame_bytes();
+                let mut silence_samples = vec![0i16; samples_per_chunk * usize::from(format.channels)];
+                let mut carry = Vec::new();
+
                 loop {
-                    if stream.write_all(&silence).await.is_err() {
+                    // Pull samples from the microphone queue.
+                    let samples = {
+                        let Ok(mut queue) = mic_queue.lock() else {
+                            break;
+                        };
+                        if queue.is_empty() {
+                            // No microphone data: send silence to keep the stream alive.
+                            std::mem::take(&mut silence_samples)
+                        } else {
+                            let mut batch = Vec::with_capacity(samples_per_chunk * usize::from(format.channels));
+                            for _ in 0..samples_per_chunk {
+                                if let Some(sample) = queue.pop_front() {
+                                    batch.push(sample);
+                                } else {
+                                    // Pad with silence if we run out mid-chunk.
+                                    batch.push(0);
+                                }
+                            }
+                            batch
+                        }
+                    };
+
+                    let encoded = encode_esd_samples(&format, &samples, swap);
+                    if encoded.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        continue;
+                    }
+
+                    if stream.write_all(&encoded).await.is_err() {
                         return;
                     }
                     if stream.flush().await.is_err() {
                         return;
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+
+                    // Restore silence buffer for next iteration.
+                    silence_samples = vec![0i16; samples_per_chunk * usize::from(format.channels)];
                 }
             }
             ESD_STANDBY | ESD_RESUME => {
