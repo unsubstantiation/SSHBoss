@@ -1,8 +1,8 @@
 # Automation
 
-Scripts can drive the **running** SSHBoss window on Linux and Windows, using the same requests as the
-window. The same rules apply: vault lock, overwrite confirmation and hidden secrets. A script cannot run
-a shell or reach anything outside `/api/`.
+Scripts drive the **running** SSHBoss window on Linux and Windows, using the same requests as the
+window. Vault lock, overwrite confirmation and hidden secrets apply as they do in the window. Scripts
+use `/api/` only.
 
 ## From a shell
 
@@ -12,8 +12,7 @@ sshboss-gui --automation-request GET /api/status
 sshboss-gui --automation-request POST /api/vault/unlock '{"password":"..."}'
 ```
 
-The last form puts the password on the command line, where other programs may see it. Unlock the vault
-in the window when you can. From Rust, call
+The last form puts the password on the command line. From Rust, call
 `sshboss_platform::automation_send_raw(config_dir, "GET", "/api/status", None)`.
 
 ## Scripts
@@ -32,7 +31,7 @@ transfers
   Anything else is text, including `007`.
 - Blank lines and `#` comments are skipped. Limits: 512 lines, and 4096 executed actions per run,
   loop iterations included.
-- The whole script is checked before anything runs. Execution then stops at the first refused request,
+- The whole script is parsed before anything runs. Execution stops at the first refused request,
   reported as `stopped_at`.
 
 ### Variables, conditions and loops
@@ -57,7 +56,7 @@ end
 - `set name=value` stores a typed value. `capture name <action> …` runs an action and stores its whole
   answer. Every action also stores `$result` (its answer) and `$status` (its HTTP status).
 - `$name`, `$name.field…` and `${name.field}` expand in arguments, `set` values and conditions. A dotted
-  step is taken only into an object or array, so `$name.txt` on a string keeps the literal `.txt`.
+  step is taken into an object or array, so `$name.txt` on a string is the literal `.txt`.
   Objects and arrays expand to JSON text. `$$` is a literal dollar sign. An unset variable or missing
   field stops the script at that line.
 - `if <value>` or `if <value> <op> <value>`, with `==`, `!=`, `<`, `<=`, `>`, `>=` (numbers compare
@@ -71,7 +70,7 @@ end
 
 | Action | Method | Route | Purpose |
 | --- | --- | --- | --- |
-| `status` | `GET` | `/api/status` | the window's health answer; no session required |
+| `status` | `GET` | `/api/status` | the window's health answer |
 | `sessions` | `GET` | `/api/sessions` | the stored sessions the site manager lists |
 | `hostkeys` | `GET` | `/api/hostkeys` | cached host keys and their fingerprints |
 | `list-local` | `GET` | `/api/local/list` | one local directory, as a panel draws it |
@@ -115,5 +114,4 @@ REQUEST <token> <base64 of {"method": "GET", "path": "/api/status", "body": null
 | `ERR unsupported\n` | This build has no automation |
 | Connection closed | Wrong token |
 
-Only `GET` and `POST` are accepted, up to 1 MiB. Any process running as you can read the token, so
-this is a convenience, not a security boundary.
+Only `GET` and `POST` are accepted, up to 1 MiB. Any process running as you can read the token.

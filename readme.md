@@ -6,16 +6,13 @@ SSHBoss is a noncommercial file-transfer client for Linux, Windows
 and Android: local and remote panes, saved sites, a transfer queue, synchronization,
 a remote editor, an SSH terminal and a Linux server monitor.
 
-A failed or cancelled transfer can leave partial files or duplicates. Read
-[transfers](docs/transfers.md) before moving, mirroring or deleting anything important.
-
 | Protocol | Support |
 | --- | --- |
 | SSH, SFTP, SCP | Keys, passwords and jump hosts |
 | FTP, FTPS | Explicit and implicit TLS |
 | WebDAV, Amazon S3 | Conditional writes, server-side copy |
 | RDP, X2Go (KDrive, NX) | Built-in viewers |
-| Telnet | Interactive terminal only, in cleartext; no file operations |
+| Telnet | Interactive terminal, in cleartext |
 
 ## Documentation
 
@@ -24,7 +21,7 @@ A failed or cancelled transfer can leave partial files or duplicates. Read
 | [Transfers](docs/transfers.md) | Overwrite, resume, move, synchronization, editing, presets |
 | [Connections](docs/connections.md) | Jump hosts, OpenSSH import, alternate address, reconnect |
 | [Vault and backup](docs/vault-and-backup.md) | Passwords, keys, moving, recovery, backups |
-| [Security](docs/security.md) | What is protected, and what is not |
+| [Security](docs/security.md) | Protection model and secrets |
 | [Remote desktop](docs/remote-desktop.md) | RDP and X2Go |
 | [Server monitor](docs/server-monitor.md) | Metrics, alerts, custom commands |
 | [Automation](docs/automation-channel.md) | Driving the window from scripts |
@@ -40,10 +37,9 @@ Windows). There is no installer. Windows needs the WebView2 runtime. Linux needs
 [a few libraries](docs/build-and-release.md#debian-and-portable-linux). Keep the
 WebView up to date. The Android build needs WebView 139 or newer.
 
-The first start creates the vault `sshboss.dat` beside the executable. Keep them
-together and back the vault up. If an installed build's folder is not writable and
-holds no vault, the vault goes in a `vault` subdirectory of the configuration
-directory instead.
+The first start creates the vault `sshboss.dat` beside the executable. If an installed
+build's folder is not writable and holds no vault, the vault goes in a `vault`
+subdirectory of the configuration directory instead.
 
 Settings live in `$XDG_CONFIG_HOME/sshboss` (default `~/.config/sshboss`) on Linux,
 `%APPDATA%\SSHBoss` on Windows, or app-private storage on Android. `SSHBOSS_CONFIG_DIR`

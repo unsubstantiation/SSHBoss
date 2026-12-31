@@ -1,7 +1,7 @@
 # Server monitor
 
-The monitor polls Linux servers over SSH sessions that are already open. It only reads, unless you
-add [custom metrics](#custom-metrics).
+The monitor polls Linux servers over SSH sessions that are already open. It reads metrics, and runs
+[custom metrics](#custom-metrics) where you add them.
 
 ## Use
 
@@ -21,7 +21,7 @@ Open a server over SSH, open **Monitor**, then select the servers to watch.
   monitor until you close it.
 - Closing the monitor stops polling. **Continue monitoring when closed** keeps it running until the
   page reloads.
-- Polling and alerts run in the application, not in a background service.
+- Polling and alerts run in the application.
 
 Shortcuts: `t` detail, `n` next server, `m` compact GPU cards, `c` choose servers, `s` shell,
 `q` or Escape close.
@@ -31,26 +31,19 @@ hour of timestamped samples per server and persists the last 15 minutes, so the 
 
 ## Reading the values
 
-- **Unknown** means no reading, never zero. CPU and network rates need two samples on one connection.
+- **Unknown** marks a missing reading. CPU and network rates need two samples on one connection.
 - A failed server keeps its last values, marked stale.
 - Memory used is total minus available. Network totals leave out loopback.
-- Without a reported limit, the GPU temperature bar tops out at 100 °C. That is not the device's limit.
+- Without a reported limit, the GPU temperature bar tops out at 100 °C.
 
-GPU readings need the vendor's tool on the server: `nvidia-smi`, `amd-smi` or `rocm-smi`. If the tool
-is missing or not permitted, you get a warning and the other metrics still work.
+GPU readings need the vendor's tool on the server: `nvidia-smi`, `amd-smi` or `rocm-smi`. A missing
+or unpermitted tool gives a warning, and the other metrics are unaffected.
 
 ## Custom metrics
 
 **A custom metric is a shell command that runs on the server at every poll.** Even **Test command once**
-can change the server, so review the command first. Saving and testing each need your approval.
+runs it, so review the command first. Saving and testing each need your approval.
 
-Each server can have eight. The output (up to 64 KiB) is read as the first number, a regular-expression
-match, or plain text. A command cannot alter the built-in readings. To stop custom commands, pause the monitor.
-
-## Tests
-
-```sh
-cargo test -p sshboss-service monitor
-cargo test -p sshboss-proto bounded_exec
-npm --prefix ui test
-```
+Each server has up to eight. The output (up to 64 KiB) is read as the first number, a
+regular-expression match, or plain text. Custom commands report their own readings. To stop custom
+commands, pause the monitor.

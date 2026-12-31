@@ -4,10 +4,9 @@ Build commands are in [the readme](../readme.md#build) and [Android](android.md#
 
 ## Debian and portable Linux
 
-Download `sshboss-debian-YY-MM-DD-HH.zip`, extract it to a writable folder you trust, and
+Download `sshboss-debian-YY-MM-DD-HH.zip`, extract it to a writable folder, and
 run `sshboss/sshboss-gui` (keep `sshboss-gui.bin` beside it). The vault `sshboss.dat` is
-created in the same folder, and no root access is needed. It needs glibc 2.36 or later
-(Debian 12+) and:
+created in the same folder. It needs glibc 2.36 or later (Debian 12+) and:
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 libasound2
@@ -15,25 +14,22 @@ sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librs
 
 If nothing appears, run `./sshboss-gui` in a terminal to see the error. Run
 `chmod u+x sshboss-gui sshboss-gui.bin` if extraction removed the permission, and
-`ldd ./sshboss-gui.bin` to find missing libraries. Do not run it as root, and do not
-replace an existing vault with an empty file.
+`ldd ./sshboss-gui.bin` to list missing libraries.
 
 Each start refreshes a per-user menu entry unless a system-wide one exists.
 `cargo xtask install-linux` installs a build under `~/.local`. The `.deb` is attached to
-GitHub releases. Installed in `/usr/bin`, the program cannot write beside its executable,
-so its first run keeps the vault in a `vault` subdirectory of the configuration directory.
-A vault that already exists beside the executable always wins.
+GitHub releases. Installed in `/usr/bin`, the program keeps its first vault in a `vault`
+subdirectory of the configuration directory; a vault beside the executable takes precedence.
 
 ## Windows links
 
-`sshboss-gui.exe --install-url-handlers` offers SSHBoss for the `sftp`, `ssh`, `scp`,
+`sshboss-gui.exe --install-url-handlers` registers SSHBoss for the `sftp`, `ssh`, `scp`,
 `ftp`, `ftps`, `ftpes`, `dav`, `davs`, `webdav`, `webdavs`, `s3` and `telnet` schemes, for the
-current user. Choose the defaults in Windows Settings. You review each link before it
-connects. `--uninstall-url-handlers` removes the registration. A default you chose may
-need changing in Settings.
+current user. Choose the defaults in Windows Settings. `--uninstall-url-handlers` removes the
+registration. A default you chose may need changing in Settings.
 
-Install again after moving the executable. Registration is refused if another application
-owns the entry, or if the path contains `%` or a quotation mark.
+Registration is refused if another application owns the entry, or if the path contains `%`
+or a quotation mark.
 
 ## Versions
 
@@ -60,7 +56,6 @@ date -u -d '-9 hours' '+%Y.%-m.%-d'
 `Cargo.lock` is committed, and CI builds with `--locked`. To change a dependency,
 regenerate the lockfile with Cargo and review the diff. The `cargo-resolution` artifact
 records what a CI build used. `cargo xtask review-cargo-resolutions` compares two of them.
-Builds are not claimed to be reproducible bit for bit.
 
 ## CI
 

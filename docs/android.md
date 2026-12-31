@@ -2,29 +2,26 @@
 
 The Android app uses the same Rust service and interface as the desktop, inside the
 system WebView. It needs Android 10 (API 29) and Android System WebView 139 or newer.
-Chromium 139 is the first release that drops Android 8 and 9. Older WebViews get no
-further security updates, and this app stores SSH credentials, so those devices are
-not supported. Update the WebView from the Play Store first.
 
 CI builds the app and verifies the signed APK. The manual **Android emulator smoke**
-workflow also boots an emulator and runs the emulator harness. No physical device is tested.
+workflow boots an emulator and runs the emulator harness.
 
 ## Files
 
 - Folders are chosen with Android's file picker. Access lasts until you revoke it.
-- Writes to these folders have extra limits: see
+- Writes to these folders follow the staging rules in
   [transfers](transfers.md#android-granted-folders).
-- Android can stop background work, so a transfer may not finish while the app is in the background.
+- Android can stop background work, so a transfer can stop while the app is in the background.
 
 ## Biometric unlock
 
 **Enable biometric unlock on this device** lets a fingerprint or face replace the
 vault password. It is off by default. Android 11 or later requires a strong biometric.
-The password is sealed by the Android Keystore on this device, never reaches the page,
-and is not part of a backup. If the prompt is cancelled or locked out, or your enrolled
-biometrics change, use the password.
+The password is sealed by the Android Keystore on this device, does not reach the page,
+and is not part of a backup. A cancelled or locked-out prompt, or a change in enrolled
+biometrics, asks for the password.
 
-The Keystore guarantee is Android-only. See [Security](security.md#biometric-unlock-is-an-application-gate)
+See [Security](security.md#biometric-unlock-is-an-application-gate)
 and [vault recovery](vault-and-backup.md#biometric-unlock-and-recovery).
 
 ## Links and sharing
@@ -34,7 +31,7 @@ SSHBoss offers to open `sftp`, `ssh`, `scp`, `ftp`, `ftps`, `ftpes`, `dav`, `dav
 
 Shared files are staged until you confirm the upload: at most 100 items and 512 MiB.
 If one item fails, the whole selection is refused. Android or the provider can withdraw
-staged files before you confirm. After a crash, check whether the share arrived.
+staged files before you confirm.
 
 ## Building
 
@@ -64,7 +61,7 @@ Git ignores. It reads:
 | --- | --- |
 | `ANDROID_KEYSTORE_BASE64` | Required. The `.jks` or `.keystore` file in base64 |
 | `ANDROID_KEYSTORE_PASSWORD` | Required |
-| `ANDROID_KEY_ALIAS` | Needed only if the keystore has more than one key |
+| `ANDROID_KEY_ALIAS` | Required when the keystore has more than one key |
 | `ANDROID_KEY_PASSWORD` | Defaults to the keystore password |
 
 In GitHub Actions these are secrets of the `android-release` environment. Create the
@@ -77,5 +74,5 @@ keytool -genkeypair -v -keystore sshboss-release.jks -alias sshboss \
 base64 -w0 sshboss-release.jks
 ```
 
-**Back up the keystore and its password.** Without them, no later version can update an
-existing installation.
+Back up the keystore and its password: later versions update an existing installation with
+them.
