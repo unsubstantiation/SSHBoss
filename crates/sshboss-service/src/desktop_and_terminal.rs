@@ -8,19 +8,21 @@ use super::*;
 /// one client exhaust local resources.
 const MAX_X2GO_VIEWERS: usize = 2;
 
-/// The UDP port range and host a tab's Mosh session uses.
-fn mosh_target(tab: &tabs::TabRuntime, body: &Value) -> Result<(Option<sshboss_proto::mosh::MoshPortSpec>, String), String> {
+/// The UDP port range and host a tab's Mosh session uses, plus whether the
+/// session needs an SSH-exec relay (jump tunnel or TCP proxy present).
+fn mosh_target(tab: &tabs::TabRuntime, body: &Value) -> Result<(Option<sshboss_proto::mosh::MoshPortSpec>, String, bool), String> {
     let spec = tab.spec.as_ref();
     if let Some(reason) = spec.and_then(sshboss_engine::url_and_raw::mosh_direct_udp_incompatibility) {
         return Err(reason);
     }
+    let needs_relay = spec.is_some_and(sshboss_engine::url_and_raw::mosh_needs_relay);
     let port = body
         .get("mosh_port")
         .and_then(Value::as_str)
         .or_else(|| spec.and_then(|spec| spec.raw_fields.get("mosh_port").map(String::as_str)))
         .unwrap_or("");
     let port = sshboss_proto::mosh::MoshPortSpec::parse_optional(port)?;
-    Ok((port, spec.map(|spec| spec.session.host.clone()).unwrap_or_default()))
+    Ok((port, spec.map(|spec| spec.session.host.clone()).unwrap_or_default(), needs_relay))
 }
 
 impl CommanderService {
@@ -1142,7 +1144,7 @@ impl CommanderService {
                 "This connection has no SSH shell; open an SSH or SFTP session to check Mosh.",
             );
         };
-        let (port_spec, host) = match mosh_target(&tab, &body) {
+        let (port_spec, host, _needs_relay) = match mosh_target(&tab, &body) {
             Ok(target) => target,
             Err(error) => return api_error(400, error),
         };
@@ -1253,7 +1255,7 @@ impl CommanderService {
             .ok().and_then(|store| saved_sudo_credentials(&tab, &store));
 
         if use_mosh {
-            let (port_spec, host) = match mosh_target(&tab, &body) {
+            let (port_spec, host, needs_relay) = match mosh_target(&tab, &body) {
                 Ok(target) => target,
                 Err(error) => return api_error(400, error),
             };
@@ -1282,6 +1284,7 @@ impl CommanderService {
                 rows,
                 Some(tab.remote_dir.as_str()),
                 sudo_credentials,
+                needs_relay,
             )
             .await
             {

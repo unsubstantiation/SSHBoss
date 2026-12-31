@@ -1243,15 +1243,231 @@ async fn resolve_mosh_target_ip(
     )))
 }
 
+/// Whether Mosh UDP traffic can reach the server directly or must be relayed
+/// through the SSH connection (jump tunnel or TCP proxy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoshUdpMode {
+    /// Direct UDP between client and server (no jump tunnel or proxy).
+    Direct,
+    /// A jump tunnel or TCP proxy blocks direct UDP; relay through SSH exec.
+    Relay,
+}
+
+// ---------------------------------------------------------------------------
+// SSH-exec relay for Mosh UDP over jump tunnels and TCP proxies
+// ---------------------------------------------------------------------------
+
+/// Detects which relay tool is available on the remote server.
+/// Tries Perl first (universally available on Unix), then Python 3.
+async fn probe_relay_tool(ssh: &SshConnection) -> Result<RelayTool, ProtoError> {
+    let check = ssh
+        .exec_command_bounded(
+            "if command -v perl >/dev/null 2>&1; then echo perl; \
+             elif command -v python3 >/dev/null 2>&1; then echo python3; \
+             else echo none; fi",
+            Duration::from_secs(8),
+            128,
+        )
+        .await?;
+    let output = String::from_utf8_lossy(&check.stdout).trim().to_string();
+    match output.as_str() {
+        "perl" => Ok(RelayTool::Perl),
+        "python3" => Ok(RelayTool::Python3),
+        _ => Err(ProtoError::Transport(
+            "Mosh relay needs Perl or Python 3 on the server to bridge UDP through SSH. \
+             Install one of them, or open a standard SSH terminal."
+                .to_string(),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RelayTool {
+    Perl,
+    Python3,
+}
+
+/// Builds a shell command that bridges stdin/stdout (the SSH exec channel) to
+/// UDP on `127.0.0.1:<mosh_port>`. The wire protocol is a 2-byte big-endian
+/// length prefix followed by the datagram bytes, in both directions.
+fn build_relay_command(tool: RelayTool, mosh_port: u16) -> String {
+    match tool {
+        RelayTool::Perl => format!(
+            r#"perl -e 'use IO::Socket::INET; use IO::Select; my $u=IO::Socket::INET->new(PeerAddr=>"127.0.0.1",PeerPort=>{mosh_port},Proto=>"udp") or die "relay: cannot open UDP: $!"; my $sel=IO::Select->new(\*STDIN,$u); binmode STDIN; binmode STDOUT; $|=1; sub xread {{ my($fh,$n)=@_; my $b=""; while(length($b)<$n) {{ my $r=read($fh,my $c,$n-length($b)); return undef unless defined $r && $r>0; $b.=$c; }} return $b; }} while(my @r=$sel->can_read){{for my $f(@r){{if($f==\*STDIN){{my $l=xread(\*STDIN,2); defined $l or exit; my $n=unpack("n",$l); my $d=xread(\*STDIN,$n); defined $d or exit; send($u,$d,0);}}else{{my $d; my $r=recv($u,$d,65535,0); defined $r or exit; print pack("n",length($d)).$d;}}}}}}'"#
+        ),
+        RelayTool::Python3 => format!(
+            r#"python3 -c 'import socket,sys,select,os
+def xread(f,n):
+ b=b""
+ while len(b)<n:
+  c=os.read(f.fileno(),n-len(b))
+  if not c: return None
+  b+=c
+ return b
+u=socket.socket(2,2);u.connect(("127.0.0.1",{mosh_port}))
+inp=sys.stdin.buffer; out=sys.stdout.buffer
+while 1:
+ r,_,_=select.select([inp,u],[],[])
+ for s in r:
+  if s is inp:
+   l=xread(inp,2)
+   if l is None: sys.exit()
+   n=int.from_bytes(l,"big"); d=xread(inp,n)
+   if d is None: sys.exit()
+   u.sendall(d)
+  else:
+   d=u.recv(65535)
+   if not d: sys.exit()
+   out.write(len(d).to_bytes(2,"big")+d); out.flush()
+'"#
+        ),
+    }
+}
+
+/// Spawns a bidirectional bridge between a local UDP socket and an SSH exec
+/// channel running a remote UDP relay. The bridge tasks own the socket via
+/// `Arc<UdpSocket>`; the returned address is where the Mosh client should
+/// send its datagrams. The bridge learns the client's source address from the
+/// first `recv_from` and forwards responses back to it.
+async fn spawn_mosh_relay_bridge(
+    ssh: &SshConnection,
+    mosh_udp_port: u16,
+) -> Result<SocketAddr, ProtoError> {
+    let tool = probe_relay_tool(ssh).await?;
+    let relay_cmd = build_relay_command(tool, mosh_udp_port);
+
+    // Open the SSH exec channel and split it into read/write halves.
+    let channel_stream = ssh.open_exec_stream(&relay_cmd).await?;
+    let (mut ssh_reader, mut ssh_writer) = tokio::io::split(channel_stream);
+
+    // Bind a local UDP socket on a random localhost port.
+    let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let local_udp = UdpSocket::bind(bind_addr).await.map_err(|e| {
+        ProtoError::Transport(format!("Mosh relay: cannot bind local UDP socket: {e}"))
+    })?;
+    let local_addr = local_udp.local_addr().map_err(|e| {
+        ProtoError::Transport(format!("Mosh relay: cannot read local address: {e}"))
+    })?;
+
+    // Share the UDP socket between the two bridge tasks via Arc.
+    let local_udp = std::sync::Arc::new(local_udp);
+    let udp_to_ssh = local_udp.clone();
+    let udp_from_ssh = local_udp.clone();
+
+    // Track the remote (Mosh client) peer address using a watch channel.
+    // The SSH→UDP task waits for the address to be set before sending.
+    let (peer_tx, peer_rx) = tokio::sync::watch::channel(None::<SocketAddr>);
+
+    // Shutdown signal: when either task exits, both should stop.
+    // Using a watch channel as a simple cancellation token.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+    // Task: SSH channel → local UDP socket
+    tokio::spawn({
+        let mut peer_rx = peer_rx.clone();
+        let mut shutdown_rx = shutdown_rx.clone();
+        let shutdown_tx = shutdown_tx.clone();
+        async move {
+            let mut len_buf = [0u8; 2];
+            loop {
+                tokio::select! {
+                    result = tokio::io::AsyncReadExt::read_exact(&mut ssh_reader, &mut len_buf) => {
+                        match result {
+                            Ok(()) => {
+                                let datagram_len = u16::from_be_bytes(len_buf) as usize;
+                                if datagram_len == 0 || datagram_len > MOSH_MAX_DATAGRAM_BYTES {
+                                    break;
+                                }
+                                let mut datagram = vec![0u8; datagram_len];
+                                if tokio::io::AsyncReadExt::read_exact(&mut ssh_reader, &mut datagram)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                // Wait for peer address to be set, then send.
+                                loop {
+                                    if *shutdown_rx.borrow() {
+                                        return;
+                                    }
+                                    if let Some(addr) = *peer_rx.borrow_and_update() {
+                                        let _ = udp_from_ssh.send_to(&datagram, addr).await;
+                                        break;
+                                    }
+                                    if peer_rx.changed().await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    _ = shutdown_rx.changed() => {
+                        break;
+                    }
+                }
+            }
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
+    // Task: local UDP socket → SSH channel
+    tokio::spawn({
+        let mut shutdown_rx = shutdown_rx.clone();
+        let shutdown_tx = shutdown_tx.clone();
+        async move {
+            let mut buf = vec![0u8; MOSH_MAX_DATAGRAM_BYTES];
+            loop {
+                tokio::select! {
+                    result = udp_to_ssh.recv_from(&mut buf) => {
+                        match result {
+                            Ok((n, from)) if n > 0 => {
+                                let _ = peer_tx.send(Some(from));
+                                let mut framed = Vec::with_capacity(2 + n);
+                                framed.extend_from_slice(&(n as u16).to_be_bytes());
+                                framed.extend_from_slice(&buf[..n]);
+                                if tokio::io::AsyncWriteExt::write_all(&mut ssh_writer, &framed)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    _ = shutdown_rx.changed() => {
+                        break;
+                    }
+                }
+            }
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
+    // Give the relay a moment to start up.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Drop our references; the tasks keep the resources alive.
+    drop(local_udp);
+    drop(peer_tx);
+    drop(shutdown_tx);
+
+    Ok(local_addr)
+}
+
 /// Bootstraps `mosh-server` over an authenticated SSH connection and establishes
-/// the encrypted Mosh v2 UDP state-synchronization session.
-pub async fn start_mosh_session(
+/// the encrypted Mosh v2 UDP state-synchronization session. When `mode` is
+/// `Relay` (jump tunnel or TCP proxy), the Mosh UDP traffic is relayed through
+/// the SSH connection via an exec-based bridge on the remote server.
+pub async fn start_mosh_session_with_mode(
     ssh: &SshConnection,
     fallback_host: &str,
     port_spec: Option<MoshPortSpec>,
     initial_cols: u16,
     initial_rows: u16,
     initial_udp_timeout: Duration,
+    mode: MoshUdpMode,
 ) -> Result<(MoshSessionHandle, mpsc::UnboundedReceiver<MoshSessionEvent>), ProtoError> {
     let bootstrap_cmd = build_mosh_bootstrap_command(port_spec);
     let exec_out = ssh
@@ -1267,9 +1483,14 @@ pub async fn start_mosh_session(
     }
 
     let handshake = parse_mosh_connect_output(&combined)?;
-    let server_addr =
+
+    let server_addr = if mode == MoshUdpMode::Relay {
+        // Relay mode: bridge Mosh UDP through the SSH connection.
+        spawn_mosh_relay_bridge(ssh, handshake.udp_port).await?
+    } else {
         resolve_mosh_target_ip(ssh, fallback_host, handshake.ssh_reported_ip, handshake.udp_port)
-            .await?;
+            .await?
+    };
 
     connect_mosh_udp_session(
         server_addr,

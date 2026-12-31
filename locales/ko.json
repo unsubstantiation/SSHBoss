@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason} ({source} 대 {target} 바이트)",
     "{size} ({files} files, {dirs} folders)": "{size} (파일 {files}개, 폴더 {dirs}개)",
     "{size} bytes, modified {date}{readonly}": "{size} 바이트, 수정일 {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "업로드 {upload}개, 다운로드 {download}개, 로컬 삭제 {local}개, 원격 삭제 {remote}개, 충돌 {conflicts}개, 변경 없음 {unchanged}개."
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "업로드 {upload}개, 다운로드 {download}개, 로컬 삭제 {local}개, 원격 삭제 {remote}개, 충돌 {conflicts}개, 변경 없음 {unchanged}개.",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

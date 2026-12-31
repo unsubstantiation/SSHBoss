@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason} ({source} against {target} bytes)",
     "{size} ({files} files, {dirs} folders)": "{size} ({files} files, {dirs} folders)",
     "{size} bytes, modified {date}{readonly}": "{size} bytes, modified {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged."
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

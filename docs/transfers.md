@@ -54,7 +54,7 @@ Downloads go to a private temporary file, then move into place.
 | Within one WebDAV session | Server-side, no overwrite. A directory needs approval |
 | SFTP directory within one session | One server rename to a path that does not exist |
 | Other remote files (same session or another server) | Copied through this computer, then the source is deleted. Another server needs approval |
-| Other remote folders (same session or another server) | Refused: move the files, then remove the folder separately |
+| Other remote folders (same session or another server) | Downloaded through this computer, uploaded to the destination, then the source tree is deleted while it still matches the snapshot taken before the download. Approval required |
 | To or from an Android granted folder | Refused: copy, check, then delete |
 | With overwrite or a file mask | Refused |
 

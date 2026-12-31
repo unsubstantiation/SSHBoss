@@ -727,7 +727,8 @@ pub fn validate_session_settings(spec: &ParsedSiteSpec) -> Result<(), String> {
 }
 
 /// Returns a human-readable incompatibility reason when `spec` cannot carry
-/// direct Mosh UDP traffic (non-SSH protocol, SSH jump tunnel, or TCP proxy).
+/// Mosh traffic at all (non-SSH protocol). Jump tunnels and TCP proxies are
+/// now supported via an SSH-exec relay, so they no longer block Mosh.
 pub fn mosh_direct_udp_incompatibility(spec: &ParsedSiteSpec) -> Option<String> {
     let proto = spec.session.protocol;
     if !is_ssh_scheme(proto) && !matches!(proto, ProtocolScheme::X2Go) {
@@ -736,16 +737,19 @@ pub fn mosh_direct_udp_incompatibility(spec: &ParsedSiteSpec) -> Option<String> 
             proto.as_str()
         ));
     }
+    None
+}
+
+/// Returns `true` when `spec` has a jump tunnel or TCP proxy that prevents
+/// direct Mosh UDP connectivity, so the SSH-exec relay must be used instead.
+pub fn mosh_needs_relay(spec: &ParsedSiteSpec) -> bool {
     if spec
         .session
         .tunnel
         .as_ref()
         .is_some_and(|t| t.enabled && !t.host.trim().is_empty())
     {
-        return Some(
-            "Mosh requires direct UDP connectivity to the server and cannot traverse SSH jump tunnels. Open a standard SSH terminal instead."
-                .to_string(),
-        );
+        return true;
     }
     if let Some(pm) = spec
         .raw_fields
@@ -753,13 +757,10 @@ pub fn mosh_direct_udp_incompatibility(spec: &ParsedSiteSpec) -> Option<String> 
         .map(|s| s.trim().to_ascii_lowercase())
     {
         if !pm.is_empty() && pm != "none" && pm != "0" {
-            return Some(
-                "Mosh requires direct UDP connectivity to the server and cannot traverse TCP proxies. Open a standard SSH terminal instead."
-                    .to_string(),
-            );
+            return true;
         }
     }
-    None
+    false
 }
 
 

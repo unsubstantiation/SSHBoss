@@ -1130,7 +1130,7 @@ export function createTransferAndPreferencesController(deps: TransferAndPreferen
       (approvals) =>
         apiPost<RemoteTransferApiResponse>('/api/remote/transfer', { ...payload, ...approvals }),
       {
-        risks: ['sftp_copy_risk', 'directory_copy_risk', 'cross_move_risk', 'directory_move_risk'],
+        risks: ['sftp_copy_risk', 'directory_copy_risk', 'cross_move_risk', 'directory_move_risk', 'cross_server_dir_move_risk'],
         confirm: askConfirm,
         t,
       },

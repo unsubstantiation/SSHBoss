@@ -88,8 +88,8 @@ the X2Go server expects from its clients:
 answers as an ESD (EsounD) server: the server's PulseAudio esound sink streams PCM to this
 computer, played through the local audio device. Sound is on by default; untick **Sound** in the
 X2Go options to disable it. On Android, playback uses the platform audio output through the same CPAL
-sink (AAudio); microphone capture is not available there. Record/monitor streams are answered with
-silence.
+sink (AAudio). Microphone capture is also supported on Android: record and monitor streams capture
+audio from the device microphone and send it to the server.
 
 **Folder sharing.** Enter absolute local folder paths (separated by ';') in the X2Go dialog to
 mount them into the session, the way x2goclient does with `x2gomountdirs`. SSHBoss generates a

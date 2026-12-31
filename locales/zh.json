@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason}（{source} 对 {target} 字节）",
     "{size} ({files} files, {dirs} folders)": "{size}（{files} 个文件，{dirs} 个文件夹）",
     "{size} bytes, modified {date}{readonly}": "{size} 字节，修改于 {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "待上传 {upload} 项，待下载 {download} 项，本地删除 {local} 项，远程删除 {remote} 项，冲突 {conflicts} 项，未更改 {unchanged} 项。"
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "待上传 {upload} 项，待下载 {download} 项，本地删除 {local} 项，远程删除 {remote} 项，冲突 {conflicts} 项，未更改 {unchanged} 项。",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

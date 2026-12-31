@@ -20,7 +20,8 @@ export type TransferRiskFlag =
   | 'staged_publish_risk'
   | 'sftp_copy_risk'
   | 'cross_move_risk'
-  | 'directory_move_risk';
+  | 'directory_move_risk'
+  | 'cross_server_dir_move_risk';
 
 /** Risk flags as they appear on a reply. */
 export interface TransferRiskFlags {
@@ -32,6 +33,7 @@ export interface TransferRiskFlags {
   sftp_copy_risk?: boolean;
   cross_move_risk?: boolean;
   directory_move_risk?: boolean;
+  cross_server_dir_move_risk?: boolean;
 }
 
 /** The approvals a retry carries: `accept_<flag>` per accepted risk. */
@@ -63,6 +65,8 @@ export function transferRiskMessage(t: TranslateFn, risk: TransferRiskFlag): str
       return t('Cross-server moves are not transactional. An interruption can leave a duplicate or partial destination, and source deletion may be unconfirmed. Destination changes are not locked. Continue?');
     case 'directory_move_risk':
       return t("A directory move is not transactional. Children added or changed concurrently are kept and reported instead of being deleted, and an interrupted move can leave a partial tree or a duplicate. Continue?");
+    case 'cross_server_dir_move_risk':
+      return t('Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?');
   }
 }
 

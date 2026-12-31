@@ -2155,6 +2155,7 @@
     "{reason} ({source} against {target} bytes)": "{reason} ({source} проти {target} байтів)",
     "{size} ({files} files, {dirs} folders)": "{size} (файлів: {files}, папок: {dirs})",
     "{size} bytes, modified {date}{readonly}": "{size} байтів, змінено {date}{readonly}",
-    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "До відправлення: {upload}, до завантаження: {download}, локальних видалень: {local}, віддалених видалень: {remote}, конфліктів: {conflicts}, без змін: {unchanged}."
+    "{upload} to upload, {download} to download, {local} local and {remote} remote deletions, {conflicts} conflict(s), {unchanged} unchanged.": "До відправлення: {upload}, до завантаження: {download}, локальних видалень: {local}, віддалених видалень: {remote}, конфліктів: {conflicts}, без змін: {unchanged}.",
+    "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?": "Cross-server directory moves download the tree through this computer, upload it to the destination, then delete the source. An interruption can leave a partial destination or keep the source intact. Continue?"
   }
 }

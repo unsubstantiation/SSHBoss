@@ -1330,7 +1330,7 @@
               <label class="checkbox-row"><input type="checkbox" id="siteMosh"><span>Use Mosh for remote terminals:</span></label>
               <div class="field-stack"><label for="siteMoshPort">Mosh UDP port or range:</label><input type="text" id="siteMoshPort" class="input-field" autocomplete="off" placeholder="empty = 60000:61000"></div>
             </div>
-            <div class="hint stack-top">Starts mosh-server over SSH and switches remote terminals to encrypted UDP for roaming and intermittent networks. File transfers continue over SFTP or SCP. Requires direct UDP reachability (not compatible with SSH jump tunnels or TCP proxies).</div>
+            <div class="hint stack-top">Starts mosh-server over SSH and switches remote terminals to encrypted UDP for roaming and intermittent networks. File transfers continue over SFTP or SCP. When direct UDP is unavailable (SSH jump tunnels or TCP proxies), traffic is automatically relayed through the SSH connection.</div>
           </details>
           <details id="siteProxySettings" class="remote-only-row">
             <summary>Proxy</summary>
