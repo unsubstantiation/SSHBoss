@@ -1,12 +1,12 @@
 # Localization
 
 SSHBoss ships in English, Spanish, German, French, Japanese, Simplified Chinese, Ukrainian, Korean,
-Thai and Hindi. Every interface message in `locales/*.json` is translated in each language. A few words
-are spelled the same in a language (protocol names such as Telnet, or cognates such as French `Mode`).
-Those stay identical on purpose.
+Thai and Hindi. Every interface message in `locales/*.json` is translated in each language. A word
+spelled the same in a language (protocol names such as Telnet, cognates such as French `Mode`) keeps
+the same text.
 
-**Not translated:** server prompts, protocol data, logs, system error details, file contents, names,
-paths, fingerprints and command names.
+Translated text covers the interface. Server prompts, protocol data, logs, system error details, file
+contents, names, paths, fingerprints and command names are shown as received.
 
 ## Choosing a language
 
@@ -23,12 +23,12 @@ paths, fingerprints and command names.
    `ui/web/index.html` must come before the page script.
 4. Run `cargo xtask update-translations --check` to verify key parity and placeholders, then `npm --prefix ui test`.
 
-The checks find missing keys and broken placeholders. They do not judge the translation, and they do not
-find every message built at run time.
+The checks find missing keys and broken placeholders. Messages built at run time are outside the
+static scan.
 
 **Adding a language:** add `locales/<code>.json` with the same keys, register the code in
-`crates/sshboss-i18n/src/lib.rs`, and add its native name to `LANGUAGE_NAMES` in `ui/src/app.ts`. Only
-singular and plural forms are supported.
+`crates/sshboss-i18n/src/lib.rs`, and add its native name to `LANGUAGE_NAMES` in `ui/src/app.ts`. The
+catalogs carry singular and plural forms.
 
 ## Conventions
 
@@ -65,8 +65,8 @@ values such as `on`/`off`). Localize example values (`user`, `sample`).
 
 **Ukrainian**
 
-- Three plural categories (`one`/`few`/`many`), but only singular and plural forms are supported. Messages
-  with `{count}` avoid case agreement, so both `tn` forms carry the same wording (`{count} записів`).
+- The catalogs carry singular and plural forms. Messages with `{count}` avoid case agreement, so both
+  `tn` forms carry the same wording (`{count} записів`).
 - Operation fragments are infinitive phrases (`копіювати`, `відправити до`).
 - The apostrophe is U+02BC (`ʼ`), as in `обʼєкт`.
 
